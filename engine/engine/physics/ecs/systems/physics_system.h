@@ -39,6 +39,8 @@ struct fixed_step_settings
  *   over there, and the backend places it there;
  * - the same local pose somewhere else was carried by a moving parent: the step poses move along with it, so no
  *   travel is lost, and the backend places the mover at the carried step pose.
+ * A character on a moving body is carried by the steps as well, which stop it at walls, and is shown between its step
+ * poses moved along with the body since (character_ride).
  * Interpolation that ends leaves the mover at its last step's pose, unless its transform was written since it was
  * drawn.
  */
@@ -52,6 +54,13 @@ public:
      * @param max_steps The most steps one frame runs; game time beyond what they catch up is dropped.
      */
     void advance(rtti::context& ctx, physics_backend& backend, float frame_seconds, float step_seconds, int max_steps);
+
+    /**
+     * @brief Shows the characters on a body that moved since the fixed steps where it took them.
+     * @param moment Who has moved bodies since the last look.
+     * @param frame_seconds The frame's game time.
+     */
+    void show_riders(rtti::context& ctx, const physics_backend& backend, ride_moment moment, float frame_seconds) const;
 
     /// Forgets the game time not yet stepped.
     void reset() noexcept;
@@ -68,6 +77,7 @@ private:
     void run_fixed_update(rtti::context& ctx, delta_t step);
 
     float elapsed_{};
+    float step_seconds_{};
     float step_fraction_{};
     bool is_in_fixed_update_{};
 };
@@ -222,7 +232,10 @@ public:
 
 private:
     void on_frame_update(rtti::context& ctx, const frame_times& times);
-    /// After every script: shows again the ragdolls whose character a script moved since the fixed steps.
+    /// After the scripts' Update: shows the characters on a body it moved where that took them.
+    void on_frame_scripts_updated(rtti::context& ctx, const frame_times& times);
+    /// After every script: the same for LateUpdate, and shows again the ragdolls whose character a script moved since
+    /// the fixed steps.
     void on_frame_late_update(rtti::context& ctx, const frame_times& times);
     void on_play_begin(rtti::context& ctx);
     void on_play_end(rtti::context& ctx);

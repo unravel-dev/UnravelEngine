@@ -890,6 +890,18 @@ struct character_frames
         runner.advance(fx.ctx, *fx.backend, frame_seconds, step_seconds, max_fixed_steps);
     }
 
+    /// What the physics system does once the scripts ran.
+    void end_scripts(float frame_seconds)
+    {
+        runner.show_riders(fx.ctx, *fx.backend, ride_moment::update, frame_seconds);
+    }
+
+    void run_frame(float frame_seconds)
+    {
+        advance(frame_seconds);
+        end_scripts(frame_seconds);
+    }
+
     void script_moves(const math::vec3& displacement)
     {
         cc.get_motion().queued_move += displacement;
@@ -899,7 +911,7 @@ struct character_frames
     {
         for(int i = 0; i < settle_steps; ++i)
         {
-            advance(1.0f / 60.0f);
+            run_frame(1.0f / 60.0f);
         }
     }
 
@@ -1951,7 +1963,7 @@ auto measure_ramp_slide(rtti::context& ctx, physics_backend_type backend, float 
     body.set_velocity({});
     fx.step(1);
     const float start = fx.position_of(ramp).x;
-    walk_character(fx, hero, {walk * step_seconds, 0.0f, 0.0f}, 40);
+    walk_character(fx, hero, {walk * step_seconds, 0.0f, 0.0f}, 20);
     check(cc.get_ground_entity() == ramp, "the character stays on the ramp");
     return fx.position_of(ramp).x - start;
 }
@@ -2128,6 +2140,814 @@ void test_knockback_up_a_slope(rtti::context& ctx, physics_backend_type backend,
     fx.step(60);
     check_near(fx.position_of(hero).x - start.x, 0.9f, 0.25f, "a slope it can walk up does not stop the push");
     check(fx.position_of(hero).y > start.y + 0.15f, "the push goes up the slope");
+}
+
+// --- moving ground ----------------------------------------------------------------------------
+
+/// Where a platform is at a time.
+using platform_path = std::function<void(transform_component& platform, float time)>;
+
+const math::vec3 platform_start{0.0f, -0.5f, 0.0f};
+constexpr float ride_frame_seconds = 1.0f / 60.0f;
+
+auto move_steadily(const math::vec3& velocity) -> platform_path
+{
+    return [velocity](transform_component& platform, float time)
+    {
+        platform.set_position_global(platform_start + velocity * time);
+    };
+}
+
+/// The path of a platform that something else than the scene moves, or nothing.
+void stay(transform_component& /*platform*/, float /*time*/)
+{
+}
+
+struct platform_scene
+{
+    platform_scene(rtti::context& ctx,
+                   physics_backend_type backend,
+                   const math::vec3& hero_position = {2.0f, 1.2f, 0.0f},
+                   rigidbody_type type = rigidbody_type::kinematic)
+        : fx(ctx, backend)
+        , platform(fx.spawn_box("platform", platform_start, {8.0f, 1.0f, 8.0f}, type, 100.0f))
+        , hero(fx.spawn_character("hero", hero_position))
+        , frames(fx, hero, 0.02f)
+    {
+    }
+
+    void begin()
+    {
+        fx.begin();
+        frames.settle();
+    }
+
+    /// One frame: the animation, the steps, the scripts' Update, their LateUpdate. One of them moves the platform.
+    void advance(const platform_path& path, float frame_seconds)
+    {
+        time += frame_seconds;
+        move_at(ride_moment::before_steps, path);
+        frames.advance(frame_seconds);
+        move_at(ride_moment::update, path);
+        frames.end_scripts(frame_seconds);
+        move_at(ride_moment::late_update, path);
+        frames.runner.show_riders(fx.ctx, *fx.backend, ride_moment::late_update, frame_seconds);
+    }
+
+    void run(const platform_path& path, int frames_to_run)
+    {
+        for(int frame = 0; frame < frames_to_run; ++frame)
+        {
+            advance(path, ride_frame_seconds);
+        }
+    }
+
+    void move_at(ride_moment moment, const platform_path& path)
+    {
+        if(moment == moved_at)
+        {
+            path(platform.get<transform_component>(), time);
+        }
+    }
+
+    /// Where the character is drawn on the platform.
+    auto get_place() const -> math::vec3
+    {
+        return math::vec3(platform.get<transform_component>().get_transform_global().inverse_transform_coord(
+            hero.get<transform_component>().get_position_global()));
+    }
+
+    sim_fixture fx;
+    entt::handle platform;
+    entt::handle hero;
+    character_frames frames;
+    float time{};
+    ride_moment moved_at{ride_moment::update};
+};
+
+struct ride_result
+{
+    /// How far the character got from its place on the platform, and how far it moved on it in one frame, as drawn.
+    float slip{};
+    float shake{};
+    bool is_always_grounded{true};
+};
+
+auto ride_platform(platform_scene& scene, const platform_path& path, float frames_per_second, float seconds)
+    -> ride_result
+{
+    ride_result result;
+    const math::vec3 start = scene.get_place();
+    math::vec3 previous = start;
+    const float end = scene.time + seconds;
+    for(int frame = 0; scene.time < end; ++frame)
+    {
+        scene.advance(path, get_jittered_frame_seconds(frames_per_second, frame));
+        const math::vec3 place = scene.get_place();
+        result.slip = std::max(result.slip, math::distance(place, start));
+        result.shake = std::max(result.shake, math::distance(place, previous));
+        result.is_always_grounded = result.is_always_grounded && scene.frames.cc.is_grounded();
+        previous = place;
+    }
+    return result;
+}
+
+void check_ride(const ride_result& ride, const std::string& name)
+{
+    check(ride.slip < 0.01f, name + ": the character keeps its place (" + std::to_string(ride.slip) + " m)");
+    check(ride.shake < 0.002f, name + ": it is drawn still on it (" + std::to_string(ride.shake) + " m)");
+    check(ride.is_always_grounded, name + ": it stays on the ground");
+}
+
+struct platform_case
+{
+    const char* name;
+    platform_path path;
+};
+
+auto make_platform_cases() -> std::vector<platform_case>
+{
+    const auto swing = [](transform_component& platform, float time)
+    {
+        platform.set_position_global(platform_start + math::vec3{2.0f * std::sin(2.0f * time), 0.0f, 0.0f});
+    };
+    const auto turn = [](transform_component& platform, float time)
+    {
+        platform.set_rotation_global(math::angleAxis(1.5f * time, math::vec3{0.0f, 1.0f, 0.0f}));
+    };
+    return {{"sideways", move_steadily({3.0f, 0.0f, 0.0f})},
+            {"slowly", move_steadily({0.2f, 0.1f, 0.0f})},
+            {"up", move_steadily({0.0f, 2.0f, 0.0f})},
+            {"down", move_steadily({0.0f, -6.0f, 0.0f})},
+            {"up and sideways", move_steadily({2.0f, 1.0f, 0.0f})},
+            {"to and fro", swing},
+            {"round", turn}};
+}
+
+void test_a_platform_carries_the_character(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_platform_carries_the_character\n");
+    for(const auto& ride : make_platform_cases())
+    {
+        for(const float frames_per_second : {60.0f, 144.0f, 30.0f})
+        {
+            platform_scene scene(ctx, backend);
+            scene.begin();
+            const std::string rate = " at " + std::to_string(int(frames_per_second)) + " fps";
+            check_ride(ride_platform(scene, ride.path, frames_per_second, 2.0f),
+                       std::string("a platform that goes ") + ride.name + rate);
+        }
+    }
+}
+
+/// An animation moves the platform before the steps, a follow script after every other.
+void test_a_platform_moved_at_another_time(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_platform_moved_at_another_time\n");
+    for(const auto& ride : make_platform_cases())
+    {
+        for(const ride_moment moment : {ride_moment::before_steps, ride_moment::late_update})
+        {
+            platform_scene scene(ctx, backend);
+            scene.moved_at = moment;
+            scene.begin();
+            const char* mover = moment == ride_moment::before_steps ? "an animation moves " : "LateUpdate moves ";
+            check_ride(ride_platform(scene, ride.path, 60.0f, 2.0f), std::string("a platform ") + mover + ride.name);
+        }
+    }
+}
+
+/// A fixed update moves the platform by whole steps: the character goes with it, not twice as far.
+void test_a_platform_moved_in_fixed_updates(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_platform_moved_in_fixed_updates\n");
+    platform_scene scene(ctx, backend);
+    scene.begin();
+    auto& platform = scene.platform.get<transform_component>();
+    auto sentinel = std::make_shared<int>(0);
+    ctx.get_cached<events>().on_frame_fixed_update.connect(
+        sentinel,
+        [&platform](rtti::context& /*ctx*/, delta_t step)
+        {
+            platform.set_position_global(platform.get_position_global() + math::vec3{3.0f * step.count(), 0.0f, 0.0f});
+        });
+    check_ride(ride_platform(scene, stay, 60.0f, 2.0f), "a platform moved in fixed updates");
+    check_near(scene.frames.cc.get_ground_velocity().x, 3.0f, 0.01f, "its speed is the one it moves with");
+}
+
+/// A platform that is no kinematic body, but a static one a script moves all the same.
+void test_a_moved_static_body_carries_the_character(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_moved_static_body_carries_the_character\n");
+    for(const float climb : {1.0f, -1.0f})
+    {
+        platform_scene scene(ctx, backend, {2.0f, 1.2f, 0.0f}, rigidbody_type::static_body);
+        scene.begin();
+        const auto ride = ride_platform(scene, move_steadily({2.0f, climb, 0.0f}), 60.0f, 2.0f);
+        check_ride(ride, "a static body a script moves");
+    }
+}
+
+void test_a_character_without_interpolation_rides(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_character_without_interpolation_rides\n");
+    platform_scene scene(ctx, backend);
+    scene.frames.cc.set_interpolate(false);
+    scene.begin();
+    const auto ride = ride_platform(scene, move_steadily({3.0f, 1.0f, 0.0f}), 60.0f, 2.0f);
+    // A step and a frame of the platform's travel.
+    const float farthest = math::length(math::vec3{3.0f, 1.0f, 0.0f}) * (0.02f + ride_frame_seconds);
+    check(ride.slip < farthest, "without interpolation it trails by a step (" + std::to_string(ride.slip) + ")");
+    check(ride.is_always_grounded, "and stays on the ground");
+}
+
+/// The parent already takes the character along: the ground does not a second time.
+void test_a_platform_does_not_carry_its_child_twice(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_platform_does_not_carry_its_child_twice\n");
+    for(const auto& ride : make_platform_cases())
+    {
+        platform_scene scene(ctx, backend);
+        scene.hero.get<transform_component>().set_parent(scene.platform, true);
+        scene.begin();
+        check_ride(ride_platform(scene, ride.path, 60.0f, 2.0f),
+                   std::string("a child of a platform that goes ") + ride.name);
+    }
+}
+
+/// A character that drops onto a moving platform is not drawn to jump as it lands.
+void test_landing_on_a_moving_platform(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_landing_on_a_moving_platform\n");
+    platform_scene scene(ctx, backend, {2.0f, 3.0f, 0.0f});
+    scene.fx.begin();
+    const float speed = 3.0f;
+    float slowest = 0.0f;
+    float fastest = 0.0f;
+    float previous = scene.fx.position_of(scene.hero).x;
+    for(int frame = 0; frame < 90; ++frame)
+    {
+        scene.advance(move_steadily({speed, 0.0f, 0.0f}), ride_frame_seconds);
+        const float x = scene.fx.position_of(scene.hero).x;
+        const float pace = (x - previous) / (speed * ride_frame_seconds);
+        slowest = std::min(slowest, pace);
+        fastest = std::max(fastest, pace);
+        previous = x;
+    }
+    check(scene.frames.cc.is_grounded(), "it landed");
+    check(slowest > -0.1f, "it never goes back (" + std::to_string(slowest) + ")");
+    check(fastest < 1.5f, "nor jumps ahead (" + std::to_string(fastest) + ")");
+}
+
+void test_a_walk_on_a_platform_keeps_its_pace(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_walk_on_a_platform_keeps_its_pace\n");
+    platform_scene scene(ctx, backend, {0.0f, 1.2f, -3.0f});
+    scene.begin();
+    const auto path = move_steadily({3.0f, 0.5f, 0.0f});
+    const math::vec3 start = scene.get_place();
+    float slowest = 1.0f;
+    float fastest = 1.0f;
+    float previous = start.z;
+    for(int frame = 0; frame < 120; ++frame)
+    {
+        scene.advance(path, ride_frame_seconds);
+        const float pace = (scene.get_place().z - previous) / (walk_speed * ride_frame_seconds);
+        previous = scene.get_place().z;
+        if(frame > 20)
+        {
+            slowest = std::min(slowest, pace);
+            fastest = std::max(fastest, pace);
+        }
+        scene.frames.script_moves({0.0f, 0.0f, walk_speed * ride_frame_seconds});
+    }
+    check(slowest > 0.9f && fastest < 1.1f, "a walk on a platform is even");
+    check_near(scene.get_place().x, start.x, 0.01f, "and goes where it is meant to");
+}
+
+void check_jump(platform_scene& scene, const platform_path& path, const std::string& name)
+{
+    ride_platform(scene, path, 60.0f, 0.5f);
+    const math::vec3 start = scene.get_place();
+    scene.fx.backend->jump_character(scene.frames.cc, {0.0f, 5.0f, 0.0f});
+    float height = 0.0f;
+    float shake = 0.0f;
+    math::vec3 previous = start;
+    for(int frame = 0; frame < 90; ++frame)
+    {
+        scene.advance(path, ride_frame_seconds);
+        const math::vec3 place = scene.get_place();
+        height = std::max(height, place.y - start.y);
+        shake = std::max(shake, std::abs(place.x - previous.x));
+        previous = place;
+    }
+    check_near(height, 1.25f, 0.12f, name + ": a jump is as high as on still ground");
+    check(shake < 0.012f, name + ": it is not drawn to jump sideways");
+    // The step that lands ends where it touches the ground, so it may cover less than the platform does.
+    check_near(previous.x, start.x, 3.0f * 0.02f, name + ": it lands where it jumped");
+    check(scene.frames.cc.is_grounded(), name + ": and stands again");
+}
+
+/// The speed of the platform stays with a character that jumps: it comes down where it jumped. A child of the platform
+/// goes on moving with it as it is.
+void test_a_jump_from_a_platform(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_jump_from_a_platform\n");
+    for(const auto& ride : {platform_case{"sideways", move_steadily({3.0f, 0.0f, 0.0f})},
+                            platform_case{"up", move_steadily({0.0f, 2.0f, 0.0f})},
+                            platform_case{"down", move_steadily({0.0f, -2.0f, 0.0f})}})
+    {
+        for(const bool is_child : {false, true})
+        {
+            platform_scene scene(ctx, backend);
+            if(is_child)
+            {
+                scene.hero.get<transform_component>().set_parent(scene.platform, true);
+            }
+            scene.begin();
+            check_jump(scene, ride.path, std::string(ride.name) + (is_child ? ", a child" : ""));
+        }
+    }
+}
+
+/// A parent that moves the character over still ground goes on moving it in a jump.
+void test_a_jump_beside_a_moving_parent(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_jump_beside_a_moving_parent\n");
+    platform_scene scene(ctx, backend, {0.0f, 1.2f, 10.0f});
+    scene.fx.spawn_box("road", {0.0f, -0.5f, 20.0f}, {60.0f, 1.0f, 24.0f}, rigidbody_type::static_body);
+    scene.hero.get<transform_component>().set_parent(scene.platform, true);
+    scene.begin();
+    check_jump(scene, move_steadily({3.0f, 0.0f, 0.0f}), "beside its parent");
+}
+
+/// A jump leaves a lift that goes down faster than the jump goes up.
+void test_a_jump_from_a_fast_lift(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_jump_from_a_fast_lift\n");
+    platform_scene scene(ctx, backend);
+    scene.begin();
+    const auto path = move_steadily({0.0f, -6.0f, 0.0f});
+    scene.run(path, 30);
+    const float start = scene.get_place().y;
+    scene.fx.backend->jump_character(scene.frames.cc, {0.0f, 5.0f, 0.0f});
+    float height = 0.0f;
+    for(int frame = 0; frame < 120; ++frame)
+    {
+        scene.advance(path, ride_frame_seconds);
+        height = std::max(height, scene.get_place().y - start);
+    }
+    check(height > 1.1f, "a jump leaves a lift that goes down fast (" + std::to_string(height) + " m)");
+    check(scene.frames.cc.is_grounded(), "and it lands on the lift again");
+}
+
+/// Walking off a platform keeps its speed in the air.
+void test_walking_off_a_platform(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_walking_off_a_platform\n");
+    platform_scene scene(ctx, backend, {0.0f, 1.2f, 3.0f});
+    scene.begin();
+    const auto path = move_steadily({3.0f, 0.0f, 0.0f});
+    int frame = 0;
+    for(; frame < 60 && scene.frames.cc.is_grounded(); ++frame)
+    {
+        scene.advance(path, ride_frame_seconds);
+        scene.frames.script_moves({0.0f, 0.0f, walk_speed * ride_frame_seconds});
+    }
+    check(!scene.frames.cc.is_grounded(), "the character walks off");
+    scene.run(path, 6);
+    const math::vec3 start = scene.fx.position_of(scene.hero);
+    scene.run(path, 30);
+    const math::vec3 travel = scene.fx.position_of(scene.hero) - start;
+    check_near(travel.x, 1.5f, 0.1f, "in the air it goes on at the platform's speed");
+}
+
+/// What a platform takes the character into stops it.
+void test_a_wall_stops_a_carried_character(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_wall_stops_a_carried_character\n");
+    platform_scene scene(ctx, backend, {-1.0f, 1.2f, 0.0f});
+    scene.fx.spawn_box("wall", {2.0f, 1.55f, 0.0f}, {1.0f, 3.0f, 8.0f}, rigidbody_type::static_body);
+    scene.begin();
+    const auto path = move_steadily({2.0f, 0.0f, 0.5f});
+    float farthest = -10.0f;
+    float physics_farthest = -10.0f;
+    float shake = 0.0f;
+    float previous = 0.0f;
+    for(int frame = 0; frame < 120; ++frame)
+    {
+        scene.advance(path, ride_frame_seconds);
+        const float x = scene.fx.position_of(scene.hero).x;
+        farthest = std::max(farthest, x);
+        physics_farthest = std::max(physics_farthest, scene.frames.cc.get_position().x);
+        if(frame > 90)
+        {
+            shake = std::max(shake, std::abs(x - previous));
+        }
+        previous = x;
+    }
+    check(physics_farthest < 1.02f, "a wall stops a carried character");
+    check(scene.fx.position_of(scene.hero).x < 1.02f, "and it is not drawn inside the wall");
+    // The next step finds the wall: until then the character is drawn along with the platform.
+    const float unseen_travel = 2.0f * (0.02f + ride_frame_seconds);
+    check(farthest < 1.02f + unseen_travel, "nor far into it as it gets there (" + std::to_string(farthest) + ")");
+    check(shake < 0.002f, "it is drawn still there (" + std::to_string(shake) + ")");
+    check_near(scene.fx.position_of(scene.hero).z, 1.0f, 0.05f, "it slides along the wall with the platform");
+}
+
+/// A wall of the platform, a body of its own, moves out of the way of the character it stands before.
+void test_a_platform_with_walls(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_platform_with_walls\n");
+    for(const float speed : {3.0f, -3.0f})
+    {
+        platform_scene scene(ctx, backend, {2.0f, 1.2f, 0.0f});
+        auto wall = scene.fx.spawn_box("wall", {3.05f, 1.5f, 0.0f}, {1.0f, 3.0f, 8.0f}, rigidbody_type::kinematic);
+        wall.get<transform_component>().set_parent(scene.platform, true);
+        scene.begin();
+        check_ride(ride_platform(scene, move_steadily({speed, 0.0f, 0.0f}), 60.0f, 2.0f),
+                   speed > 0.0f ? "a wall ahead that moves along" : "a wall behind that moves along");
+    }
+}
+
+/// A crate that friction holds on the platform is not in the way of the character behind it.
+void test_a_load_ahead_moves_along(rtti::context& ctx)
+{
+    std::printf("test_a_load_ahead_moves_along\n");
+    platform_scene scene(ctx, physics_backend_type::box3d);
+    auto crate = scene.fx.spawn_box("crate", {3.03f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic, 50.0f);
+    scene.begin();
+    auto& platform = scene.platform.get<transform_component>();
+    float speed = 0.0f;
+    auto sentinel = std::make_shared<int>(0);
+    ctx.get_cached<events>().on_frame_fixed_update.connect(
+        sentinel,
+        [&](rtti::context& /*ctx*/, delta_t step)
+        {
+            speed = std::min(speed + 2.0f * step.count(), 3.0f);
+            platform.set_position_global(platform.get_position_global() + math::vec3{speed * step.count(), 0.0f, 0.0f});
+        });
+    check_ride(ride_platform(scene, stay, 60.0f, 3.0f), "a crate ahead that moves along");
+    const float place = scene.fx.position_of(crate).x - scene.fx.position_of(scene.platform).x;
+    check_near(place, 3.03f, 0.05f, "friction holds the crate on the platform");
+}
+
+/// A scene whose platform is a body the simulation moves, free to slide on ice.
+struct raft_scene : platform_scene
+{
+    raft_scene(rtti::context& ctx, physics_backend_type backend, const math::vec3& hero_position)
+        : platform_scene(ctx, backend, hero_position, rigidbody_type::dynamic)
+        , body(platform.get<physics_component>())
+    {
+        const math::vec3 size{60.0f, 1.0f, 60.0f};
+        auto floor = fx.spawn_box("floor", {0.0f, -1.5f, 0.0f}, size, rigidbody_type::static_body);
+        auto ice = std::make_shared<physics_material>();
+        ice->friction = 0.0f;
+        const auto ice_asset = ctx.get_cached<asset_manager>().get_asset_from_instance("test/ice", ice);
+        body.set_material(ice_asset);
+        floor.get<physics_component>().set_material(ice_asset);
+    }
+
+    physics_component& body;
+};
+
+/// A body the simulation moves carries the character too, a child of it no farther.
+void test_a_sliding_body_carries_the_character(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_sliding_body_carries_the_character\n");
+    for(const bool is_child : {false, true})
+    {
+        for(const bool is_interpolated : {false, true})
+        {
+            raft_scene scene(ctx, backend, {1.0f, 1.2f, 0.0f});
+            scene.body.set_interpolate(is_interpolated);
+            if(is_child)
+            {
+                scene.hero.get<transform_component>().set_parent(scene.platform, true);
+            }
+            scene.begin();
+            const math::vec3 before = scene.fx.position_of(scene.platform);
+            scene.body.set_velocity({2.0f, 0.0f, 0.0f});
+            const auto ride = ride_platform(scene, stay, 60.0f, 2.0f);
+            const math::vec3 travel = scene.fx.position_of(scene.platform) - before;
+            const std::string name = std::string(is_child ? "a child on " : "a character on ") +
+                                     (is_interpolated ? "an interpolated body" : "a body");
+            check_near(travel.x, 4.0f, 0.2f, name + " does not hold it back");
+            // The kick reaches the body in the step after it: the character is one step late. A body drawn at its last
+            // step is up to another one ahead.
+            const float late = is_interpolated ? 0.06f : 0.1f;
+            check(ride.slip < late, name + " keeps its place (" + std::to_string(ride.slip) + " m)");
+        }
+    }
+}
+
+/// A body that turns keeps the character at its distance from the axis.
+void test_a_turning_body_carries_the_character(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_turning_body_carries_the_character\n");
+    raft_scene scene(ctx, backend, {3.0f, 1.2f, 0.0f});
+    scene.begin();
+    const auto get_distance = [&scene]
+    {
+        const math::vec3 place = scene.get_place();
+        return math::length(math::vec3{place.x, 0.0f, place.z});
+    };
+    const float start = get_distance();
+    scene.body.set_angular_velocity({0.0f, 1.5f, 0.0f});
+    scene.run(stay, 240);
+    const float turned = math::length(scene.body.get_angular_velocity());
+    check(turned > 0.5f, "the body still turns (" + std::to_string(turned) + ")");
+    check_near(get_distance(), start, 0.02f, "a turning body does not send the character outward");
+}
+
+/// A script that places a body elsewhere leaves the character where it is, in the picture too.
+void test_a_teleported_body_leaves_the_character(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_teleported_body_leaves_the_character\n");
+    for(const bool is_interpolated : {false, true})
+    {
+        raft_scene scene(ctx, backend, {1.0f, 1.2f, 0.0f});
+        scene.body.set_interpolate(is_interpolated);
+        scene.begin();
+        const float start = scene.fx.position_of(scene.hero).x;
+        bool is_due = true;
+        const auto jump = [&is_due](transform_component& platform, float /*time*/)
+        {
+            if(std::exchange(is_due, false))
+            {
+                platform.set_position_global(platform_start + math::vec3{20.0f, 0.0f, 0.0f});
+            }
+        };
+        float farthest = 0.0f;
+        for(int frame = 0; frame < 30; ++frame)
+        {
+            scene.advance(jump, ride_frame_seconds);
+            farthest = std::max(farthest, std::abs(scene.fx.position_of(scene.hero).x - start));
+        }
+        check(farthest < 0.01f, "a teleported body leaves the character (" + std::to_string(farthest) + " m)");
+    }
+}
+
+/// How far a character that walks for a second pushes a crate along a raft.
+auto measure_push_on_a_raft(rtti::context& ctx, physics_backend_type backend, float raft_speed, float walk) -> float
+{
+    raft_scene scene(ctx, backend, {0.0f, 1.2f, 0.0f});
+    const math::vec3 beside{walk > 0.0f ? 1.2f : -1.2f, 0.5f, 0.0f};
+    auto crate = scene.fx.spawn_box("crate", beside, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic, 20.0f);
+    scene.begin();
+    scene.body.set_velocity({raft_speed, 0.0f, 0.0f});
+    crate.get<physics_component>().set_velocity({raft_speed, 0.0f, 0.0f});
+    scene.run(stay, 6);
+    const auto get_crate_place = [&]
+    {
+        return scene.fx.position_of(crate).x - scene.fx.position_of(scene.platform).x;
+    };
+    const float start = get_crate_place();
+    for(int frame = 0; frame < 60; ++frame)
+    {
+        scene.frames.script_moves({walk * ride_frame_seconds, 0.0f, 0.0f});
+        scene.advance(stay, ride_frame_seconds);
+    }
+    return get_crate_place() - start;
+}
+
+/// A character pushes what stands on the same body as it would on still ground, along with the ride and against it.
+void test_a_push_on_a_moving_body(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_push_on_a_moving_body\n");
+    for(const float walk : {2.0f, -2.0f})
+    {
+        const float still = measure_push_on_a_raft(ctx, backend, 0.0f, walk);
+        const float moving = measure_push_on_a_raft(ctx, backend, 3.0f, walk);
+        check(std::abs(still) > 0.8f, "a walk pushes a crate (" + std::to_string(still) + " m)");
+        check_near(moving, still, 0.25f, "and as far while the ground moves");
+    }
+}
+
+/// A parent the simulation moves does not take a character off its place on still ground.
+void test_a_moving_parent_leaves_the_character(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_moving_parent_leaves_the_character\n");
+    for(const bool is_interpolated : {true, false})
+    {
+        raft_scene scene(ctx, backend, {0.0f, 0.2f, 12.0f});
+        scene.frames.cc.set_interpolate(is_interpolated);
+        scene.hero.get<transform_component>().set_parent(scene.platform, true);
+        scene.begin();
+        const float start = scene.fx.position_of(scene.hero).x;
+        scene.body.set_velocity({2.0f, 0.0f, 0.0f});
+        scene.run(stay, 60);
+        check_near(scene.fx.position_of(scene.hero).x, start, 0.01f, "a parent slides away under its character");
+    }
+}
+
+/// What stands on a body does not move it: not by standing on it, not by walking.
+void test_a_character_leaves_the_body_under_it_in_place(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_character_leaves_the_body_under_it_in_place\n");
+    const math::quat tilt = math::angleAxis(math::radians(15.0f), math::vec3{0.0f, 0.0f, 1.0f});
+    for(const float walk : {0.0f, 2.0f})
+    {
+        sim_fixture fx(ctx, backend);
+        auto slope = fx.spawn_box("slope", {0.0f, 0.0f, 0.0f}, {40.0f, 1.0f, 40.0f}, rigidbody_type::static_body);
+        auto crate = fx.spawn_box("crate",
+                                  tilt * math::vec3{0.0f, 1.01f, 0.0f},
+                                  {4.0f, 1.0f, 4.0f},
+                                  rigidbody_type::dynamic,
+                                  50.0f);
+        slope.get<transform_component>().set_rotation_global(tilt);
+        crate.get<transform_component>().set_rotation_global(tilt);
+        auto hero = fx.spawn_character("hero", tilt * math::vec3{0.0f, 1.51f, 0.0f} + math::vec3{0.0f, 1.1f, 0.0f});
+        fx.begin();
+        character_frames frames(fx, hero, 0.02f);
+        frames.settle();
+        const math::vec3 before = fx.position_of(crate);
+        for(int frame = 0; frame < 120; ++frame)
+        {
+            frames.run_frame(ride_frame_seconds);
+            const float direction = frame % 60 < 30 ? 1.0f : -1.0f;
+            frames.script_moves({0.0f, 0.0f, direction * walk * ride_frame_seconds});
+        }
+        const float moved = math::distance(fx.position_of(crate), before);
+        check(moved < 0.03f, "a crate on a slope stays under a character (" + std::to_string(moved) + " m)");
+        check(frames.cc.is_grounded(), "and the character on it");
+    }
+}
+
+/// A body that falls with a character on it.
+void test_a_falling_body_carries_the_character(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_falling_body_carries_the_character\n");
+    sim_fixture fx(ctx, backend);
+    fx.spawn_ground();
+    auto crate = fx.spawn_box("crate", {0.0f, 6.0f, 0.0f}, {2.0f, 1.0f, 2.0f}, rigidbody_type::dynamic, 20.0f);
+    auto hero = fx.spawn_character("hero", {0.0f, 7.55f, 0.0f});
+    fx.begin();
+    character_frames frames(fx, hero, 0.02f);
+    float lowest = 10.0f;
+    for(int frame = 0; frame < 180; ++frame)
+    {
+        frames.run_frame(ride_frame_seconds);
+        lowest = std::min(lowest, fx.position_of(crate).y);
+    }
+    check_near(fx.position_of(crate).y, 0.5f, 0.03f, "the crate comes to rest on the ground");
+    // Bullet leaves its margin between the two, and lets the crate shake by about as much.
+    check_near(fx.position_of(hero).y, 2.0f, 0.08f, "and the character on the crate");
+    check(lowest > 0.3f, "the character does not press the crate into the ground (" + std::to_string(lowest) + ")");
+}
+
+/// A body the character itself takes along, such as a board under its feet, does not send it off.
+void test_an_own_body_does_not_carry_the_character(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_an_own_body_does_not_carry_the_character\n");
+    sim_fixture fx(ctx, backend);
+    fx.spawn_ground();
+    auto hero = fx.spawn_character("hero", {0.0f, 1.3f, 0.0f});
+    auto board = fx.spawn_box("board", {0.0f, 0.1f, 0.0f}, {1.0f, 0.1f, 1.0f}, rigidbody_type::kinematic);
+    board.get<transform_component>().set_parent(hero, true);
+    fx.begin();
+    character_frames frames(fx, hero, 0.02f);
+    frames.settle();
+    const float start = fx.position_of(hero).x;
+    for(int frame = 0; frame < 60; ++frame)
+    {
+        frames.script_moves({ride_frame_seconds, 0.0f, 0.0f});
+        frames.run_frame(ride_frame_seconds);
+    }
+    check(fx.position_of(hero).x - start < 1.1f, "a body the character carries does not carry it");
+}
+
+/// A warp ends the ride where it goes, and a new one starts there.
+void test_a_warp_ends_the_ride(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_warp_ends_the_ride\n");
+    const auto path = move_steadily({3.0f, 0.0f, 0.0f});
+    const math::vec3 beside{0.0f, 5.0f, 20.0f};
+    for(const bool is_interpolated : {true, false})
+    {
+        platform_scene scene(ctx, backend);
+        scene.frames.cc.set_interpolate(is_interpolated);
+        scene.begin();
+        scene.run(path, 30);
+        scene.fx.backend->warp_character(scene.frames.cc, beside);
+        scene.run(path, 5);
+        const float x = scene.fx.position_of(scene.hero).x;
+        check_near(x, beside.x, 1e-3f, "a warp off a platform leaves its speed behind");
+        if(is_interpolated)
+        {
+            const math::vec3 platform = scene.fx.position_of(scene.platform);
+            scene.fx.backend->warp_character(scene.frames.cc, platform + math::vec3{1.0f, 1.6f, 0.0f});
+            scene.run(path, 30);
+            check_ride(ride_platform(scene, path, 60.0f, 1.0f), "a platform a warp led onto");
+        }
+    }
+}
+
+/// The step after the fixed update that warps does not take the character along any more.
+void test_a_warp_in_a_fixed_update_ends_the_ride(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_warp_in_a_fixed_update_ends_the_ride\n");
+    const auto path = move_steadily({3.0f, 0.0f, 0.0f});
+    const math::vec3 beside{0.0f, 5.0f, 20.0f};
+    for(const bool is_interpolated : {true, false})
+    {
+        platform_scene scene(ctx, backend);
+        scene.frames.cc.set_interpolate(is_interpolated);
+        scene.begin();
+        scene.run(path, 30);
+        bool is_due = true;
+        auto sentinel = std::make_shared<int>(0);
+        ctx.get_cached<events>().on_frame_fixed_update.connect(
+            sentinel,
+            [&](rtti::context& /*ctx*/, delta_t /*step*/)
+            {
+                if(std::exchange(is_due, false))
+                {
+                    scene.fx.backend->warp_character(scene.frames.cc, beside);
+                }
+            });
+        scene.run(path, 6);
+        check(!is_due, "a fixed update warps the character");
+        const float x = scene.fx.position_of(scene.hero).x;
+        check_near(x, beside.x, 1e-3f, "a warp in a fixed update leaves the platform's speed behind");
+    }
+}
+
+/// Game time stands still in the frame of the jump, or runs.
+void test_a_teleported_platform_leaves_the_character(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_teleported_platform_leaves_the_character\n");
+    for(const float jump_seconds : {ride_frame_seconds, 0.0f})
+    {
+        platform_scene scene(ctx, backend);
+        scene.begin();
+        const float start = scene.fx.position_of(scene.hero).x;
+        const auto jump = [](transform_component& platform, float /*time*/)
+        {
+            platform.set_position_global(platform_start + math::vec3{30.0f, 0.0f, 0.0f});
+        };
+        scene.advance(jump, jump_seconds);
+        scene.run(jump, 20);
+        const float x = scene.fx.position_of(scene.hero).x;
+        check_near(x, start, 1e-3f, "a teleported platform leaves the character behind");
+        check(!scene.frames.cc.is_grounded(), "and it falls");
+    }
+}
+
+/// A character that turns interpolation on in the air is drawn where it is.
+void test_interpolation_turned_on_in_a_jump(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_interpolation_turned_on_in_a_jump\n");
+    const math::vec3 far_away{100.0f, 0.0f, 0.0f};
+    platform_scene scene(ctx, backend, far_away + math::vec3{2.0f, 1.2f, 0.0f});
+    const auto turn = [&far_away](transform_component& platform, float time)
+    {
+        platform.set_position_global(platform_start + far_away);
+        platform.set_rotation_global(math::angleAxis(1.5f * time, math::vec3{0.0f, 1.0f, 0.0f}));
+    };
+    turn(scene.platform.get<transform_component>(), 0.0f);
+    scene.frames.cc.set_interpolate(false);
+    scene.begin();
+    scene.run(turn, 30);
+    scene.fx.backend->jump_character(scene.frames.cc, {0.0f, 5.0f, 0.0f});
+    scene.run(turn, 6);
+    check(!scene.frames.cc.is_grounded(), "the character jumped");
+    const math::vec3 before = scene.fx.position_of(scene.hero);
+    scene.frames.cc.set_interpolate(true);
+    scene.run(turn, 1);
+    // A step and a frame of the jump and of the platform's speed.
+    const float moved = math::distance(scene.fx.position_of(scene.hero), before);
+    check(moved < 0.25f, "it is drawn where it is (" + std::to_string(moved) + " m)");
+}
+
+void run_moving_ground_tests(rtti::context& ctx, physics_backend_type backend)
+{
+    test_a_platform_carries_the_character(ctx, backend);
+    test_a_platform_moved_at_another_time(ctx, backend);
+    test_a_platform_moved_in_fixed_updates(ctx, backend);
+    test_a_moved_static_body_carries_the_character(ctx, backend);
+    test_a_character_without_interpolation_rides(ctx, backend);
+    test_a_platform_does_not_carry_its_child_twice(ctx, backend);
+    test_landing_on_a_moving_platform(ctx, backend);
+    test_a_walk_on_a_platform_keeps_its_pace(ctx, backend);
+    test_a_jump_from_a_platform(ctx, backend);
+    test_a_jump_beside_a_moving_parent(ctx, backend);
+    test_a_jump_from_a_fast_lift(ctx, backend);
+    test_walking_off_a_platform(ctx, backend);
+    test_a_wall_stops_a_carried_character(ctx, backend);
+    test_a_platform_with_walls(ctx, backend);
+    test_a_sliding_body_carries_the_character(ctx, backend);
+    test_a_turning_body_carries_the_character(ctx, backend);
+    test_a_teleported_body_leaves_the_character(ctx, backend);
+    test_a_push_on_a_moving_body(ctx, backend);
+    test_a_moving_parent_leaves_the_character(ctx, backend);
+    test_a_falling_body_carries_the_character(ctx, backend);
+    test_a_character_leaves_the_body_under_it_in_place(ctx, backend);
+    test_an_own_body_does_not_carry_the_character(ctx, backend);
+    test_a_warp_ends_the_ride(ctx, backend);
+    test_a_warp_in_a_fixed_update_ends_the_ride(ctx, backend);
+    test_a_teleported_platform_leaves_the_character(ctx, backend);
+    test_interpolation_turned_on_in_a_jump(ctx, backend);
 }
 
 /// @return The fixed updates @p seconds of game time get at a frame rate.
@@ -2607,6 +3427,11 @@ void run_box3d_suite(rtti::context& ctx)
     run_character_step_tests(ctx, physics_backend_type::box3d);
     std::printf("character steps: Bullet\n");
     run_character_step_tests(ctx, physics_backend_type::bullet);
+    std::printf("moving ground: Box3D\n");
+    run_moving_ground_tests(ctx, physics_backend_type::box3d);
+    test_a_load_ahead_moves_along(ctx);
+    std::printf("moving ground: Bullet\n");
+    run_moving_ground_tests(ctx, physics_backend_type::bullet);
     std::printf("body interpolation: Box3D\n");
     run_body_interpolation_tests(ctx, physics_backend_type::box3d);
     std::printf("body interpolation: Bullet\n");

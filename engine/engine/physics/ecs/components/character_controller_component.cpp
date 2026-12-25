@@ -2,6 +2,8 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/physics/ecs/systems/physics_system.h>
 
+#include <numeric>
+
 namespace unravel
 {
 
@@ -290,6 +292,65 @@ void character_controller_component::set_ground(bool grounded, const character_g
 {
     grounded_ = grounded;
     ground_ = grounded ? ground : character_ground{};
+}
+
+namespace
+{
+template<typename Velocities>
+auto add_up(const Velocities& velocities) -> math::vec3
+{
+    return std::accumulate(velocities.begin(), velocities.end(), math::vec3{0.0f});
+}
+} // namespace
+
+auto character_controller_component::get_ground_velocity() const noexcept -> math::vec3
+{
+    return add_up(ride_.velocities);
+}
+
+auto character_controller_component::get_leaving_velocity() const noexcept -> math::vec3
+{
+    return add_up(ride_.velocities) - add_up(ride_.parent_velocities);
+}
+
+auto character_controller_component::get_ride() noexcept -> character_ride&
+{
+    return ride_;
+}
+
+void character_controller_component::end_ride() noexcept
+{
+    ride_ = {};
+    motion_.shown_ride = {};
+}
+
+void character_controller_component::end_knockback_and_ride() noexcept
+{
+    knockback_ = {};
+    end_ride();
+}
+
+auto character_controller_component::launch(const math::vec3& velocity) noexcept -> math::vec3
+{
+    // On ground that falls faster than the jump rises, the character would go down onto it again.
+    constexpr float slowest_rise = 1.0f;
+    knockback_ = {};
+    ride_.is_launched = true;
+    math::vec3 launched = velocity + get_leaving_velocity();
+    launched.y = math::max(launched.y, math::min(velocity.y, slowest_rise));
+    return launched;
+}
+
+void character_controller_component::replace_velocity(const math::vec3& velocity) noexcept
+{
+    knockback_ = {};
+    ride_.is_launched = velocity.y > 0.0f;
+}
+
+auto character_controller_component::get_kept_velocity(bool is_grounded_now) const noexcept -> math::vec3
+{
+    const bool has_lost_ground = grounded_ && !is_grounded_now;
+    return has_lost_ground && !ride_.is_launched ? get_leaving_velocity() : math::vec3{0.0f};
 }
 
 auto character_controller_component::get_knockback() const noexcept -> const math::vec3&

@@ -14,6 +14,11 @@ namespace Unravel.Core
     /// rate, carries the camera and whatever hangs under it along, and trails this component's <see cref="position"/>
     /// by at most one step. In OnFixedUpdate the two are the same. Writing <c>transform.position</c> or calling <see cref="Warp"/>
     /// teleports at once.
+    /// <para>
+    /// The entity it stands on carries it along when that entity has a <see cref="PhysicsComponent"/>, whether a
+    /// script, an animation or the simulation moves it. Walls still stop the character, a jump keeps the platform's
+    /// speed, and its rotation stays as scripts set it. Such a move is not part of <see cref="velocity"/>.
+    /// </para>
     /// </remarks>
     public class CharacterControllerComponent : Component
     {
@@ -35,7 +40,7 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// The entity the character stood on after its last physics step, such as a moving platform or a terrain.
+        /// The entity the character stood on after its last physics step, such as a platform or a terrain.
         /// It is <see cref="Entity.Invalid"/> in the air, and once that entity is destroyed.
         /// </summary>
         public Entity groundEntity

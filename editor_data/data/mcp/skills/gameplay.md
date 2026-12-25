@@ -22,8 +22,12 @@ and the C# that drives them. Check exact signatures with scripting-api before wr
       if (Input.IsPressed("Jump") && cc.isGrounded) { cc.Jump(jumpSpeed); }
 
 - cc.groundNormal is the slope under the player and cc.groundEntity what it stands
-  on (a moving platform, a trap floor). A hit knocks it back with
+  on (a trap floor, a button). A hit knocks it back with
   cc.ApplyImpulse(away * 6.0f): it slides about 1 m and stops by itself.
+- A moving platform carries the player by itself: give the platform Physics
+  (kinematic) and a shape, and move or turn its transform in a script or an
+  animation. Do not parent the player to it or add its movement to cc.Move. A jump
+  keeps the platform's speed. The player does not turn with a platform that turns.
 - Horizontal / Vertical / Jump are in the default input map (W A S D, arrows,
   space). Add actions with input_map_action.
 - Start from engine:/data/scripts/samples/SampleCharacterController.cs for camera-

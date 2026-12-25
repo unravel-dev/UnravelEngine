@@ -96,6 +96,15 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   is in the way takes it down to the speed it gives way at (`stop_at_obstacle`), and
   `slow_knockback` wears the rest off. A surface within the slope limit is never in the way, nor
   pushed by the walk.
+- The body a character stands on carries it (`character_ride.h`), whatever moves that body: an animation, a
+  script in any update, the simulation. A step hands the backend how far the place under the feet goes
+  (`character_ride::step_move`), which walls still stop; between steps the character is shown moved along with the
+  ground. That move is no walk and is not in `velocity`: walks, pushes and knockbacks are relative to the
+  ground. A jump or a step off the edge keeps its speed (`get_leaving_velocity`: without what a parent of the
+  character goes on moving it). A new way to teleport a character ends its ride (`end_ride`), and
+  terrains, plants, ragdolls and other characters carry nothing.
+- A character's contacts have no friction, on both backends: its own object is immovable, so with friction
+  one that stands on a raft or a crate would hold it in place.
 - In C#, an interpolated character's `transform.position` trails `CharacterController.position`
   (where the last step left it) by up to one step. Scripts place a character with `Warp`.
 - The cylinder primitive mesh is 2 m tall and 1 m across; a physics cylinder is 1 m long by
@@ -109,8 +118,10 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 - Frame order (`frame_update_priority` in `engine/engine/events.h`): `physics_system` steps in
   `on_frame_update` at `physics`, after the scene-system band (animation, root motion) and
   before scripts, so kinematic bodies and ragdoll hitboxes follow this frame's pose and
-  scripts see the stepped world. At `physics_late`, after script LateUpdate,
-  `show_moved_ragdolls` shows again every ragdoll whose model a script moved since.
+  scripts see the stepped world. At `physics_riders`, between script Update and LateUpdate, and
+  at `physics_late`, after LateUpdate, characters are shown where the ground a script moved took
+  them; at `physics_late` `show_moved_ragdolls` also shows again every ragdoll whose model a
+  script moved since.
 - Nothing steps unless `play_mode::is_simulation_running()`. The first running frame and a
   paused simulation run with dt 0: no steps, but ragdolls are still captured and shown,
   because the animation poses their bones every frame. `on_play_begin` resets the step runner
@@ -176,6 +187,7 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 | Components | `engine/engine/physics/ecs/components/` |
 | Shape of a new body, bodies without one | `engine/engine/physics/shape_fit.h` |
 | Shared types, `stepped_motion` | `engine/engine/physics/physics_types.h` |
+| Characters on moving ground | `engine/engine/physics/ecs/systems/character_ride.h` |
 | Ragdoll capture and show | `engine/engine/physics/ecs/systems/ragdoll_poses.h` |
 | Destructibles: damage, islands, debris, drawing | `engine/engine/physics/destruction/destruction_system.h` |
 | Inspectors | `editor/editor/hub/panels/inspector_panel/inspectors/inspector_physics_components.h`, `editor/editor/hub/panels/inspector_panel/inspectors/inspector_physics_shape.h` |

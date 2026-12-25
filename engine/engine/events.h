@@ -60,12 +60,17 @@ struct frame_update_priority
     /// camera sees where the agents went.
     static constexpr int64_t navigation_crowd = -2000;
 
+    /// Physics shows the characters on a body that moved since the fixed steps where it took them. After the scripts
+    /// and the crowd, which move platforms; before LateUpdate, so a follow camera sees them there.
+    static constexpr int64_t physics_riders = -3000;
+
     /// Script LateUpdate - after every other frame-update consumer but physics_late and audio, which have to see what
     /// it did.
     static constexpr int64_t scripts_late = -100000;
 
     /// Physics after every script, LateUpdate included: a ragdoll whose character a script moved since the fixed
-    /// steps is shown again where its bodies are, so the move does not carry the shown pose along for a frame.
+    /// steps is shown again where its bodies are, so the move does not carry the shown pose along for a frame. The
+    /// characters on a body that LateUpdate moved are shown where it took them.
     static constexpr int64_t physics_late = -200000;
 
     /// Audio: starts what the frame played and hears it from where the frame left the listener and the sources. After

@@ -54,6 +54,8 @@ constexpr int box_corner_count = 8;
 constexpr float scale_epsilon = 1e-4f;
 /// Generous epsilon for float conversion noise when writing transforms back.
 constexpr float transform_sync_epsilon = 0.009f;
+/// The same for a character: a slow walk or a slow platform would show anything larger, and one at rest moves by less.
+constexpr float character_sync_epsilon = 1e-6f;
 /// Same clamp the Bullet backend applies to combined friction.
 constexpr float max_combined_friction = 10.0f;
 /// Inertia per unit mass for a body whose shapes produced no mass (mesh-only bodies):
@@ -257,6 +259,9 @@ constexpr uint64_t combine_bits = 2;
 constexpr uint64_t combine_mask = (1u << combine_bits) - 1u;
 constexpr uint64_t friction_shift = combine_bits;
 constexpr uint64_t restitution_shift = 0;
+/// The material of a character. It moves by its own rules, so it slides over what it touches: with friction, one that
+/// stands on a body would hold that body in place.
+constexpr uint64_t character_material = 1u << (2 * combine_bits);
 
 auto encode_combine_modes(unravel::combine_mode friction, unravel::combine_mode restitution) -> uint64_t
 {
@@ -300,6 +305,10 @@ auto combine_values(float a, float b, unravel::combine_mode mode) -> float
 /// World level mixing callbacks. Called from worker threads; pure by design.
 auto combined_friction_callback(float friction_a, uint64_t material_a, float friction_b, uint64_t material_b) -> float
 {
+    if(((material_a | material_b) & character_material) != 0)
+    {
+        return 0.0f;
+    }
     const auto mode = pick_combine_mode(decode_friction_combine(material_a), decode_friction_combine(material_b));
     const float friction = combine_values(friction_a, friction_b, mode);
     return std::clamp(friction, -max_combined_friction, max_combined_friction);
@@ -2691,7 +2700,50 @@ struct mover_query
     int plane_count{0};
     /// Where the planes were collected; empty while they are not the surfaces as they are.
     hpp::optional<math::vec3> planes_origin{};
+    /// The body that carries the mover, and how fast. While it does, that body and the ones that give way to it are not
+    /// in the way.
+    entt::entity carrier{entt::null};
+    math::vec3 carry_velocity{};
 };
+
+auto make_mover_query(box3d::world& world, box3d::character_controller& cc) -> mover_query
+{
+    mover_query query;
+    query.world = &world;
+    query.cc = &cc;
+    query.origin = cc.position;
+    query.capsule = make_mover_capsule(cc);
+    query.filter = box3d::make_query_filter(cc.category_bits, cc.mask_bits);
+    return query;
+}
+
+/// The live body an entity owns, or the null id.
+auto find_body_id(entt::const_handle entity) -> b3BodyId
+{
+    if(!entity)
+    {
+        return b3_nullBodyId;
+    }
+    if(const auto* body = entity.try_get<box3d::rigidbody>(); body && b3Body_IsValid(body->body))
+    {
+        return body->body;
+    }
+    return b3_nullBodyId;
+}
+
+/// Whether a body gets out of the way of what carries the mover, such as a wall or a load of the same platform.
+auto gives_way(b3BodyId body, const mover_query& query) -> bool
+{
+    // Of the speed of the ride. Friction leaves a load on the platform a little behind while it speeds up.
+    constexpr float smallest_share = 0.9f;
+    if(b3Body_GetType(body) == b3_staticBody)
+    {
+        return false;
+    }
+    const math::vec3 velocity = box3d::from_b3(b3Body_GetWorldPointVelocity(body, box3d::to_b3_pos(query.origin)));
+    const float ride_square = math::dot(query.carry_velocity, query.carry_velocity);
+    return math::dot(velocity, query.carry_velocity) >= smallest_share * ride_square;
+}
 
 /// The mover ignores its own proxy body and sensors; sensors are observed through the
 /// proxy shape instead, and must never block movement.
@@ -2703,6 +2755,11 @@ auto mover_accepts_shape(b3ShapeId shape, const mover_query& query) -> bool
     }
     if(query.cc->own_ragdoll != entt::null &&
        box3d::decode_entity(b3Body_GetUserData(b3Shape_GetBody(shape))) == query.cc->own_ragdoll)
+    {
+        return false;
+    }
+    if(query.carrier != entt::null &&
+       (box3d::entity_from_shape(shape) == query.carrier || gives_way(b3Shape_GetBody(shape), query)))
     {
         return false;
     }
@@ -2949,7 +3006,8 @@ auto find_or_add_push(walk_pushes& pushes, b3BodyId body) -> walk_push&
 
 /**
  * @brief Lets the character shove the dynamic bodies it touches in a step, one-sided: nothing pushes it back.
- * @param walk_velocity The walk it wants, in m/s: bodies in its way are brought up to it, not the ground it walks on.
+ * @param walk_velocity The walk it wants and the speed of the ground that carries it, in m/s: bodies in its way are
+ *                      brought up to it, not the ground it walks on.
  * @param max_walk_impulse The most impulse the walk gives each body.
  * @param vertical_speed The rise or fall it met them with, in m/s, which nothing it lands on holds back.
  */
@@ -3000,9 +3058,11 @@ void push_dynamic_bodies(const mover_query& query,
     }
 }
 
-/// Ends the part of a character's knockback that what it touches, and cannot stand on, stopped in this step.
+/// Ends the part of a character's knockback that what it touches, and cannot stand on, stopped in this step. The
+/// knockback is relative to the ground, which carries the character at @p ground_velocity.
 void stop_knockback(const mover_query& query,
                     character_controller_component& comp,
+                    const math::vec3& ground_velocity,
                     const math::vec3& blocked_velocity,
                     float slope_cosine)
 {
@@ -3014,9 +3074,9 @@ void stop_knockback(const mover_query& query,
             continue;
         }
         const b3BodyId body = b3Shape_GetBody(contact.shape);
-        const b3Vec3 velocity = b3Body_GetWorldPointVelocity(body, box3d::to_b3_pos(contact.point));
-        comp.set_knockback(
-            stop_at_obstacle(comp.get_knockback(), contact.normal, box3d::from_b3(velocity), blocked_velocity));
+        const math::vec3 velocity =
+            box3d::from_b3(b3Body_GetWorldPointVelocity(body, box3d::to_b3_pos(contact.point))) - ground_velocity;
+        comp.set_knockback(stop_at_obstacle(comp.get_knockback(), contact.normal, velocity, blocked_velocity));
     }
 }
 
@@ -3150,6 +3210,44 @@ auto snap_to_ground_below(mover_query& query, float step_height) -> bool
     return true;
 }
 
+/// Whether the world step about to run moves the body an entity owns, rather than a sync that has placed it already.
+auto is_moved_by_step(entt::handle entity) -> bool
+{
+    const b3BodyId body = find_body_id(entity);
+    if(B3_IS_NULL(body) || b3Body_GetType(body) == b3_staticBody)
+    {
+        return false;
+    }
+    return b3LengthSquared(b3Body_GetLinearVelocity(body)) > 0.0f ||
+           b3LengthSquared(b3Body_GetAngularVelocity(body)) > 0.0f;
+}
+
+/// Takes the mover along with the body it stands on, up to what stands in the way.
+/// @return What of the move that stopped.
+auto carry_mover(mover_query& query, const math::vec3& ride, entt::entity carrier, float slope_cosine, float dt)
+    -> math::vec3
+{
+    if(ride == math::vec3{0.0f})
+    {
+        return ride;
+    }
+    const math::vec3 start = query.origin;
+    query.carrier = carrier;
+    query.carry_velocity = ride / dt;
+    query.planes_origin.reset();
+    const math::vec3 sideways{ride.x, 0.0f, ride.z};
+    if(sideways != math::vec3{0.0f})
+    {
+        solve_mover_translation(query, sideways, slope_cosine, steep_planes::are_walls);
+    }
+    const math::vec3 lift{0.0f, ride.y, 0.0f};
+    query.origin += lift * cast_mover(query, lift);
+    query.carrier = entt::null;
+    query.planes_origin.reset();
+    const math::vec3 stopped = ride - (query.origin - start);
+    return math::length(stopped) > box3d::mover_tolerance ? stopped : math::vec3{0.0f};
+}
+
 /// Adds the step's gravity to the free velocity, under the terminal speed and the damping of the character.
 void integrate_free_velocity(const box3d::world& world,
                              const character_controller_component& comp,
@@ -3174,6 +3272,8 @@ void integrate_free_velocity(const box3d::world& world,
  * stairs and slopes it walks down, and what it then touches decides whether it stands on the
  * ground and clips its velocity. Ground over the slope limit holds nothing: it is a wall to
  * the walk, no step leads up it, and a fall slides down it.
+ * What the ground moves by is no walk: it is added while the mover and the ground are at the same end of the step,
+ * after the walk for a ground the world step moves and before it for one placed already.
  * Runs before the world step; the kinematic proxy is then driven to the new pose so it
  * pushes dynamic bodies and is seen by sensors at the end of the step.
  */
@@ -3203,13 +3303,20 @@ void step_character(box3d::world& world,
     request.slope_cosine = std::cos(math::radians(comp.get_slope_limit()));
     cc.pending_displacement = math::vec3{0.0f};
 
-    mover_query query;
-    query.world = &world;
-    query.cc = &cc;
-    query.origin = cc.position;
-    query.capsule = make_mover_capsule(cc);
-    query.filter = box3d::make_query_filter(cc.category_bits, cc.mask_bits);
-    const math::vec3 start = cc.position;
+    mover_query query = make_mover_query(world, cc);
+
+    const entt::handle carrier = comp.get_ground_entity();
+    const auto carry = [&]
+    {
+        auto& ride = comp.get_ride();
+        ride.stopped_move = carry_mover(query, ride.step_move, carrier.entity(), request.slope_cosine, dt);
+    };
+    const bool is_ground_ahead = !is_moved_by_step(carrier);
+    if(is_ground_ahead)
+    {
+        carry();
+    }
+    const math::vec3 start = query.origin;
 
     const mover_result moved = walk_mover(query, request);
     if(moved.hit_ceiling)
@@ -3242,11 +3349,13 @@ void step_character(box3d::world& world,
 
     cc.velocity = box3d::from_b3(b3ClipVector(box3d::to_b3(cc.velocity), query.planes, query.plane_count));
 
-    const math::vec3 walk_velocity = math::vec3{request.walk.x, 0.0f, request.walk.z} / dt;
+    const math::vec3 ground_velocity = comp.get_ride().step_move / dt;
+    const math::vec3 walk_velocity = math::vec3{request.walk.x, 0.0f, request.walk.z} / dt + ground_velocity;
     // Ground that carries the character already holds its fall.
     const float vertical_speed = was_grounded ? 0.0f : (request.rise - request.fall) / dt;
     push_dynamic_bodies(query, walk_velocity, comp.get_push_strength() * dt, vertical_speed, request.slope_cosine);
-    stop_knockback(query, comp, (request.walk - (query.origin - start)) / dt, request.slope_cosine);
+    const math::vec3 blocked_velocity = (request.walk - (query.origin - start)) / dt;
+    stop_knockback(query, comp, ground_velocity, blocked_velocity, request.slope_cosine);
     comp.slow_knockback(cc.grounded, dt);
 
     cc.touching.clear();
@@ -3257,14 +3366,22 @@ void step_character(box3d::world& world,
 
     cc.position = query.origin;
 
+    cc.velocity += comp.get_kept_velocity(cc.grounded);
     comp.set_ground(cc.grounded,
                     cc.grounded ? find_ground(*comp.get_owner().registry(), query, request.slope_cosine)
                                 : character_ground{});
     if(cc.grounded)
     {
-        // On the ground only move() and a knockback carry the character along.
+        // On the ground only move(), a knockback and the ground itself carry the character along.
         cc.velocity.x = 0.0f;
         cc.velocity.z = 0.0f;
+    }
+    if(!is_ground_ahead)
+    {
+        // The search for the ground moved the query.
+        query.origin = cc.position;
+        carry();
+        cc.position = query.origin;
     }
 
     b3WorldTransform target;
@@ -3272,6 +3389,29 @@ void step_character(box3d::world& world,
     target.q = box3d::identity_quat();
     b3Body_SetTargetTransform(cc.body, target, dt, true);
     restart_sleep_while_moving(world, cc.body);
+}
+
+/// Lets a character down onto a body that went down under it in the world step.
+void follow_ground_down(box3d::world& world,
+                        character_controller_component& comp,
+                        box3d::character_controller& cc,
+                        float dt)
+{
+    const b3BodyId ground = find_body_id(comp.get_ground_entity());
+    if(B3_IS_NULL(ground) || b3Body_GetType(ground) != b3_dynamicBody || !b3Body_IsValid(cc.body))
+    {
+        return;
+    }
+    const float rise = b3Body_GetWorldPointVelocity(ground, box3d::to_b3_pos(cc.position)).y * dt;
+    if(rise > -box3d::mover_tolerance)
+    {
+        return;
+    }
+    mover_query query = make_mover_query(world, cc);
+    if(snap_to_ground_below(query, math::max(comp.get_step_height(), 0.0f)))
+    {
+        cc.position = query.origin;
+    }
 }
 
 void make_character_controller_body(box3d::world& world, entt::handle entity, character_controller_component& comp)
@@ -3314,6 +3454,7 @@ void make_character_controller_body(box3d::world& world, entt::handle entity, ch
     shape_def.enableSensorEvents = true;
     shape_def.enableContactEvents = false;
     shape_def.enableHitEvents = false;
+    shape_def.baseMaterial.userMaterialId = box3d::character_material;
 
     if(2.0f * cc.half_segment < B3_MIN_CAPSULE_LENGTH)
     {
@@ -3457,10 +3598,10 @@ auto from_physics_cc(box3d::world& /*world*/, transform_component& transform, ch
     {
         return false;
     }
-    const math::vec3 p = cc->position - comp.get_center();
     // The mover never rotates; the ECS rotation stays authoritative.
-    const bool changed =
-        transform.set_position_and_rotation_global(p, transform.get_rotation_global(), box3d::transform_sync_epsilon);
+    const bool changed = transform.set_position_and_rotation_global(cc->position - comp.get_center(),
+                                                                    transform.get_rotation_global(),
+                                                                    box3d::character_sync_epsilon);
 
     comp.set_velocity_internal(cc->velocity + comp.get_knockback());
     // Resolved before the bit is cleared, as for bodies: a later local-space write must still raise it.
@@ -3573,19 +3714,6 @@ auto get_joint_axis_rotation(joint_type type) -> math::quat
         default:
             return math::identity<math::quat>();
     }
-}
-
-auto find_body_id(entt::handle entity) -> b3BodyId
-{
-    if(!entity)
-    {
-        return b3_nullBodyId;
-    }
-    if(const auto* body = entity.try_get<box3d::rigidbody>(); body && b3Body_IsValid(body->body))
-    {
-        return body->body;
-    }
-    return b3_nullBodyId;
 }
 
 /// A world frame in a body's space.
@@ -6490,6 +6618,16 @@ void box3d_backend::move_character(character_controller_component& comp, const m
     cc->pending_displacement += displacement;
 }
 
+auto box3d_backend::get_point_velocity(const physics_component& comp, const math::vec3& position) const -> math::vec3
+{
+    const b3BodyId body = box3d::find_body_id(comp.get_owner());
+    if(B3_IS_NULL(body) || !b3Body_IsAwake(body))
+    {
+        return math::vec3{0.0f};
+    }
+    return box3d::from_b3(b3Body_GetWorldPointVelocity(body, box3d::to_b3_pos(position)));
+}
+
 void box3d_backend::jump_character(character_controller_component& comp, const math::vec3& direction)
 {
     auto owner = comp.get_owner();
@@ -6498,8 +6636,7 @@ void box3d_backend::jump_character(character_controller_component& comp, const m
     {
         return;
     }
-    cc->velocity = direction;
-    comp.set_knockback({});
+    cc->velocity = comp.launch(direction);
     cc->grounded = false;
     cc->jumping = true;
 }
@@ -6532,7 +6669,7 @@ void box3d_backend::warp_character(character_controller_component& comp, const m
         transform->set_position_global(position);
     }
     box3d::set_character_pose(*cc, position + comp.get_center(), cc->rotation);
-    comp.set_knockback({});
+    comp.end_knockback_and_ride();
 }
 
 void box3d_backend::set_character_linear_velocity(character_controller_component& comp, const math::vec3& velocity)
@@ -6544,7 +6681,7 @@ void box3d_backend::set_character_linear_velocity(character_controller_component
         return;
     }
     cc->velocity = velocity;
-    comp.set_knockback({});
+    comp.replace_velocity(velocity);
 }
 
 void box3d_backend::on_pre_destroy_entity(entt::registry& r, entt::entity e)
@@ -6607,7 +6744,7 @@ void box3d_backend::on_destroy_active_component(entt::registry& r, entt::entity 
         }
         if(auto* comp = entity.try_get<character_controller_component>())
         {
-            comp->set_knockback({});
+            comp->end_knockback_and_ride();
         }
         if(auto* cc = entity.try_get<box3d::character_controller>())
         {
@@ -7190,6 +7327,11 @@ void box3d_backend::simulate(delta_t step_dt)
     b3World_Step(world.id, dt, sub_steps);
     world.in_simulate = false;
     box3d::restore_sleep(world, registry);
+    registry.view<character_controller_component, box3d::character_controller, active_component>().each(
+        [&](auto /*e*/, auto&& comp, auto&& cc, auto&& /*active*/)
+        {
+            box3d::follow_ground_down(world, comp, cc, dt);
+        });
 
     box3d::collect_broken_joints(world, ec.get_scene());
     box3d::collect_destructible_hits(world, registry);

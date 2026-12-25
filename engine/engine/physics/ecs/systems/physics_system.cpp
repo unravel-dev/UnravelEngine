@@ -9,6 +9,7 @@
 #include <engine/physics/ecs/components/character_controller_component.h>
 #include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/physics/ecs/components/physics_component.h>
+#include <engine/physics/ecs/systems/character_ride.h>
 #include <engine/physics/ecs/systems/ragdoll_poses.h>
 #include <engine/play_mode.h>
 #include <engine/profiler/profiler.h>
@@ -65,6 +66,17 @@ void for_each_tracked(entt::registry& registry, Function& function)
             {
                 function(transform, component);
             }
+        });
+}
+
+/// Runs a function on every character, shown between steps or not.
+template<typename Function>
+void for_each_character(entt::registry& registry, Function&& function)
+{
+    registry.view<transform_component, character_controller_component, active_component>().each(
+        [&](auto /*entity*/, auto& transform, auto& character, auto& /*active*/)
+        {
+            function(transform, character);
         });
 }
 
@@ -191,14 +203,39 @@ void carry_step_poses(const transform_component& transform, stepped_motion& moti
 }
 
 /// A parent moved the mover since it was drawn: the step poses move along, and the backend places the carried pose.
-void follow_parent(transform_component& transform, stepped_motion& motion, bool turns)
+/// @return Whether a parent did.
+auto follow_parent(transform_component& transform, stepped_motion& motion, bool turns) -> bool
 {
     if(is_at_pose(transform, motion.shown_position, motion.shown_rotation, turns))
     {
-        return;
+        return false;
     }
     carry_step_poses(transform, motion);
     request_sync(transform);
+    return true;
+}
+
+void end_ride(character_controller_component& character)
+{
+    character.end_ride();
+}
+
+/// Nothing carries a body: these two are for characters.
+void end_ride(physics_component& /*body*/)
+{
+}
+
+void rebase_ride(physics_component& /*body*/)
+{
+}
+
+/// Starts a mover over where something teleported it: the backend places it there, and nothing carries it.
+template<typename Mover>
+void restart_teleported(transform_component& transform, Mover& mover)
+{
+    restart_at_transform(transform, mover.get_motion());
+    request_sync(transform);
+    end_ride(mover);
 }
 
 /**
@@ -206,20 +243,23 @@ void follow_parent(transform_component& transform, stepped_motion& motion, bool 
  *        write starts it over there, and a parent's move carries its step poses along. The backend follows the last
  *        two.
  */
-void follow_transform(transform_component& transform, stepped_motion& motion, bool turns)
+template<typename Mover>
+void follow_transform(transform_component& transform, Mover& mover)
 {
+    stepped_motion& motion = mover.get_motion();
+    const bool turns = is_turning(mover);
     if(!motion.is_tracked)
     {
         restart_at_transform(transform, motion);
-        return;
     }
-    if(is_written_since_shown(transform, motion, turns))
+    else if(is_written_since_shown(transform, motion, turns))
     {
-        restart_at_transform(transform, motion);
-        request_sync(transform);
-        return;
+        restart_teleported(transform, mover);
     }
-    follow_parent(transform, motion, turns);
+    else if(follow_parent(transform, motion, turns))
+    {
+        rebase_ride(mover);
+    }
 }
 
 /**
@@ -266,6 +306,51 @@ void release_body(transform_component& transform, physics_component& body)
     motion = {};
 }
 
+/**
+ * @brief Where a mover is shown between its step poses. Equal poses are taken as they are: mixing a pose with itself
+ *        is not exact, and a resting mover would be rewritten every frame.
+ */
+auto get_shown_position(const stepped_motion& motion, float step_fraction) -> math::vec3
+{
+    if(motion.step_start_position == motion.step_end_position)
+    {
+        return motion.step_end_position;
+    }
+    return math::mix(motion.step_start_position, motion.step_end_position, step_fraction);
+}
+
+auto get_shown_rotation(const stepped_motion& motion, float step_fraction) -> math::quat
+{
+    if(motion.step_start_rotation == motion.step_end_rotation)
+    {
+        return motion.step_end_rotation;
+    }
+    return math::slerp(motion.step_start_rotation, motion.step_end_rotation, step_fraction);
+}
+
+/// Shows a character where the ground took it since its last step. A child of that ground is there already; one that
+/// another parent or a script moved stays where it is.
+void show_rider(transform_component& transform, character_controller_component& character, float step_fraction)
+{
+    if(!has_ride_to_show(character))
+    {
+        return;
+    }
+    auto& motion = character.get_motion();
+    const math::vec3 stepped = get_shown_position(motion, step_fraction);
+    const math::vec3 lead = get_ride_lead(character, stepped);
+    const math::vec3 position = stepped + lead + motion.shown_ride.error;
+    const math::vec3 held = transform.get_position_global();
+    const bool is_carried_only = held == motion.shown_position || math::distance(held, position) < RIDE_TOLERANCE;
+    if(is_written_since_shown(transform, motion, is_turning(character)) || !is_carried_only)
+    {
+        return;
+    }
+    place_pose(transform, position, motion.shown_rotation, is_turning(character));
+    note_shown(transform, motion);
+    motion.shown_ride.is_carried = lead != math::vec3{0.0f};
+}
+
 /// @return Whether the character is shown between steps this frame.
 auto begin_character_frame(transform_component& transform,
                            character_controller_component& character,
@@ -278,9 +363,8 @@ auto begin_character_frame(transform_component& transform,
         release_character(transform, character, backend);
         return false;
     }
-    auto& motion = character.get_motion();
-    follow_transform(transform, motion, is_turning(character));
-    motion.add_queued_time(frame_seconds, max_queued_seconds);
+    follow_transform(transform, character);
+    character.get_motion().add_queued_time(frame_seconds, max_queued_seconds);
     return true;
 }
 
@@ -292,7 +376,7 @@ auto begin_body_frame(transform_component& transform, physics_component& body) -
         release_body(transform, body);
         return false;
     }
-    follow_transform(transform, body.get_motion(), is_turning(body));
+    follow_transform(transform, body);
     return true;
 }
 
@@ -300,13 +384,16 @@ auto begin_frame(entt::registry& registry, physics_backend& backend, float frame
     -> tracked_movers
 {
     tracked_movers tracked;
-    registry.view<transform_component, character_controller_component, active_component>().each(
-        [&](auto /*entity*/, auto& transform, auto& character, auto& /*active*/)
-        {
-            const bool is_shown =
-                begin_character_frame(transform, character, backend, frame_seconds, max_queued_seconds);
-            tracked.has_characters = tracked.has_characters || is_shown;
-        });
+    for_each_character(registry,
+                       [&](transform_component& transform, character_controller_component& character)
+                       {
+                           const bool is_shown = begin_character_frame(transform,
+                                                                       character,
+                                                                       backend,
+                                                                       frame_seconds,
+                                                                       max_queued_seconds);
+                           tracked.has_characters = tracked.has_characters || is_shown;
+                       });
     registry.view<transform_component, physics_component, active_component>().each(
         [&](auto /*entity*/, auto& transform, auto& body, auto& /*active*/)
         {
@@ -316,19 +403,35 @@ auto begin_frame(entt::registry& registry, physics_backend& backend, float frame
     return tracked;
 }
 
+/**
+ * @brief Runs a function that places a mover on every one shown between steps.
+ *
+ * Placing a body moves the characters that are its children, and placing a character its bodies: the characters come
+ * first, and again after the bodies.
+ */
+template<typename Function>
+void place_tracked_movers(entt::registry& registry, const tracked_movers& tracked, Function&& place)
+{
+    for_each_tracked_mover(registry, tracked, place);
+    if(tracked.has_characters && tracked.has_bodies)
+    {
+        for_each_tracked<character_controller_component>(registry, place);
+    }
+}
+
 /// Before the steps, every mover's transform holds where it really is, which fixed updates read and the backend syncs.
 void put_at_step_ends(entt::registry& registry, const tracked_movers& tracked)
 {
-    for_each_tracked_mover(registry,
-                           tracked,
-                           [](transform_component& transform, auto& component)
-                           {
-                               const stepped_motion& motion = component.get_motion();
-                               place_pose(transform,
-                                          motion.step_end_position,
-                                          motion.step_end_rotation,
-                                          is_turning(component));
-                           });
+    place_tracked_movers(registry,
+                         tracked,
+                         [](transform_component& transform, auto& component)
+                         {
+                             const stepped_motion& motion = component.get_motion();
+                             place_pose(transform,
+                                        motion.step_end_position,
+                                        motion.step_end_rotation,
+                                        is_turning(component));
+                         });
 }
 
 void hand_moves_to_step(entt::registry& registry,
@@ -349,6 +452,25 @@ void hand_moves_to_step(entt::registry& registry,
         }
     };
     for_each_tracked<character_controller_component>(registry, hand_move);
+}
+
+void hand_rides_to_step(entt::registry& registry, physics_backend& backend, float step_seconds)
+{
+    for_each_character(registry,
+                       [&](transform_component& transform, character_controller_component& character)
+                       {
+                           look_at_ground(transform, character, backend, ride_moment::fixed_update, step_seconds);
+                           hand_ride_to_step(transform, character, backend, step_seconds);
+                       });
+}
+
+void end_ride_steps(entt::registry& registry)
+{
+    for_each_character(registry,
+                       [](transform_component& transform, character_controller_component& character)
+                       {
+                           end_ride_step(transform, character);
+                       });
 }
 
 /// Reads the poses a step begins at, after the backend synced the transforms written since the last step.
@@ -384,17 +506,17 @@ void adopt_contact_teleports(entt::registry& registry, const tracked_movers& tra
                            tracked,
                            [](transform_component& transform, auto& component)
                            {
-                               stepped_motion& motion = component.get_motion();
+                               const stepped_motion& motion = component.get_motion();
                                const bool turns = is_turning(component);
                                if(!is_at_pose(transform, motion.step_end_position, motion.step_end_rotation, turns))
                                {
-                                   restart_at_transform(transform, motion);
-                                   request_sync(transform);
+                                   restart_teleported(transform, component);
                                }
                            });
 }
 
-/// One fixed step after its fixed update: queued moves handed over, the world synced and stepped, the poses read.
+/// One fixed step after its fixed update: queued moves and those of the ground handed over, the world synced and
+/// stepped, the poses read.
 void simulate_step(rtti::context& ctx,
                    physics_backend& backend,
                    entt::registry& registry,
@@ -403,52 +525,41 @@ void simulate_step(rtti::context& ctx,
 {
     const delta_t step_dt(step_seconds);
     hand_moves_to_step(registry, tracked, backend, step_seconds);
+    hand_rides_to_step(registry, backend, step_seconds);
     destruction::begin_step(ctx, registry, backend);
     backend.sync_to_physics(ctx, step_dt);
     note_step_starts(registry, tracked);
     backend.simulate(step_dt);
     backend.sync_from_physics(ctx);
     note_step_ends(registry, tracked);
+    end_ride_steps(registry);
     backend.dispatch_contacts(ctx);
     adopt_contact_teleports(registry, tracked);
     destruction::end_step(ctx, registry, backend, step_seconds);
 }
 
-/**
- * @brief Where a mover is shown between its step poses. Equal poses are taken as they are: mixing a pose with itself
- *        is not exact, and a resting mover would be rewritten every frame.
- */
-auto get_shown_position(const stepped_motion& motion, float step_fraction) -> math::vec3
-{
-    if(motion.step_start_position == motion.step_end_position)
-    {
-        return motion.step_end_position;
-    }
-    return math::mix(motion.step_start_position, motion.step_end_position, step_fraction);
-}
-
-auto get_shown_rotation(const stepped_motion& motion, float step_fraction) -> math::quat
-{
-    if(motion.step_start_rotation == motion.step_end_rotation)
-    {
-        return motion.step_end_rotation;
-    }
-    return math::slerp(motion.step_start_rotation, motion.step_end_rotation, step_fraction);
-}
-
 void show_movers(entt::registry& registry, const tracked_movers& tracked, float step_fraction)
 {
-    for_each_tracked_mover(registry,
-                           tracked,
-                           [&](transform_component& transform, auto& component)
-                           {
-                               stepped_motion& motion = component.get_motion();
-                               place_pose(transform,
-                                          get_shown_position(motion, step_fraction),
-                                          get_shown_rotation(motion, step_fraction),
-                                          is_turning(component));
-                               note_shown(transform, motion);
-                           });
+    place_tracked_movers(registry,
+                         tracked,
+                         [&](transform_component& transform, auto& component)
+                         {
+                             stepped_motion& motion = component.get_motion();
+                             place_pose(transform,
+                                        get_shown_position(motion, step_fraction),
+                                        get_shown_rotation(motion, step_fraction),
+                                        is_turning(component));
+                             note_shown(transform, motion);
+                         });
+}
+
+void show_tracked_riders(entt::registry& registry, float step_fraction)
+{
+    auto show = [&](transform_component& transform, character_controller_component& character)
+    {
+        show_rider(transform, character, step_fraction);
+    };
+    for_each_tracked<character_controller_component>(registry, show);
 }
 
 /// Whether game time pays for another step and the frame may still run one.
@@ -492,6 +603,12 @@ auto make_usable_steps(fixed_step_settings steps) -> fixed_step_settings
         steps.step_seconds = defaults.fixed_timestep;
     }
     return {math::max(steps.step_seconds, settings::physics_settings::min_fixed_timestep), math::max(steps.max_steps, 1)};
+}
+
+/// The game time a frame steps. None for the first frame that runs, whose time holds the start's hitch, or in a pause.
+auto get_stepped_time(const play_mode& play, const frame_times& times) -> delta_t
+{
+    return play.frames_running() == 0 || play.is_simulation_paused() ? delta_t::zero() : times.scaled;
 }
 
 auto is_physics_playing(rtti::context& ctx) -> bool
@@ -565,6 +682,8 @@ void fixed_step_runner::advance(rtti::context& ctx,
 {
     auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
     elapsed_ += frame_seconds;
+    step_seconds_ = step_seconds;
+    show_riders(ctx, backend, ride_moment::before_steps, frame_seconds);
     // Game time left for later frames is capped at max_steps + 1 steps, a little more than one frame's steps catch up:
     // beyond that a slow frame rate would only fall further behind, so the rest is dropped. Queued character moves
     // span no more than that either.
@@ -584,6 +703,32 @@ void fixed_step_runner::advance(rtti::context& ctx,
     elapsed_ = math::min(elapsed_, max_elapsed);
     step_fraction_ = compute_step_fraction(elapsed_, step_seconds);
     show_movers(registry, tracked, step_fraction_);
+    if(tracked.has_characters)
+    {
+        show_tracked_riders(registry, step_fraction_);
+    }
+}
+
+void fixed_step_runner::show_riders(rtti::context& ctx,
+                                    const physics_backend& backend,
+                                    ride_moment moment,
+                                    float frame_seconds) const
+{
+    auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
+    for_each_character(registry,
+                       [&](transform_component& transform, character_controller_component& character)
+                       {
+                           look_at_ground(transform, character, backend, moment, frame_seconds);
+                       });
+    if(moment == ride_moment::update)
+    {
+        auto smooth = [&](transform_component& /*transform*/, character_controller_component& character)
+        {
+            smooth_ride_change(character, step_fraction_, step_seconds_, frame_seconds);
+        };
+        for_each_tracked<character_controller_component>(registry, smooth);
+    }
+    show_tracked_riders(registry, step_fraction_);
 }
 
 void fixed_step_runner::run_fixed_update(rtti::context& ctx, delta_t step)
@@ -659,6 +804,10 @@ auto physics_system::init(rtti::context& ctx) -> bool
     auto& ev = ctx.get_cached<events>();
     ev.on_frame_update.connect(sentinel_, frame_update_priority::physics, this, &physics_system::on_frame_update);
     ev.on_frame_update.connect(sentinel_,
+                               frame_update_priority::physics_riders,
+                               this,
+                               &physics_system::on_frame_scripts_updated);
+    ev.on_frame_update.connect(sentinel_,
                                frame_update_priority::physics_late,
                                this,
                                &physics_system::on_frame_late_update);
@@ -700,7 +849,7 @@ void physics_system::on_play_begin(rtti::context& ctx)
         [](auto /*entity*/, auto& character)
         {
             character.get_motion() = {};
-            character.set_knockback({});
+            character.end_knockback_and_ride();
         });
     registry.view<physics_component>().each(
         [](auto /*entity*/, auto& body)
@@ -750,13 +899,7 @@ void physics_system::on_frame_update(rtti::context& ctx, const frame_times& time
         return;
     }
 
-    delta_t dt = times.scaled;
-    // First sim frame (incl. mid-frame enter_running): do not accumulate a hitch into fixed steps.
-    if(play.frames_running() == 0 || play.is_simulation_paused())
-    {
-        dt = {};
-    }
-
+    const delta_t dt = get_stepped_time(play, times);
     const fixed_step_settings steps = get_fixed_steps();
     auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
     // The animation has posed the bones for this frame: ragdolls read it before the steps and pose the bones after.
@@ -776,13 +919,24 @@ auto physics_system::get_step_fraction() const noexcept -> float
     return step_runner_.get_step_fraction();
 }
 
-void physics_system::on_frame_late_update(rtti::context& ctx, const frame_times& /*times*/)
+void physics_system::on_frame_scripts_updated(rtti::context& ctx, const frame_times& times)
+{
+    const auto& play = ctx.get_cached<play_mode>();
+    if(play.is_simulation_running())
+    {
+        step_runner_.show_riders(ctx, *backend_, ride_moment::update, get_stepped_time(play, times).count());
+    }
+}
+
+void physics_system::on_frame_late_update(rtti::context& ctx, const frame_times& times)
 {
     APP_SCOPE_PERF("Physics/System Late Update");
-    if(!ctx.get_cached<play_mode>().is_simulation_running())
+    const auto& play = ctx.get_cached<play_mode>();
+    if(!play.is_simulation_running())
     {
         return;
     }
+    step_runner_.show_riders(ctx, *backend_, ride_moment::late_update, get_stepped_time(play, times).count());
     show_moved_ragdolls(*ctx.get_cached<ecs>().get_scene().registry);
 }
 

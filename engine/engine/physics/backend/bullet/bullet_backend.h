@@ -138,6 +138,8 @@ public:
     void warp_character(character_controller_component& comp, const math::vec3& position) override;
     void set_character_linear_velocity(character_controller_component& comp, const math::vec3& velocity) override;
 
+    auto get_point_velocity(const physics_component& comp, const math::vec3& position) const -> math::vec3 override;
+
     void draw_system_gizmos(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd) override;
     void draw_gizmo(rtti::context& ctx, physics_component& comp, const camera& cam, gfx::dd_raii& dd) override;
     void draw_gizmo(rtti::context& ctx,

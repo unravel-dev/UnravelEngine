@@ -6,6 +6,7 @@
 #include <engine/physics/physics_types.h>
 #include <math/math.h>
 
+#include <array>
 #include <bitset>
 
 namespace unravel
@@ -28,6 +29,24 @@ enum class character_controller_property : uint8_t
 };
 
 /**
+ * @struct ride_display
+ * @brief How the ground a character stands on moved it on screen in the last frame, and what is left to smooth over of
+ *        a change of ground.
+ */
+struct ride_display
+{
+    entt::handle ground{};
+    /// Something in the way stopped the character on that ground.
+    bool is_stopped{false};
+    /// The character was drawn where the ground took it since its last step.
+    bool is_carried{false};
+    /// How far the ground showed the character ahead of where its steps alone would.
+    math::vec3 ahead{};
+    /// What is left of the jump a change of ground would make in the shown position.
+    math::vec3 error{};
+};
+
+/**
  * @struct character_motion
  * @brief What fixed_step_runner keeps to show a character between fixed steps, and the moves waiting for them.
  *        Runtime state, not serialized. Only the step positions are shown: a character's rotation is left to scripts.
@@ -37,6 +56,8 @@ struct character_motion : stepped_motion
     /// Moves waiting for a fixed step, and the game time they span.
     math::vec3 queued_move{};
     float queued_time{};
+
+    ride_display shown_ride{};
 
     /**
      * @brief Counts a frame's game time for the moves waiting, up to a limit that keeps a slow frame rate from
@@ -67,6 +88,61 @@ struct character_ground
 };
 
 /**
+ * @struct ground_pose
+ * @brief Where a body a character stands on is, in world space.
+ */
+struct ground_pose
+{
+    math::vec3 position{};
+    math::quat rotation{math::identity<math::quat>()};
+
+    friend auto operator==(const ground_pose& lhs, const ground_pose& rhs) -> bool = default;
+};
+
+/// When fixed_step_runner looks at how a body that carries characters moved. An animation has moved it before the fixed
+/// steps, a script in a fixed update, in Update or in LateUpdate: each moves it for a time of its own.
+enum class ride_moment : uint8_t
+{
+    before_steps,
+    fixed_update,
+    update,
+    late_update,
+    count
+};
+
+/**
+ * @struct character_ride
+ * @brief The body that carries a character along, and where it was. Runtime state, not serialized.
+ *
+ * A character goes where the place under its feet goes, turns of the body included. The poses of its last step belong
+ * to the ground as that step left it, and are shown moved along with the ground since.
+ */
+struct character_ride
+{
+    /// The body stood on after the last step; empty in the air and on what is no body.
+    entt::handle ground{};
+    /// The simulation moves that body. Any other one goes where its transform is.
+    bool is_simulated{false};
+    /// Where the last step left the ground and the character.
+    ground_pose stepped_ground{};
+    math::vec3 stepped_position{};
+    /// How far the ground takes the character in the running step. The backend carries it out.
+    math::vec3 step_move{};
+    /// What of that the backend left out in the last step, because something stood in the way.
+    math::vec3 stopped_move{};
+    /// Where the ground was last seen, and how fast the place under the character moved up to then, by moment.
+    ground_pose seen_ground{};
+    std::array<math::vec3, size_t(ride_moment::count)> velocities{};
+    /// The same for the character's parent, which goes on moving a character that left the ground. A parent the
+    /// simulation moves does not, the step places the character then.
+    ground_pose stepped_parent{};
+    ground_pose seen_parent{};
+    std::array<math::vec3, size_t(ride_moment::count)> parent_velocities{};
+    /// A jump or a set velocity already gave the character the speed it leaves the ground with.
+    bool is_launched{false};
+};
+
+/**
  * @brief What an obstacle leaves of a level velocity: the part that goes into it is no faster than it gives way.
  * @param normal The obstacle's outward normal. Its level part counts.
  * @param obstacle_velocity How the obstacle itself moves, in m/s.
@@ -87,6 +163,10 @@ auto stop_at_obstacle(const math::vec3& velocity,
  *
  * It shoves dynamic bodies it walks into with at most its push strength. The horizontal part of an impulse is a
  * knockback: it carries the character along beside its walk, slows down on the ground and ends at what it cannot push.
+ *
+ * The body it stands on carries it along, whatever moves that body, and stays its base when it turns: the character
+ * keeps its place there, though not its facing. What stands in the way still stops it. A character that jumps or walks
+ * off keeps the speed of the place it left. A body that is teleported leaves the character behind.
  *
  * With interpolation on (the default) the entity's transform is placed between the last two fixed steps every frame,
  * so it trails the character's physics position by at most one step and moves evenly at any frame rate. During a
@@ -202,6 +282,28 @@ public:
     void set_ground(bool grounded, const character_ground& ground) noexcept;
     void set_velocity_internal(const math::vec3& vel) noexcept;
 
+    /// How fast what the character stands on carries it, in m/s; zero in the air.
+    auto get_ground_velocity() const noexcept -> math::vec3;
+    /// The speed the character takes with it as it leaves its ground: the ground's, without what a parent of the
+    /// character goes on moving it.
+    auto get_leaving_velocity() const noexcept -> math::vec3;
+    auto get_ride() noexcept -> character_ride&;
+    /// Ends what carried the character, as a teleport does.
+    void end_ride() noexcept;
+    /// Ends all that moves the character beside its walk: a play, an activation and a warp begin without.
+    void end_knockback_and_ride() noexcept;
+
+    /**
+     * @brief Launches the character off its ground, as a jump does.
+     * @return The velocity it leaves with: the launch and the speed the ground carried it with.
+     */
+    auto launch(const math::vec3& velocity) noexcept -> math::vec3;
+    /// A velocity set from outside replaces the knockback, and an upward one also the speed of the ground it leaves.
+    void replace_velocity(const math::vec3& velocity) noexcept;
+    /// What a step adds to the velocity of a character that lost its ground in it: the speed that carried it, unless a
+    /// launch had it already. Ask before set_ground.
+    auto get_kept_velocity(bool is_grounded_now) const noexcept -> math::vec3;
+
     /// The horizontal speed impulses left the character with, which a backend adds to each step's walk.
     auto get_knockback() const noexcept -> const math::vec3&;
     void set_knockback(const math::vec3& velocity) noexcept;
@@ -248,6 +350,7 @@ private:
     math::vec3 velocity_{};
     math::vec3 knockback_{};
     character_ground ground_{};
+    character_ride ride_{};
     bool grounded_{false};
 
     bool interpolate_{true};
