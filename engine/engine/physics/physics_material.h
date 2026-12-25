@@ -42,14 +42,6 @@ struct physics_material
     /// slippery), while values around 1.0 represent typical real-world friction. Values slightly above 1.0
     /// can simulate very high friction surfaces but should be used cautiously.
 
-    float stiffness{0.5}; ///< Normalized stiffness value. Range: [0.0, 1.0].
-    /// Tooltip: Normalized stiffness value. Represents the elasticity of the material. Higher values indicate stiffer
-    /// materials.
-
-    float damping{0.1f}; ///< Coefficient of damping. Range: [0.0, 1.0].
-    /// Tooltip: Coefficient of damping. Represents the material's resistance to motion. Higher values result in more
-    /// energy loss.
-
     /// Resistance to rolling, 0..1, for spheres and capsules: a ball on a carpet comes to rest, one on ice keeps
     /// rolling. Combined by taking the larger of the two.
     float rolling_resistance{0.0f};
@@ -66,17 +58,6 @@ struct physics_material
     combine_mode restitution_combine{combine_mode::average}; ///< How to combine restitution values.
 
     combine_mode friction_combine{combine_mode::average}; ///< How to combine friction values.
-
-    /**
-     * @brief Converts normalized stiffness to actual stiffness.
-     * @return The stiffness, in newtons per metre, of a contact for each kilogram of the heavier body.
-     */
-    auto get_stiffness() const -> float
-    {
-        const float min_stiffness = 1e3f; ///< Minimum actual stiffness.
-        const float max_stiffness = 1e5f; ///< Maximum actual stiffness.
-        return min_stiffness + stiffness * (max_stiffness - min_stiffness);
-    }
 };
 
 } // namespace unravel

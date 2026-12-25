@@ -32,12 +32,6 @@ struct physical_terrain
     physics_material material;
     /// Per terrain layer, the surface where that layer is painted most. Empty when no layer has one of its own.
     std::vector<physics_material> layer_materials;
-
-    /// The surface where terrain layer @p layer is painted most: its own, else material.
-    auto get_layer_material(uint32_t layer) const -> const physics_material&
-    {
-        return layer < layer_materials.size() ? layer_materials[layer] : material;
-    }
 };
 
 /**
@@ -61,7 +55,7 @@ struct physical_foliage_collider
 
 /**
  * @class physics_backend
- * @brief Physics engine adapter selected at runtime via create_physics_backend.
+ * @brief Physics engine adapter, made by create_physics_backend.
  *
  * Owns world lifetime, body creation, queries, and contact dispatch.
  * Fixed-step accumulation and body-type sync policy live in physics_system.
@@ -215,9 +209,6 @@ public:
      *        split the object. While playing only.
      */
     virtual void sync_destructible(entt::handle entity) = 0;
-    /// Whether the backend breaks destructibles into parts that move. One that does not keeps each whole, as one solid
-    /// collider, and nothing damages it.
-    virtual auto breaks_destructibles() const -> bool = 0;
     /**
      * @brief Sets the body whose push broke parts off a held destructible moving on with them: at least @p speed meters
      *        per second along @p direction (a unit vector in world space), as the part it pushed gave way. @p body is
@@ -227,7 +218,7 @@ public:
 
     /**
      * @brief Gives @p entity static height-field colliders for @p terrain, one per tile, in place of any it had.
-     * While playing only. Holes let bodies through where the backend has them (Box3D); elsewhere they collide.
+     * While playing only. Holes let bodies through.
      */
     virtual void set_terrain_colliders(entt::handle entity, const physical_terrain& terrain) = 0;
     /// Removes the colliders set_terrain_colliders gave @p entity. Contacts with them end at the next step.
@@ -291,11 +282,8 @@ private:
 auto get_physics_worker_count() -> int;
 
 /**
- * @brief Create a physics backend instance.
- * @param type Backend to create. auto_detect resolves to the engine default.
- * @return Backend instance, or nullptr if the type is unavailable in this build.
+ * @brief Makes the engine's physics backend, which is Box3D.
  */
-auto create_physics_backend(physics_backend_type type = physics_backend_type::auto_detect)
-    -> std::unique_ptr<physics_backend>;
+auto create_physics_backend() -> std::unique_ptr<physics_backend>;
 
 } // namespace unravel

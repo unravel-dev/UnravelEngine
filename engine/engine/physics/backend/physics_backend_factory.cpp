@@ -2,10 +2,8 @@
 
 #include <base/platform/thread.hpp>
 #include <concurrency/threading_mode.h>
-#include <logging/logging.h>
 
 #include "box3d/box3d_backend.h"
-#include "bullet/bullet_backend.h"
 #include "contact_events.h"
 
 namespace unravel
@@ -27,20 +25,9 @@ auto physics_backend::get_contact_listener() const -> contact_listener&
     return contact_listener_ != nullptr ? *contact_listener_ : get_script_contact_listener();
 }
 
-auto create_physics_backend(physics_backend_type type) -> std::unique_ptr<physics_backend>
+auto create_physics_backend() -> std::unique_ptr<physics_backend>
 {
-    switch(resolve_physics_backend(type))
-    {
-        case physics_backend_type::bullet:
-            return std::make_unique<bullet_backend>();
-        case physics_backend_type::box3d:
-            return std::make_unique<box3d_backend>();
-        case physics_backend_type::auto_detect:
-            break;
-    }
-
-    APPLOG_ERROR("Unknown physics_backend_type value.");
-    return nullptr;
+    return std::make_unique<box3d_backend>();
 }
 
 } // namespace unravel

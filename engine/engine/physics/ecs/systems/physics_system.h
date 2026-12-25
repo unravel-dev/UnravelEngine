@@ -84,7 +84,7 @@ private:
 
 /**
  * @class physics_system
- * @brief Owns fixed-step simulation and dispatches work to the compile-time physics backend.
+ * @brief Owns fixed-step simulation and dispatches work to the physics backend.
  *
  * Casts take any direction and length. The direction is made unit length, so a hit's distance is travel along it,
  * and the length is cut to MAX_QUERY_DISTANCE, which a script's default of infinity reaches. A cast or overlap with a

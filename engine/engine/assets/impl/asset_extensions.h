@@ -471,8 +471,8 @@ inline auto get_format_version<unravel::physics_material>() -> uint64_t
 {
     // 2: rolling resistance.
     // 4: a binary document starting with 32 zero bytes: vectors, quaternions and colors are single values.
-    // 5: fracture and load strength.
-    return 5;
+    // 5: fracture and load strength. 6: no contact stiffness and damping.
+    return 6;
 }
 
 template<>

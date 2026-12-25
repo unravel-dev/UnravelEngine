@@ -1214,31 +1214,6 @@ LOAD_INLINE(settings::standalone_settings)
     try_load(ar, ser20::make_nvp("run_in_background", obj.run_in_background));
 }
 
-REFLECT_INLINE(physics_backend_type)
-{
-    entt::meta_factory<physics_backend_type>{}
-        .type("physics_backend_type"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "physics_backend_type"},
-            entt::attribute{"pretty_name", "Physics Backend"},
-        })
-        .data<physics_backend_type::auto_detect>("auto"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "auto"},
-            entt::attribute{"pretty_name", "Auto (Box3D)"},
-        })
-        .data<physics_backend_type::box3d>("box3d"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "box3d"},
-            entt::attribute{"pretty_name", "Box3D"},
-        })
-        .data<physics_backend_type::bullet>("bullet"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "bullet"},
-            entt::attribute{"pretty_name", "Bullet"},
-        });
-}
-
 REFLECT_INLINE(settings::physics_settings)
 {
     entt::meta_factory<settings::physics_settings>{}
@@ -1246,13 +1221,6 @@ REFLECT_INLINE(settings::physics_settings)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "physics_settings"},
             entt::attribute{"pretty_name", "Physics Settings"},
-        })
-        .data<&settings::physics_settings::backend>("backend"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "backend"},
-            entt::attribute{"pretty_name", "Physics Backend"},
-            entt::attribute{"tooltip", "Physics engine adapter. Applied at process start, so a change takes "
-                                       "effect after a restart."},
         })
         .data<&settings::physics_settings::fixed_timestep>("fixed_timestep"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -1275,16 +1243,6 @@ REFLECT_INLINE(settings::physics_settings)
                             "down to about 6 frames a second. More steps also make a slow frame cost more. Scripts "
                             "can change it while playing."},
         })
-        .data<&settings::physics_settings::solver_iterations>("solver_iterations"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "solver_iterations"},
-            entt::attribute{"pretty_name", "Solver Iterations"},
-            entt::attribute{"min", 1},
-            entt::attribute{"tooltip",
-                            "Bullet: constraint solver iterations per step. Solver time scales close to linearly "
-                            "with this. Lower values settle stacks less crisply; 4-6 is usually indistinguishable "
-                            "for piles of primitives."},
-        })
         .data<&settings::physics_settings::gravity>("gravity"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "gravity"},
@@ -1299,7 +1257,7 @@ REFLECT_INLINE(settings::physics_settings)
             entt::attribute{"min", 1},
             entt::attribute{"max", 16},
             entt::attribute{"tooltip",
-                            "Box3D: solver sub-steps per fixed step. More keep stacks and ragdoll joints stiffer "
+                            "Solver sub-steps per fixed step. More keep stacks and ragdoll joints stiffer "
                             "and cost solve time. 4 is the recommended value."},
         })
         .data<&settings::physics_settings::max_debris_bodies>("max_debris_bodies"_hs)
@@ -1328,22 +1286,34 @@ REFLECT_INLINE(settings::physics_settings)
 
 SAVE_INLINE(settings::physics_settings)
 {
-    try_save(ar, ser20::make_nvp("backend", obj.backend));
     try_save(ar, ser20::make_nvp("fixed_timestep", obj.fixed_timestep));
     try_save(ar, ser20::make_nvp("max_fixed_steps", obj.max_fixed_steps));
-    try_save(ar, ser20::make_nvp("solver_iterations", obj.solver_iterations));
     try_save(ar, ser20::make_nvp("gravity", obj.gravity));
     try_save(ar, ser20::make_nvp("sub_steps", obj.sub_steps));
     try_save(ar, ser20::make_nvp("max_debris_bodies", obj.max_debris_bodies));
     try_save(ar, ser20::make_nvp("max_destructible_pieces", obj.max_destructible_pieces));
 }
 
+/// The number by which a settings file asks for the Bullet physics backend, which the engine does not have.
+constexpr uint8_t BULLET_BACKEND_NUMBER = 2;
+
+/// Warns when the physics settings in @p ar ask for Bullet.
+template<typename Archive>
+void warn_of_bullet_backend(Archive& ar)
+{
+    uint8_t backend = 0;
+    if(try_load(ar, ser20::make_nvp("backend", backend)) && backend == BULLET_BACKEND_NUMBER)
+    {
+        APPLOG_WARNING("The project settings ask for the Bullet physics backend, which the engine does not have. "
+                       "Physics runs on Box3D.");
+    }
+}
+
 LOAD_INLINE(settings::physics_settings)
 {
-    try_load(ar, ser20::make_nvp("backend", obj.backend));
+    warn_of_bullet_backend(ar);
     try_load(ar, ser20::make_nvp("fixed_timestep", obj.fixed_timestep));
     try_load(ar, ser20::make_nvp("max_fixed_steps", obj.max_fixed_steps));
-    try_load(ar, ser20::make_nvp("solver_iterations", obj.solver_iterations));
     try_load(ar, ser20::make_nvp("gravity", obj.gravity));
     try_load(ar, ser20::make_nvp("sub_steps", obj.sub_steps));
     try_load(ar, ser20::make_nvp("max_debris_bodies", obj.max_debris_bodies));
@@ -1893,7 +1863,7 @@ REFLECT(settings)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "physics"},
             entt::attribute{"pretty_name", "Physics"},
-            entt::attribute{"tooltip", "Physics backend and fixed-step simulation settings."},
+            entt::attribute{"tooltip", "The simulation step, gravity and the limits of destruction."},
         })
         .data<&settings::audio>("audio"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -2006,20 +1976,18 @@ auto load_from_file_bin(const std::string& absolute_path, settings& obj) -> bool
 /**
  * @brief Load-only view of the cold-boot sections of a settings document.
  *
- * Deliberately a separate type from @ref settings: loading it visits the "graphics", "physics" and
- * "build" nodes and nothing else, so it can never reach an asset handle.
+ * Deliberately a separate type from @ref settings: loading it visits the "graphics" and "build" nodes
+ * and nothing else, so it can never reach an asset handle.
  */
 struct settings_boot_sections
 {
     settings::graphics_settings graphics{};
-    settings::physics_settings physics{};
     settings::build_settings build{};
 };
 
 LOAD_INLINE(settings_boot_sections)
 {
     try_load(ar, ser20::make_nvp("graphics", obj.graphics));
-    try_load(ar, ser20::make_nvp("physics", obj.physics));
     try_load(ar, ser20::make_nvp("build", obj.build));
 }
 
@@ -2037,7 +2005,6 @@ auto load_boot_sections_from_file(const std::string& absolute_path, settings& ob
         return false;
     }
     obj.graphics = sections.graphics;
-    obj.physics = sections.physics;
     obj.build = sections.build;
     return true;
 }

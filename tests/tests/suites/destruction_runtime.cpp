@@ -57,11 +57,11 @@ struct test_asset
 /// A played scene on the shared game registry, stepped the way physics_system steps it.
 struct destruction_fixture
 {
-    explicit destruction_fixture(rtti::context& c, physics_backend_type type = physics_backend_type::box3d)
+    explicit destruction_fixture(rtti::context& c)
         : ctx(c)
         , registry(*c.get_cached<ecs>().get_scene().registry)
     {
-        backend = create_physics_backend(type);
+        backend = create_physics_backend();
         backend->init();
     }
 
@@ -108,7 +108,7 @@ struct destruction_fixture
         const delta_t dt(step_seconds);
         for(int i = 0; i < count; ++i)
         {
-            destruction::begin_step(ctx, registry, *backend);
+            destruction::begin_step(ctx, registry);
             backend->sync_to_physics(ctx, dt);
             backend->simulate(dt);
             backend->sync_from_physics(ctx);
@@ -325,8 +325,8 @@ void test_an_anchored_wall_stands_whole(rtti::context& ctx)
 /// An anchored wall on a platform that a script moves along the wall once a frame.
 struct moving_wall_scene
 {
-    moving_wall_scene(rtti::context& ctx, physics_backend_type type)
-        : fx(ctx, type)
+    explicit moving_wall_scene(rtti::context& ctx)
+        : fx(ctx)
         , platform(fx.spawn_box("platform", {0.0f, -0.5f, 0.0f}, {4.0f, 1.0f, 4.0f}, rigidbody_type::kinematic))
         , wall(fx.spawn_destructible("wall", {0.0f, 0.0f, 0.0f}, make_wall(fx), destructible_anchors::bottom))
     {
@@ -358,32 +358,28 @@ struct moving_wall_scene
     fixed_step_runner runner;
 };
 
-/// It collides where the platform's body is, on either backend.
+/// It collides where the platform's body is.
 void test_an_anchored_wall_goes_with_its_platform(rtti::context& ctx)
 {
-    for(const auto type : {physics_backend_type::box3d, physics_backend_type::bullet})
+    moving_wall_scene scene(ctx);
+    float nearest = std::numeric_limits<float>::max();
+    float farthest = 0.0f;
+    for(int frame = 0; frame < 60; ++frame)
     {
-        moving_wall_scene scene(ctx, type);
-        // Bullet's margin is all a piece may be off by.
-        float nearest = std::numeric_limits<float>::max();
-        float farthest = 0.0f;
-        for(int frame = 0; frame < 60; ++frame)
+        scene.advance(step_seconds);
+        const auto hit = scene.cast_ray({5.0f, 1.5f, 0.0f}, {-1.0f, 0.0f, 0.0f});
+        // The first frame runs no step, so nothing collides in it.
+        if(frame > 0)
         {
-            scene.advance(step_seconds);
-            const auto hit = scene.cast_ray({5.0f, 1.5f, 0.0f}, {-1.0f, 0.0f, 0.0f});
-            // The first frame runs no step, so nothing collides in it.
-            if(frame > 0)
-            {
-                nearest = std::min(nearest, hit ? hit->distance : 0.0f);
-                farthest = std::max(farthest, hit ? hit->distance : 0.0f);
-            }
-            scene.move(3.0f * step_seconds);
+            nearest = std::min(nearest, hit ? hit->distance : 0.0f);
+            farthest = std::max(farthest, hit ? hit->distance : 0.0f);
         }
-        // The wall's side is 1 m from the platform's middle, 4 m from where the rays start.
-        check_near(farthest, 4.0f, 0.05f, "an anchored wall stands where it does on a moving platform");
-        check(farthest - nearest < 0.005f,
-              "it keeps its place there (" + std::to_string(farthest - nearest) + " m off)");
+        scene.move(3.0f * step_seconds);
     }
+    // The wall's side is 1 m from the platform's middle, 4 m from where the rays start.
+    check_near(farthest, 4.0f, 0.05f, "an anchored wall stands where it does on a moving platform");
+    check(farthest - nearest < 0.005f,
+          "it keeps its place there (" + std::to_string(farthest - nearest) + " m off)");
 }
 
 /// The pieces that a blow breaks off a wall @p along meters from its middle while its platform moves at @p speed.
@@ -391,7 +387,7 @@ auto find_blown_out_pieces(rtti::context& ctx, float along, float speed) -> std:
 {
     // Every frame runs a step, and the one after these leaves nearly another step's time over.
     constexpr float frame_seconds = 0.022f;
-    moving_wall_scene scene(ctx, physics_backend_type::box3d);
+    moving_wall_scene scene(ctx);
     for(int frame = 0; frame < 38; ++frame)
     {
         scene.advance(frame_seconds);
@@ -725,11 +721,10 @@ void test_parts_knocked_out_of_a_wall_leave_through_its_back(rtti::context& ctx)
     check(through >= 3, "the bricks the ball knocks loose fly out of the back of the wall");
 }
 
-void test_a_destructible_hears_what_hits_it(rtti::context& ctx, physics_backend_type type)
+void test_a_destructible_hears_what_hits_it(rtti::context& ctx)
 {
-    const std::string name = type == physics_backend_type::box3d ? "Box3D: " : "Bullet: ";
     contact_recorder heard;
-    destruction_fixture fx(ctx, type);
+    destruction_fixture fx(ctx);
     fx.backend->set_contact_listener(heard);
     auto ground = fx.spawn_ground();
     const auto made = make_wall(fx);
@@ -743,9 +738,9 @@ void test_a_destructible_hears_what_hits_it(rtti::context& ctx, physics_backend_
     fx.backend->apply_force(ball.get<physics_component>(), {0.0f, 0.0f, -5.0f}, force_mode::velocity_change);
     fx.step(60);
     const auto hits = heard.find(wall, ball, false);
-    check(!hits.empty(), name + "a destructible hears of what hits it");
-    check(!hits.empty() && std::abs(contact_recorder::get_speed(hits.front()) - 5.0f) < 0.5f, name + "and how hard");
-    check(heard.count_begun(wall, ground) <= 1, name + "its pieces are one side of a contact, however many touch");
+    check(!hits.empty(), "a destructible hears of what hits it");
+    check(!hits.empty() && std::abs(contact_recorder::get_speed(hits.front()) - 5.0f) < 0.5f, "and how hard");
+    check(heard.count_begun(wall, ground) <= 1, "its pieces are one side of a contact, however many touch");
 }
 
 void test_an_unanchored_object_falls_as_one(rtti::context& ctx)
@@ -763,8 +758,7 @@ void test_an_unanchored_object_falls_as_one(rtti::context& ctx)
     check_near(e.get<transform_component>().get_position_global().y, 0.5f, 0.05f, "it falls and rests on the ground");
 }
 
-/// A crate asleep on an anchored slab falls once a script moves the slab from under it. Bullet lets it sleep on in the
-/// air.
+/// A crate asleep on an anchored slab falls once a script moves the slab from under it.
 void test_a_crate_asleep_on_a_slab_falls_without_it(rtti::context& ctx)
 {
     destruction_fixture fx(ctx);
@@ -1623,24 +1617,6 @@ void test_navigation_reads_the_standing_pieces(rtti::context& ctx)
     check(gather_destructible_nav(crate, crate_triangles).empty(), "an object nothing holds is left out, as dynamic bodies are");
 }
 
-void test_bullet_keeps_destructibles_whole(rtti::context& ctx)
-{
-    destruction_fixture fx(ctx, physics_backend_type::bullet);
-    fx.spawn_ground();
-    const auto wall = make_wall(fx);
-    auto e = fx.spawn_destructible("wall", {0.0f, 0.0f, 0.0f}, wall, destructible_anchors::bottom);
-    auto ball = fx.spawn_box("ball", {0.0f, 4.0f, 0.0f}, {0.2f, 0.2f, 0.2f}, rigidbody_type::dynamic, 1.0f);
-    fx.begin();
-    fx.step(240);
-    check(ball.get<transform_component>().get_position_global().y > 1.9f, "a box dropped on the wall rests on top of it");
-    check(e.get<destructible_component>().is_intact(), "Bullet never breaks a destructible");
-    destruction::explode(ctx, fx.registry, *fx.backend, {0.0f, 1.5f, 1.0f}, 1.0f, 1.0f, 5000.0f, everything);
-    e.get<destructible_component>().shatter();
-    fx.step(2);
-    const auto& comp = e.get<destructible_component>();
-    check(comp.is_intact() && comp.get_runtime() == nullptr, "on Bullet an explosion and a shatter leave the wall whole");
-}
-
 void run_destruction_runtime_suite(rtti::context& ctx)
 {
     RUN_CASE(test_an_anchored_wall_stands_whole(ctx));
@@ -1653,8 +1629,7 @@ void run_destruction_runtime_suite(rtti::context& ctx)
     RUN_CASE(test_the_parts_pushed_through_a_thick_wall_leave_together(ctx));
     RUN_CASE(test_the_parts_a_blow_breaks_off_share_its_push(ctx));
     RUN_CASE(test_what_breaks_through_a_held_wall_moves_on(ctx));
-    RUN_CASE(test_a_destructible_hears_what_hits_it(ctx, physics_backend_type::box3d));
-    RUN_CASE(test_a_destructible_hears_what_hits_it(ctx, physics_backend_type::bullet));
+    RUN_CASE(test_a_destructible_hears_what_hits_it(ctx));
     RUN_CASE(test_parts_knocked_out_of_a_wall_leave_through_its_back(ctx));
     RUN_CASE(test_an_unanchored_object_falls_as_one(ctx));
     RUN_CASE(test_a_crate_asleep_on_a_slab_falls_without_it(ctx));
@@ -1683,7 +1658,6 @@ void run_destruction_runtime_suite(rtti::context& ctx)
     RUN_CASE(test_a_broken_object_at_rest_keeps_its_pieces_placed(ctx));
     RUN_CASE(test_a_broken_object_keeps_its_standing_parts_in_gi(ctx));
     RUN_CASE(test_navigation_reads_the_standing_pieces(ctx));
-    RUN_CASE(test_bullet_keeps_destructibles_whole(ctx));
 }
 
 } // namespace

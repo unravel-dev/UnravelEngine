@@ -36,10 +36,9 @@ Solvers: `engine/engine/rendering/ecs/systems/ik_solvers.h`. Editor:
 - A group whose target sits in another group's hierarchy runs after the parallel groups and
   sees that character's solved pose. A frame where a joint lies outside its group (above a
   root, in another character) runs serially in one shallowest-first list.
-- Ground probes run from several threads: between steps both physics backends answer
-  read-only queries (Box3D documents its spatial queries as read-only; Bullet is built with
-  `BT_THREADSAFE`). Probes need the physics world, so foot IK grounds only in the scene being
-  played.
+- Ground probes run from several threads: between steps the physics world answers read-only
+  queries (Box3D documents its spatial queries as read-only). Probes need that world, so foot IK
+  grounds only in the scene being played.
 - A new modifier writes only its own joints and lists every entity it reads in
   `for_each_rig_reference`.
 

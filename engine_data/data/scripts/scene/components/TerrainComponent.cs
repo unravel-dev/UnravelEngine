@@ -50,8 +50,7 @@ namespace Unravel.Core
 
         /// <summary>
         /// The terrain layer painted most under <paramref name="position"/>'s X and Z: what a cast that hit the terrain
-        /// there struck (grass or rock, for footsteps and tyre grip). Box3D gives the ground the physics material of this
-        /// layer; Bullet gives a whole tile the one of the layer painted most over it.
+        /// there struck (grass or rock, for footsteps and tyre grip). The ground has this layer's physics material.
         /// </summary>
         /// <param name="position">A world position, such as a cast's hit point; its Y is not read.</param>
         /// <param name="layer">The layer's index in the terrain's Layers, or -1 when there is none.</param>

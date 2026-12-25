@@ -56,8 +56,7 @@ namespace Unravel.Core
         /// area each one turns to it: a wide crate takes more than a thin pole.
         /// </summary>
         /// <remarks>
-        /// On Box3D, the default backend, sphere, capsule and hull shapes (boxes and cylinders are hulls) take the push;
-        /// mesh shapes are not pushed. On Bullet every dynamic body is pushed as a sphere of its size.
+        /// Sphere, capsule and hull shapes (boxes and cylinders are hulls) take the push; mesh shapes are not pushed.
         /// </remarks>
         /// <param name="center">The center of the blast.</param>
         /// <param name="radius">Bodies closer than this take the full push.</param>

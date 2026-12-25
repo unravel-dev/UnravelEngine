@@ -22,7 +22,6 @@ constexpr const char* FEATURE_OFF = "scene.feature_off";
 constexpr const char* SCENE_COLOR_OFF = "material.scene_color_off";
 constexpr const char* EMITTER_MATERIAL = "particles.material_not_for_particles";
 constexpr const char* LOCAL_SPACE_COLLISION = "particles.collision_in_local_space";
-constexpr const char* TERRAIN_HOLES_BULLET = "terrain.holes_on_bullet";
 constexpr const char* TERRAIN_LAYER_READS = "terrain.layers_read_twice";
 constexpr const char* COLLISION_CASTS = "particles.collision_casts_over_limit";
 constexpr const char* SCENE_CONTACT_UNREPORTED = "particles.scene_contact_not_reported";

@@ -1416,18 +1416,6 @@ void test_scene_rules()
               "what a feature's components do without it names the limits that turn it off");
     }
 
-    // A terrain hole: only the profile whose physics is Bullet reports it.
-    in.scan.terrain_holes.push_back({"app:/data/Main.spfb", "uid-well", "Root/Well", {}});
-    in.profiles[0].resolved.physics.backend = unravel::physics_backend_type::box3d;
-    in.profiles[1].resolved.physics.backend = unravel::physics_backend_type::bullet;
-    const auto hole_issues = check_with(in, &audit::detail::check_scenes);
-    const auto* hole = find_rule_issue(hole_issues, audit::rules::TERRAIN_HOLES_BULLET);
-    require(hole != nullptr, "a terrain hole on Bullet is reported");
-    check(count_rule(hole_issues, audit::rules::TERRAIN_HOLES_BULLET) == 1 && hole->profiles == std::vector<std::string>{in.profiles[1].name} &&
-              hole->where.detail == "uid-well" && contains(hole->message, "Bullet"),
-          "for the Bullet profile alone, naming the hole's entity");
-    in.scan.terrain_holes.clear();
-
     // Terrain layers that read twice: only the profile at Low Material Quality reports them.
     in.scan.terrain_layer_reads.push_back({"app:/data/Main.spfb", "uid-valley", "Root/Valley", {"Meadow", "Cliff"}});
     in.profiles[0].resolved.graphics.material_quality = unravel::material_graph_quality::high;

@@ -391,7 +391,6 @@ auto engine::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     ctx.add<script_system>(ctx, parser);
     ctx.add<ui_system>();
 
-    parser.set_optional<std::string>("B", "physics", "auto", "Select preferred physics backend.");
     // Empty by default, so that without the flag the raytracing library's own default stands.
     parser.set_optional<std::string>("",
                                      "raytracing",

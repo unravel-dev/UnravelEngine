@@ -1,6 +1,6 @@
 # Joints, wheels and ragdolls
 
-Box3D only: the Bullet backend builds none of them. Code: `joint_component`,
+Code: `joint_component`,
 `ragdoll_component` and `engine/engine/physics/ecs/systems/ragdoll_poses.h`, the Box3D
 backend, `engine/engine/physics/ragdoll_builder.h`.
 

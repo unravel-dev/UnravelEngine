@@ -20,8 +20,7 @@
  *   - the quadtree selection covers every quad of the terrain once, and neighbouring patches are at most one level
  *     apart (CDLOD's crack-free condition);
  *   - the modifiers of a scene go to the terrain under them, in their Order, and their settings change the request;
- *   - a sphere dropped on the colliders of each physics backend rests on the surface the queries give, and falls
- *     through a hole on the backend that cuts holes;
+ *   - a sphere dropped on the colliders rests on the surface the queries give, and falls through a hole;
  *   - a selection of one level covers the terrain once, at that level, without morphing;
  *   - the terrain sun shadow map's frame maps world points to its texels and steps toward the sun; its key follows
  *     the sun's rounded direction, the casters and the resolution, and nothing else; a scene without a terrain that
@@ -463,9 +462,6 @@ void test_bake_is_deterministic()
     auto changed = make_hills_input();
     changed.layout.height_max = 60.0f;
     check(compute_terrain_bake_key(changed) != first->key, "another height range is another key");
-    changed = make_hills_input();
-    changed.cook_box3d = false;
-    check(compute_terrain_bake_key(changed) == first->key, "the physics that reads it does not change the key");
 }
 
 void test_tiles_agree_at_their_seams(const terrain_bake_input& input, const std::string& what)
@@ -780,31 +776,17 @@ void test_box3d_cook_matches()
     check(materials[20 * layout.tile_quads + 20] == B3_HEIGHT_FIELD_HOLE, "a hole quad is a Box3D hole");
     check(materials[30 * layout.tile_quads + 30] != B3_HEIGHT_FIELD_HOLE, "another quad is not");
 
-    auto without = make_hills_input();
-    without.modifiers.push_back(std::make_shared<test_hole_op>(hole));
-    without.cook_box3d = false;
-    const auto plain = bake_terrain(without);
-    check(plain && plain->get_tile(0, 0).box3d_height_field.empty(), "no cook when the physics is not Box3D");
-    if(plain)
-    {
-        terrain_contents box3d;
-        terrain_contents other_physics;
-        other_physics.box3d_height_fields = false;
-        const auto cooked = match_terrain_contents(plain, box3d);
-        check(cooked != plain && cooked->get_tile(0, 0).box3d_height_field == tile.box3d_height_field,
-              "a deploy for Box3D cooks the same height fields the bake does");
-        check(match_terrain_contents(cooked, box3d) == cooked, "data that matches is shared, not copied");
-        check(match_terrain_contents(cooked, other_physics)->get_tile(0, 0).box3d_height_field.empty(),
-              "a deploy for another physics ships none");
-        check(cooked->get_tile(0, 0).gi != nullptr, "a bake carries the tile's GI representation");
-        terrain_contents no_gi;
-        no_gi.gi = false;
-        const auto without_gi = match_terrain_contents(cooked, no_gi);
-        check(without_gi != cooked && without_gi->get_tile(0, 0).gi == nullptr &&
-                  without_gi->get_tile(0, 0).box3d_height_field == cooked->get_tile(0, 0).box3d_height_field,
-              "a deploy for a profile without GI ships no GI data and keeps the collision");
-        check(match_terrain_contents(without_gi, box3d) == without_gi, "GI left out stays out: it is never baked back");
-    }
+    const terrain_contents all;
+    check(match_terrain_contents(data, all) == data, "data that matches is shared, not copied");
+    check(tile.gi != nullptr, "a bake carries the tile's GI representation");
+    terrain_contents no_gi;
+    no_gi.gi = false;
+    const auto without_gi = match_terrain_contents(data, no_gi);
+    check(without_gi != data && without_gi->get_tile(0, 0).gi == nullptr &&
+              without_gi->get_tile(0, 0).box3d_height_field == tile.box3d_height_field,
+          "a deploy for a profile without GI ships no GI data and keeps the collision");
+    check(match_terrain_contents(without_gi, no_gi) == without_gi, "data without GI is shared too");
+    check(match_terrain_contents(without_gi, all) == without_gi, "GI left out stays out: it is never baked back");
 }
 
 void test_bake_survives_its_file()
@@ -838,6 +820,14 @@ void test_bake_survives_its_file()
     }
     check(same, "and every tile's bytes");
     check(load_terrain_data(fs::resolve_protocol("app:/terrain_test/missing.tdata")) == nullptr, "a missing file reads as none");
+
+    terrain_data bare;
+    bare.layout = data->layout;
+    bare.key = data->key;
+    bare.tiles = data->tiles;
+    bare.tiles.back().box3d_height_field.clear();
+    require(save_terrain_data(path, bare), "a bake without a tile's collision is written");
+    check(load_terrain_data(path) == nullptr, "and reads as none, so the terrain is baked again");
 }
 
 /// Checks the selection of @p draw from @p camera covers every quad once and keeps neighbours within a level.
@@ -963,7 +953,6 @@ void test_paint_makes_the_control_map()
     const float half_three = data->sample_layer_weight(math::vec2(100.0f, 40.0f), 3);
     check(std::abs(half_one - 0.5f) < 0.05f && std::abs(half_three - 0.5f) < 0.05f, "two layers half and half share the ground");
     check(data->sample_layer_weight(math::vec2(-1.0f, 5.0f), 0) == 0.0f, "nothing covers the ground outside the terrain");
-    check(data->get_tile(0, 1).get_main_layer(layout) == 0, "a tile nothing paints is the first layer's");
     const uint32_t tile_x = 80 / layout.tile_quads;
     const uint32_t tile_z = 20 / layout.tile_quads;
     const auto& painted_tile = data->get_tile(tile_x, tile_z);
@@ -980,12 +969,6 @@ void test_paint_makes_the_control_map()
     {
         check(false, "the painted tile cooks a Box3D height field");
     }
-    physical_terrain surfaces;
-    surfaces.material.friction = 0.5f;
-    surfaces.layer_materials.resize(2);
-    surfaces.layer_materials[1].friction = 0.1f;
-    check(surfaces.get_layer_material(1).friction == 0.1f && surfaces.get_layer_material(7).friction == 0.5f,
-          "a layer past the ones with a physics material has the terrain's");
 }
 
 void test_rebake_matches_a_full_bake()
@@ -1322,11 +1305,11 @@ void test_modifiers_go_to_the_terrain_under_them()
     scn.unload();
 }
 
-/// Drops spheres on a baked terrain on @p type's backend, the way physics_system steps it: one over a plateau comes to
-/// rest on the surface the queries give; one over a hole falls through it where the backend cuts holes.
-void test_colliders_hold_a_sphere(rtti::context& ctx, physics_backend_type type, const char* name)
+/// Drops spheres on a baked terrain, the way physics_system steps it: one over a plateau comes to rest on the surface
+/// the queries give; one over a hole falls through it.
+void test_colliders_hold_a_sphere(rtti::context& ctx)
 {
-    std::printf("test_colliders_hold_a_sphere (%s)\n", name);
+    std::printf("test_colliders_hold_a_sphere\n");
     auto input = make_hills_input();
     // A flat plateau among the hills, so the sphere comes to rest instead of rolling away.
     terrain_area plateau;
@@ -1343,7 +1326,6 @@ void test_colliders_hold_a_sphere(rtti::context& ctx, physics_backend_type type,
     hole.min = math::vec2(150.0f, 70.0f);
     hole.max = math::vec2(160.0f, 80.0f);
     input.modifiers.push_back(std::make_shared<test_hole_op>(hole));
-    input.cook_box3d = type == physics_backend_type::box3d;
     const auto data = bake_terrain(input);
     check(data != nullptr, "the terrain bakes");
     if(!data)
@@ -1352,7 +1334,7 @@ void test_colliders_hold_a_sphere(rtti::context& ctx, physics_backend_type type,
     }
 
     auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
-    auto backend = create_physics_backend(type);
+    auto backend = create_physics_backend();
     backend->init();
     const math::vec3 origin(-20.0f, 3.0f, 10.0f);
     auto terrain_entity = scene::create_entity(registry, "terrain");
@@ -1404,57 +1386,50 @@ void test_colliders_hold_a_sphere(rtti::context& ctx, physics_backend_type type,
     step(600);
     const math::vec3 rest = resting.get<transform_component>().get_position_global();
     const auto ground = data->sample_height(math::vec2(rest.x - origin.x, rest.z - origin.z));
-    check(ground.has_value(), std::string(name) + ": the resting sphere is over the terrain");
+    check(ground.has_value(), "the resting sphere is over the terrain");
     if(ground)
     {
-        check_near(rest.y - origin.y, *ground + 0.5f, 0.05f, std::string(name) + ": a sphere rests on the surface the queries give");
+        check_near(rest.y - origin.y, *ground + 0.5f, 0.05f, "a sphere rests on the surface the queries give");
     }
     const math::vec3 fell = falling.get<transform_component>().get_position_global();
-    if(type == physics_backend_type::box3d)
-    {
-        check(fell.y < origin.y - 20.0f, std::string(name) + ": a sphere over a hole falls through it");
-    }
-    else
-    {
-        check(fell.y > origin.y, std::string(name) + ": a backend without holes holds a sphere over one");
-    }
+    check(fell.y < origin.y - 20.0f, "a sphere over a hole falls through it");
 
     const auto landings = heard.find(terrain_entity, resting, false);
-    check(!landings.empty(), std::string(name) + ": a terrain hears of what lands on it");
+    check(!landings.empty(), "a terrain hears of what lands on it");
     // About 37 m of fall to the plateau.
     check(!landings.empty() && contact_recorder::get_speed(landings.front()) > 20.0f,
-          std::string(name) + ": and how hard it landed");
+          "and how hard it landed");
     const int ended = heard.count_ended(terrain_entity, resting);
-    check_eq(int(landings.size()) - ended, 1, std::string(name) + ": the sphere at rest still touches it");
-    check(heard.count_begun(zone, resting) >= 1, std::string(name) + ": a sensor on the terrain hears of the sphere");
-    check_eq(heard.count_begun(zone, terrain_entity), 0, std::string(name) + ": but not of the terrain it stands in");
+    check_eq(int(landings.size()) - ended, 1, "the sphere at rest still touches it");
+    check(heard.count_begun(zone, resting) >= 1, "a sensor on the terrain hears of the sphere");
+    check_eq(heard.count_begun(zone, terrain_entity), 0, "but not of the terrain it stands in");
 
     // Turned off, its colliders stand until its system takes them away.
     terrain_entity.remove<active_component>();
     step(2);
     check_eq(heard.count_begun(terrain_entity, resting), int(landings.size()),
-             std::string(name) + ": nothing meets a terrain that is turned off");
+             "nothing meets a terrain that is turned off");
     (void)terrain_entity.get_or_emplace<active_component>();
     step(1);
     check_eq(heard.count_begun(terrain_entity, resting), int(landings.size()) + 1,
-             std::string(name) + ": and what rests on it meets it once it is on again");
+             "and what rests on it meets it once it is on again");
 
     // Made again as they were, as an edit of the terrain does.
     backend->set_terrain_colliders(terrain_entity, terrain);
     step(1);
     check_eq(heard.count_ended(terrain_entity, resting), ended,
-             std::string(name) + ": terrain colliders made again keep what rests on them");
+             "terrain colliders made again keep what rests on them");
 
     backend->remove_terrain_colliders(terrain_entity);
     step(1);
     const auto partings = heard.find(terrain_entity, resting, true);
     check(int(partings.size()) == ended + 1 && partings.back().reason == contact_end_reason::separated,
-          std::string(name) + ": taking them away ends the contact");
+          "taking them away ends the contact");
     step(60);
     check(resting.get<transform_component>().get_position_global().y < rest.y - 1.0f,
-          std::string(name) + ": and what slept on them falls");
+          "and what slept on them falls");
     backend->on_play_end(ctx);
-    check(!terrain_entity.all_of<contact_participant>(), std::string(name) + ": play leaves nothing on the terrain");
+    check(!terrain_entity.all_of<contact_participant>(), "play leaves nothing on the terrain");
     scene::destroy_entity(zone);
     scene::destroy_entity(resting);
     scene::destroy_entity(falling);
@@ -2537,8 +2512,7 @@ void run_terrain_suite(rtti::context& ctx)
     RUN_CASE(test_sun_shadow_shader_constants());
     RUN_CASE(test_modifiers_go_to_the_terrain_under_them());
     RUN_CASE(test_surface_material_follows_the_paint(ctx));
-    RUN_CASE(test_colliders_hold_a_sphere(ctx, physics_backend_type::box3d, "Box3D"));
-    RUN_CASE(test_colliders_hold_a_sphere(ctx, physics_backend_type::bullet, "Bullet"));
+    RUN_CASE(test_colliders_hold_a_sphere(ctx));
 }
 
 } // namespace

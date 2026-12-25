@@ -180,60 +180,10 @@ auto preferred_renderer_to_gfx_type(preferred_renderer value) -> bgfx::RendererT
     }
 }
 
-auto physics_backend_to_string(physics_backend_type value) -> hpp::string_view
-{
-    switch(value)
-    {
-        case physics_backend_type::box3d:
-            return "box3d";
-        case physics_backend_type::bullet:
-            return "bullet";
-        case physics_backend_type::auto_detect:
-        default:
-            return "auto";
-    }
-}
-
-auto physics_backend_pretty_name(physics_backend_type value) -> hpp::string_view
-{
-    switch(value)
-    {
-        case physics_backend_type::box3d:
-            return "Box3D";
-        case physics_backend_type::bullet:
-            return "Bullet";
-        case physics_backend_type::auto_detect:
-        default:
-            return "Auto";
-    }
-}
-
-auto physics_backend_from_string(hpp::string_view value) -> physics_backend_type
-{
-    if(value == "bullet" || value == "bullet3")
-    {
-        return physics_backend_type::bullet;
-    }
-    if(value == "box3d")
-    {
-        return physics_backend_type::box3d;
-    }
-    return physics_backend_type::auto_detect;
-}
-
-auto available_physics_backends() -> hpp::span<const physics_backend_type>
-{
-    static constexpr physics_backend_type backends[] = {physics_backend_type::auto_detect,
-                                                        physics_backend_type::box3d,
-                                                        physics_backend_type::bullet};
-    return backends;
-}
-
 auto boot_config_from_settings(const settings& project_settings) -> boot_config
 {
     boot_config result{};
     result.renderer = project_settings.graphics.renderer.get_for_current_platform();
-    result.physics = project_settings.physics.backend;
     result.shipped_renderers = project_settings.build.renderers;
     result.video_decode = project_settings.build.video_decode;
     return result;
@@ -251,12 +201,6 @@ auto resolve_boot_config(const cmd_line::parser& parser, const boot_config& proj
             result.cli.renderer = true;
             result.renderer = from_cli;
         }
-    }
-    std::string physics_arg;
-    if(parser.try_get("physics", physics_arg) && !physics_arg.empty() && physics_arg != "auto")
-    {
-        result.cli.physics = true;
-        result.physics = physics_backend_from_string(physics_arg);
     }
     return result;
 }
@@ -283,21 +227,7 @@ auto peek_project_boot_config(const fs::path& project_path) -> boot_config
 
 auto boot_config_requires_restart(const boot_config& active, const boot_config& project) -> bool
 {
-    boot_config effective = project;
-    if(active.cli.renderer)
-    {
-        effective.renderer = active.renderer;
-    }
-    if(active.cli.physics)
-    {
-        effective.physics = active.physics;
-    }
-    // Auto and an explicit choice of the same engine boot the same backend; do not
-    // restart over the spelling.
-    effective.physics = resolve_physics_backend(effective.physics);
-    boot_config resolved_active = active;
-    resolved_active.physics = resolve_physics_backend(active.physics);
-    return resolved_active != effective;
+    return !active.cli.renderer && active.renderer != project.renderer;
 }
 
 } // namespace unravel

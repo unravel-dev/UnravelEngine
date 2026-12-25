@@ -35,12 +35,12 @@ them.
   modification time is newer than your change before trusting a live run.
 - Stop the editor you started when its checks are done, by the pid you recorded. A kill by
   process name can end the user's editor.
-- An editor that opens a project with another renderer or physics backend restarts:
+- An editor that opens a project with another renderer restarts:
   `project_open` answers `"restarting":true` and, on Windows, a new process takes over on your
   port. `editor_ctl.py` follows it (`wait`, `call` and `stop` record the new pid). Two restarts
   with none of these commands between them break the trail: `stop` then says so and leaves that
-  editor running; end it by the pid whose command line has your `--mcp-port`. `--renderer` and
-  `--physics` at the start rule a restart out.
+  editor running; end it by the pid whose command line has your `--mcp-port`. `--renderer` at the
+  start rules a restart out.
 - Opening a project writes `<project>/.agents/UNRAVEL.md` and adds `<project>/AGENTS.md` when
   missing (`project_manager.cpp`): a sample project's git status shows them after a run.
 - A main-thread tool waits up to 15 s for the main thread to take it; "The main thread did not

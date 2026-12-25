@@ -59,7 +59,7 @@
  *     a type that draws an impostor, and is kept through a JSON and a binary round trip;
  *   - a plant collides only within the margin past what a body (asleep or awake, led by its speed) and the plant reach,
  *     at the body's height, kept a while longer once made; each colliding plant gets its type's shape where it is
- *     drawn, thinned and hidden plants none; on Box3D and Bullet a trunk is a capsule and a rock its mesh's hull, which
+ *     drawn, thinned and hidden plants none; a trunk is a capsule and a rock its mesh's hull, which
  *     rays hit and bodies rest on, reporting the Foliage entity; the colliders follow the bodies, a felled tree, a tree
  *     shown again as its body leaves and a type that stops colliding.
  */
@@ -5580,14 +5580,14 @@ auto cast_test_ray(physics_backend& backend, const math::vec3& origin, const mat
     return hit ? std::make_pair(hit->entity, hit->distance) : std::make_pair(entt::entity{entt::null}, -1.0f);
 }
 
-/// On @p type, a trunk collider is a capsule in the trunk's box at the plant's scale and a hull the mesh's hull: rays
+/// A trunk collider is a capsule in the trunk's box at the plant's scale and a hull the mesh's hull: rays
 /// hit them reporting the Foliage entity, a body rests on the hull, and taking them away clears the way.
-void test_collision_backend(rtti::context& ctx, physics_backend_type type, const char* name)
+void test_collision_in_play(rtti::context& ctx)
 {
-    const auto rock_mesh = make_collision_mesh("collision_backend_rock", COLLISION_TRUNK);
+    const auto rock_mesh = make_collision_mesh("collision_in_play_rock", COLLISION_TRUNK);
     require(static_cast<bool>(rock_mesh), "the collision test mesh is made");
     auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
-    auto backend = create_physics_backend(type);
+    auto backend = create_physics_backend();
     backend->init();
     const math::vec3 origin(3000.0f, 0.0f, 3000.0f);
     auto plants = scene::create_entity(registry, "plants");
@@ -5633,42 +5633,42 @@ void test_collision_backend(rtti::context& ctx, physics_backend_type type, const
     step(1);
     const math::vec3 along_x(1.0f, 0.0f, 0.0f);
     const auto trunk_hit = cast_test_ray(*backend, origin + math::vec3(-5.0f, 1.0f, 0.0f), along_x);
-    check(trunk_hit.first == plants.entity(), std::string(name) + ": a ray hits a trunk and reports the Foliage entity");
-    check_near(trunk_hit.second, 4.4f, 0.02f, std::string(name) + ": a trunk is as wide as its box at the plant's scale");
+    check(trunk_hit.first == plants.entity(), "a ray hits a trunk and reports the Foliage entity");
+    check_near(trunk_hit.second, 4.4f, 0.02f, "a trunk is as wide as its box at the plant's scale");
     check(cast_test_ray(*backend, origin + math::vec3(-5.0f, 4.5f, 0.0f), along_x).first != plants.entity(),
-          std::string(name) + ": a ray over the trunk's top passes");
+          "a ray over the trunk's top passes");
     const auto rock_hit = cast_test_ray(*backend, origin + math::vec3(5.0f, 1.0f, 0.0f), along_x);
-    check(rock_hit.first == plants.entity(), std::string(name) + ": a ray hits a rock's hull and reports the Foliage entity");
+    check(rock_hit.first == plants.entity(), "a ray hits a rock's hull and reports the Foliage entity");
     // The rock's face toward the ray is turned 0.3 radians: the ray meets it 1 / cos(0.3) m before the rock's middle.
-    check_near(rock_hit.second, 5.0f - 1.0f / std::cos(0.3f), 0.03f, std::string(name) + ": a rock's hull stands where the plant is turned");
+    check_near(rock_hit.second, 5.0f - 1.0f / std::cos(0.3f), 0.03f, "a rock's hull stands where the plant is turned");
     step(180);
     check_near(ball.get<transform_component>().get_position_global().y - origin.y, 2.5f, 0.03f,
-               std::string(name) + ": a ball dropped on a rock rests on its hull");
-    check(heard.count_begun(ball, plants) >= 1, std::string(name) + ": and hears of the Foliage entity it landed on");
+               "a ball dropped on a rock rests on its hull");
+    check(heard.count_begun(ball, plants) >= 1, "and hears of the Foliage entity it landed on");
     check_eq(heard.count_begun(ball, plants) - heard.count_ended(ball, plants), 1,
-             std::string(name) + ": which it still touches at rest");
+             "which it still touches at rest");
     // The ball has fallen asleep on the rock: taking the rock's collider away wakes it, and it falls.
     backend->update_foliage_colliders(plants, {}, {rock.id});
     step(60);
     check(ball.get<transform_component>().get_position_global().y - origin.y < 0.0f,
-          std::string(name) + ": a ball asleep on a rock falls once the rock's collider goes");
+          "a ball asleep on a rock falls once the rock's collider goes");
     check_eq(heard.count_begun(ball, plants) - heard.count_ended(ball, plants), 0,
-             std::string(name) + ": and hears that the contact ended");
+             "and hears that the contact ended");
     backend->update_foliage_colliders(plants, {rock}, {});
     // A plant that has its collider, sent again 1 m along x, is moved there.
     physical_foliage_collider moved = tree;
     moved.position = origin + math::vec3(1.0f, 0.0f, 0.0f);
     backend->update_foliage_colliders(plants, {moved}, {});
     check_near(cast_test_ray(*backend, origin + math::vec3(-5.0f, 1.0f, 0.0f), along_x).second, 5.4f, 0.02f,
-               std::string(name) + ": a plant sent again where it stands now is moved there");
+               "a plant sent again where it stands now is moved there");
     backend->update_foliage_colliders(plants, {tree}, {});
 
     backend->update_foliage_colliders(plants, {}, {tree.id});
     const auto passed = cast_test_ray(*backend, origin + math::vec3(-5.0f, 1.0f, 0.0f), along_x);
-    check(passed.first == plants.entity() && passed.second > 10.0f, std::string(name) + ": a plant taken away lets a ray pass to the next");
+    check(passed.first == plants.entity() && passed.second > 10.0f, "a plant taken away lets a ray pass to the next");
     backend->remove_foliage_colliders(plants);
     check(cast_test_ray(*backend, origin + math::vec3(5.0f, 1.0f, 0.0f), along_x).first != plants.entity(),
-          std::string(name) + ": taking a component's colliders away takes every one");
+          "taking a component's colliders away takes every one");
 
     backend->on_play_end(ctx);
     scene::destroy_entity(ball);
@@ -5749,7 +5749,7 @@ void test_collision_follows_bodies(rtti::context& ctx)
 
     auto& scn = ctx.get_cached<ecs>().get_scene();
     auto& registry = *scn.registry;
-    auto backend = create_physics_backend(physics_backend_type::box3d);
+    auto backend = create_physics_backend();
     backend->init();
     const math::vec3 origin(-3000.0f, 0.0f, 3000.0f);
     auto forest = scene::create_entity(registry, "forest");
@@ -5906,8 +5906,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_collision_plants());
     RUN_CASE(test_auto_plants());
     RUN_CASE(test_collision_colliders());
-    RUN_CASE(test_collision_backend(ctx, physics_backend_type::box3d, "Box3D"));
-    RUN_CASE(test_collision_backend(ctx, physics_backend_type::bullet, "Bullet"));
+    RUN_CASE(test_collision_in_play(ctx));
     RUN_CASE(test_nav_bounds_hold_plants(ctx));
     RUN_CASE(test_collision_follows_bodies(ctx));
     RUN_CASE(test_far_impostor_shaders());

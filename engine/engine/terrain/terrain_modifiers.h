@@ -24,8 +24,8 @@ struct terrain_bake_request
 
 /**
  * @brief The bake request of terrain @p terrain of @p registry: the enabled modifiers that shape it
- * (find_modifier_terrain), in the order of their Order value, then of their entity's id. Its input cooks Box3D height fields; a caller whose
- * physics is another sets input.cook_box3d to false. With @p images, its signature follows the images pinned there.
+ * (find_modifier_terrain), in the order of their Order value, then of their entity's id. With @p images, its signature
+ * follows the images pinned there.
  */
 auto make_terrain_bake_request(entt::registry& registry, entt::entity terrain, const terrain_image_cache* images = nullptr)
     -> terrain_bake_request;

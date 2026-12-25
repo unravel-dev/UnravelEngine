@@ -18,8 +18,7 @@ struct destructible_frame;
  * Damage waits on the component until the end of a step: hits the step reported, scripts' damage, explosions. It
  * breaks bonds, the islands that lost their hold split off and get bodies at once, moving as the part they left.
  * Broken-off parts that rest or grow old shrink away; past the project's debris budget the oldest go first. An object
- * that broke is drawn as its pieces, each where its island is. A backend that does not break destructibles
- * (physics_backend::breaks_destructibles) keeps each whole: the steps and explosions leave them alone.
+ * that broke is drawn as its pieces, each where its island is.
  */
 namespace destruction
 {
@@ -31,7 +30,7 @@ ENGINE_EXPORT auto get_object_frame(entt::handle owner, destructible_frame& fram
  * @brief Before a step's bodies are synced: an object that nothing holds gets its run-time state, so it falls as one
  *        body, and a repaired object is made whole again.
  */
-ENGINE_EXPORT void begin_step(rtti::context& ctx, entt::registry& registry, const physics_backend& backend);
+ENGINE_EXPORT void begin_step(rtti::context& ctx, entt::registry& registry);
 
 /**
  * @brief After a step: the damage queued on every destructible breaks bonds, islands split off with bodies of their

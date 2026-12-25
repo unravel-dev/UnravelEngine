@@ -19,9 +19,6 @@
 [submodule "deps/3rdparty/yaml-cpp/yaml-cpp"]
 	path = deps/3rdparty/yaml-cpp/yaml-cpp
 	url = https://github.com/jbeder/yaml-cpp.git
-[submodule "deps/3rdparty/bullet3/bullet3"]
-	path = deps/3rdparty/bullet3/bullet3
-	url = https://github.com/bulletphysics/bullet3.git
 [submodule "deps/audiopp/audiopp"]
 	path = deps/audiopp/audiopp
 	url = https://github.com/unravel-dev/audiopp.git

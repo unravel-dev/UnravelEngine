@@ -500,8 +500,6 @@ void collect_asset_details(const asset_handle<physics_material>& asset, content_
                 fmt::format("{:.2f} ({})",
                             loaded->restitution,
                             item_details::get_combine_mode_text(loaded->restitution_combine)));
-    section.add("Stiffness", fmt::format("{:.2f}", loaded->stiffness));
-    section.add("Damping", fmt::format("{:.2f}", loaded->damping));
     sections.push_back(std::move(section));
 }
 

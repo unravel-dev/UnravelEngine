@@ -10,7 +10,7 @@ From the repository root:
 
 `start` refuses a port that already answers and records the pid it started; `stop` ends only
 that editor and what it started, never another one. An editor that restarts itself (a project
-with another renderer or physics backend) goes on under a new pid on Windows: `wait`, `call` and
+with another renderer) goes on under a new pid on Windows: `wait`, `call` and
 `stop` record the editor that names the recorded pid as the one it replaced. The pid file and
 the editor's console output live in <temp>/unravel-editor-ctl/. vsync stays on unless --novsync
 (GPU timing only): an uncapped editor slows the builds and test runs beside it.

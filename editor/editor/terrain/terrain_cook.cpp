@@ -54,6 +54,24 @@ void add_stale_foliage(entt::registry& registry, const std::string& id, terrain_
         }
     }
 }
+
+/// The editor's bake of @p input, whose key is @p key, else one made now and kept where the editor keeps its own: the
+/// navigation cook, which runs after, reads the terrains there.
+auto find_or_make_bake(terrain_system& terrains, const terrain_bake_input& input, uint64_t key)
+    -> std::shared_ptr<const terrain_data>
+{
+    if(auto found = terrains.find(key))
+    {
+        return found;
+    }
+    const std::shared_ptr<const terrain_data> made = bake_terrain(input);
+    if(made)
+    {
+        save_terrain_data(fs::resolve_protocol(terrain_system::get_bake_path(key)), *made);
+        terrains.publish(made);
+    }
+    return made;
+}
 } // namespace
 
 auto cook_project_terrains(rtti::context& ctx,
@@ -92,7 +110,6 @@ auto cook_project_terrains(rtti::context& ctx,
             [&](auto entity, auto&& terrain)
             {
                 auto request = make_terrain_bake_request(registry, entity);
-                request.input.cook_box3d = contents.box3d_height_fields;
                 prepare_terrain_bake_input(request.input, images);
                 const uint64_t key = compute_terrain_bake_key(request.input);
                 if(key != terrain.get_bake_key())
@@ -109,13 +126,7 @@ auto cook_project_terrains(rtti::context& ctx,
                 {
                     return;
                 }
-                // The editor's bake when it has one, else one made now, with the collision the game's physics reads.
-                std::shared_ptr<const terrain_data> data = terrains.find(key);
-                if(!data)
-                {
-                    data = bake_terrain(request.input);
-                }
-                data = match_terrain_contents(data, contents);
+                const auto data = match_terrain_contents(find_or_make_bake(terrains, request.input, key), contents);
                 if(!data || !save_terrain_data(staging_root / "app" / ".terrain" / relative, *data))
                 {
                     result.failed.push_back(fmt::format("The terrain {} in {} could not be baked.", get_terrain_name(registry, entity), id));

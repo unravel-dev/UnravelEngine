@@ -474,10 +474,7 @@ auto bake_tile(const terrain_bake_input& input, uint32_t tile_x, uint32_t tile_z
     tile.holes = collect_tile_holes(layout, field, tile_x, tile_z);
     tile.control = collect_tile_control(layout, field, tile_x, tile_z);
     tile.gi = bake_terrain_tile_gi(layout, tile, tile_x, tile_z);
-    if(input.cook_box3d)
-    {
-        tile.box3d_height_field = cook_box3d_height_field(layout, tile);
-    }
+    tile.box3d_height_field = cook_box3d_height_field(layout, tile);
     return tile;
 }
 
@@ -1145,7 +1142,7 @@ auto find_changed_image_area(const terrain_modifier_op& before, const terrain_mo
 auto find_changed_terrain_areas(const terrain_bake_input& previous, const terrain_bake_input& next)
     -> hpp::optional<std::vector<terrain_area>>
 {
-    if(previous.layout != next.layout || previous.cook_box3d != next.cook_box3d)
+    if(previous.layout != next.layout)
     {
         return hpp::nullopt;
     }

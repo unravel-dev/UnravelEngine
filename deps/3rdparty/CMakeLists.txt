@@ -16,7 +16,6 @@ if(UNRAVEL_BUILD_ASSET_TOOLS) # the asset compiler's mesh importer only
 endif()
 add_subdirectory(entt)
 add_subdirectory(yaml-cpp)
-add_subdirectory(bullet3)
 add_subdirectory(box3d)
 add_subdirectory(recastnavigation)
 add_subdirectory(ser20)

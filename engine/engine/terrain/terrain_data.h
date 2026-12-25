@@ -45,8 +45,7 @@ struct terrain_tile
     std::vector<uint16_t> node_errors;
     /// One bit per quad, row by row along z, set where the quad is a hole; empty when the tile has none.
     std::vector<uint8_t> holes;
-    /// The tile's Box3D height field (b3HeightFieldData, holes and all), cooked when it was baked; empty when the
-    /// project's physics does not use Box3D.
+    /// The tile's Box3D height field (b3HeightFieldData, holes and all), cooked when it was baked.
     std::vector<uint8_t> box3d_height_field;
     /**
      * The tile's control map: per level-0 sample, row by row along z, the two layers painted most there and how far
@@ -79,9 +78,6 @@ struct terrain_tile
     /// The layer painted most over quad (@p x, @p z), from the control values of its four corners; 0 where nothing is
     /// painted.
     auto get_quad_layer(const terrain_layout& layout, uint32_t x, uint32_t z) const -> uint32_t;
-
-    /// The layer painted most over the whole tile: the one most of its quads have; 0 where nothing is painted.
-    auto get_main_layer(const terrain_layout& layout) const -> uint32_t;
 };
 
 /// A control value: @p base, the layer painted most at a sample, @p overlay, the next, and @p blend (0 to 255), how far
@@ -145,7 +141,7 @@ public:
         return tiles[size_t(tile_z) * layout.tiles_x + tile_x];
     }
 
-    /// Whether the data holds every tile its layout names, each of the size the layout gives.
+    /// Whether the data holds every tile its layout names, each of the size the layout gives and with its height field.
     auto is_complete() const -> bool;
 
     /// Whether any tile has a hole.
@@ -214,18 +210,16 @@ private:
  */
 auto cook_box3d_height_field(const terrain_layout& layout, const terrain_tile& tile) -> std::vector<uint8_t>;
 
-/// What a deployed terrain carries besides its heights: what the game's physics and renderer read.
+/// What a deployed terrain carries besides its heights and its collision: what the game's renderer reads.
 struct terrain_contents
 {
-    /// Box3D height fields on every tile (cooked when missing), or on none.
-    bool box3d_height_fields = true;
     /// Each tile's global illumination representation, or none: a profile without GI ships none.
     bool gi = true;
 };
 
 /**
- * @brief @p data carrying what @p wanted names: a deploy ships what its physics and renderer read. @p data itself when
- * it is so already, else a copy. GI is only ever left out: a bake that has none keeps none.
+ * @brief @p data carrying what @p wanted names: a deploy ships what its renderer reads. @p data itself when it is so
+ * already, else a copy. GI is only ever left out: a bake that has none keeps none.
  */
 auto match_terrain_contents(const std::shared_ptr<const terrain_data>& data, const terrain_contents& wanted)
     -> std::shared_ptr<const terrain_data>;
@@ -233,7 +227,7 @@ auto match_terrain_contents(const std::shared_ptr<const terrain_data>& data, con
 /// Writes @p data to the file at @p path as a binary document. False when it could not be written.
 auto save_terrain_data(const fs::path& path, const terrain_data& data) -> bool;
 
-/// Reads the terrain at @p path; null when there is none or it is of another FORMAT_VERSION.
+/// Reads the terrain at @p path; null when there is none, it is of another FORMAT_VERSION or it is not complete.
 auto load_terrain_data(const fs::path& path) -> std::shared_ptr<terrain_data>;
 
 } // namespace unravel

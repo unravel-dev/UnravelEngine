@@ -137,18 +137,6 @@ auto make_rules() -> std::vector<rule>
                     "Set the emitter's Simulation Space to World, or set its Collision to None.",
                     {},
                     false});
-    list.push_back({rules::TERRAIN_HOLES_BULLET,
-                    "Terrain Holes Bullet Does Not Cut",
-                    severity::warning,
-                    to_mask(area::correctness),
-                    rule_source::scenes,
-                    "A terrain has Terrain Hole modifiers and a profile's physics is Bullet. Bullet's height fields "
-                    "have no holes, so bodies stand on the ground the hole shows open, and a character cannot walk into "
-                    "the cave or the well the hole leads to.",
-                    "Use Box3D for the profile's physics, or close the opening with a mesh and a collider of its own "
-                    "instead of a hole.",
-                    {},
-                    true});
     list.push_back({rules::TERRAIN_LAYER_READS,
                     "Terrain Layers Read Twice at Low Quality",
                     severity::info,

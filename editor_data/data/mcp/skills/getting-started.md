@@ -79,7 +79,7 @@ Building a scene is not shipping a game. The rest of the chain:
   settings_profiles_create / _rename / _delete manage them. settings_get and
   settings_set with profile read and override a profile's values (overridden
   lists what it changes), settings_profiles_revert stops overriding paths. Layers,
-  input, resolutions and the physics backend are shared by every profile.
+  input and resolutions are shared by every profile.
   settings_profiles_set_preview runs the editor with a profile's settings; then
   settings_set without profile reports as shadowed the paths that profile
   overrides, whose values the editor shows instead.

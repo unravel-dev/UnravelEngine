@@ -732,18 +732,6 @@ void project_manager::prepare_restart(std::vector<std::string>& arguments)
         {
             continue;
         }
-        if(argument == "-B" || argument == "--physics")
-        {
-            if(i + 1 < arguments.size())
-            {
-                ++i;
-            }
-            continue;
-        }
-        if(argument.rfind("--physics=", 0) == 0)
-        {
-            continue;
-        }
         filtered.push_back(argument);
     }
     filtered.emplace_back("-p");
@@ -779,10 +767,9 @@ void project_manager::prepare_boot_config(rtti::context& ctx, const cmd_line::pa
         if(!project_path.empty())
         {
             project_hint = peek_project_boot_config(project_path);
-            APPLOG_INFO("Boot config from project {}: renderer={} physics={}",
+            APPLOG_INFO("Boot config from project {}: renderer={}",
                         project_path.string(),
-                        preferred_renderer_to_string(project_hint.renderer),
-                        physics_backend_to_string(project_hint.physics));
+                        preferred_renderer_to_string(project_hint.renderer));
         }
     }
     boot_config resolved = resolve_boot_config(parser, project_hint);
@@ -796,11 +783,9 @@ void project_manager::prepare_boot_config(rtti::context& ctx, const cmd_line::pa
     {
         ctx.add<boot_config>(resolved);
     }
-    APPLOG_INFO("Resolved boot config: renderer={} (cli={}) physics={} (cli={})",
+    APPLOG_INFO("Resolved boot config: renderer={} (cli={})",
                 preferred_renderer_to_string(resolved.renderer),
-                resolved.cli.renderer,
-                physics_backend_to_string(resolved.physics),
-                resolved.cli.physics);
+                resolved.cli.renderer);
 }
 
 auto project_manager::try_restart_for_boot_mismatch(rtti::context& ctx, const fs::path& project_path) -> bool
@@ -821,12 +806,9 @@ auto project_manager::try_restart_for_boot_mismatch(rtti::context& ctx, const fs
     {
         return false;
     }
-    APPLOG_INFO(
-        "Project boot settings require restart (active renderer={} physics={}, project renderer={} physics={})",
-        preferred_renderer_to_string(active.renderer),
-        physics_backend_to_string(active.physics),
-        preferred_renderer_to_string(project_boot.renderer),
-        physics_backend_to_string(project_boot.physics));
+    APPLOG_INFO("Project boot settings require restart (active renderer={}, project renderer={})",
+                preferred_renderer_to_string(active.renderer),
+                preferred_renderer_to_string(project_boot.renderer));
     restart_project_ = project_path;
     engine::request_restart();
     return true;

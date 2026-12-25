@@ -506,7 +506,6 @@ void test_terrain_holes_stay_open()
     input.layout.tiles_z = 1;
     input.layout.height_min = -10.0f;
     input.layout.height_max = 50.0f;
-    input.cook_box3d = false;
     terrain_area all;
     all.max = math::vec2(64.0f);
     input.modifiers.push_back(std::make_shared<terrain_flatten_op>(all, 2.0f, terrain_height_blend::replace, 0.0f));

@@ -39,8 +39,8 @@ namespace
 
 /// Solver sub-steps per b3World_Step. physics_system already advances the world one
 /// fixed step at a time, so the backend never catches up on its own; Box3D sub-steps
-/// only subdivide the solver inside that one step (collision runs once per call), the
-/// role solver iterations play in Bullet. Box3D's own recommendation is 4.
+/// only subdivide the solver inside that one step (collision runs once per call).
+/// Box3D's own recommendation is 4.
 constexpr int sub_step_count = 4;
 /// Upper bound for the sub-step setting.
 constexpr int max_sub_step_count = 16;
@@ -56,7 +56,7 @@ constexpr float scale_epsilon = 1e-4f;
 constexpr float transform_sync_epsilon = 0.009f;
 /// The same for a character: a slow walk or a slow platform would show anything larger, and one at rest moves by less.
 constexpr float character_sync_epsilon = 1e-6f;
-/// Same clamp the Bullet backend applies to combined friction.
+/// The most friction two surfaces combine to.
 constexpr float max_combined_friction = 10.0f;
 /// Inertia per unit mass for a body whose shapes produced no mass (mesh-only bodies):
 /// a unit sphere of radius 0.5, 2/5 * r^2.
@@ -479,8 +479,6 @@ struct world
     struct terrain_colliders
     {
         std::shared_ptr<const unravel::terrain_data> data;
-        /// Height fields cooked here for tiles baked without one.
-        std::vector<std::vector<uint8_t>> cooked;
         std::vector<b3BodyId> bodies;
     };
     std::unordered_map<entt::entity, terrain_colliders> terrains;
@@ -936,7 +934,7 @@ auto make_debug_draw(gfx::dd_raii& dd) -> b3DebugDraw
 
 // Free helpers live in the backend namespace. Outside Debug the engine is a unity build:
 // anonymous namespaces merge across the concatenated sources, so an unravel-level helper
-// here would collide with its twin in the other backend.
+// here could collide with one of the same name in another file.
 namespace box3d
 {
 namespace
@@ -1237,7 +1235,7 @@ void create_mesh_shapes(shape_build_context& ctx, const physics_mesh_shape& shap
     }
     if(body_type != rigidbody_type::static_body)
     {
-        // Same restriction as a BVH triangle mesh in Bullet, but Box3D is silent about it.
+        // Box3D makes no contacts there and is silent about it.
         APPLOG_WARNING("box3d: concave mesh collision only produces contacts on static bodies");
     }
     create_concave_mesh_shapes(ctx, shape);
@@ -1551,8 +1549,7 @@ void update_rigidbody_motion(box3d::rigidbody& body, physics_component& comp)
     }
 }
 
-/// Contact stiffness and damping are world-wide in Box3D, so only friction,
-/// restitution and the combine modes reach the shapes.
+/// Friction, restitution, rolling resistance and the combine modes reach the shapes.
 void update_rigidbody_material(box3d::rigidbody& body, physics_component& comp)
 {
     const physics_material mat = resolve_material(comp);
@@ -1678,8 +1675,8 @@ void destroy_physics_body(box3d::world& world, entt::handle entity, bool from_ph
 
     if(body)
     {
-        // See bullet_backend: suppression is raised only for the span of
-        // entt::registry::destroy, where the pre-destroy phase already reported these.
+        // Suppression is raised only for the span of entt::registry::destroy, where the
+        // pre-destroy phase already reported these.
         const bool notify = !scene::is_destroy_suppressed();
 
         world.contacts.release(entity, unravel::contact_end_reason::other_disabled, notify);
@@ -5929,19 +5926,13 @@ void box3d_backend::set_terrain_colliders(entt::handle entity, const physical_te
         for(uint32_t tile_x = 0; tile_x < layout.tiles_x; ++tile_x)
         {
             const terrain_tile& tile = data.get_tile(tile_x, tile_z);
-            const std::vector<uint8_t>* blob = &tile.box3d_height_field;
-            if(blob->empty())
-            {
-                // Baked for another physics: cooked here from the tile's heights.
-                colliders.cooked.push_back(cook_box3d_height_field(layout, tile));
-                blob = &colliders.cooked.back();
-            }
-            if(blob->size() < sizeof(b3HeightFieldData))
+            const std::vector<uint8_t>& blob = tile.box3d_height_field;
+            if(blob.size() < sizeof(b3HeightFieldData))
             {
                 continue;
             }
-            const auto* height_field = reinterpret_cast<const b3HeightFieldData*>(blob->data());
-            if(height_field->version != B3_HEIGHT_FIELD_VERSION || size_t(height_field->byteCount) != blob->size())
+            const auto* height_field = reinterpret_cast<const b3HeightFieldData*>(blob.data());
+            if(height_field->version != B3_HEIGHT_FIELD_VERSION || size_t(height_field->byteCount) != blob.size())
             {
                 APPLOG_WARNING("A terrain tile's collision was baked by another version of the physics and was left out.");
                 continue;
@@ -6423,8 +6414,8 @@ void box3d_backend::on_destroy_active_component(entt::registry& r, entt::entity 
         entt::handle entity(r, e);
 
         // Deactivating pulls the body out of the world exactly like destroying does, so
-        // it owes the same exits. See bullet_backend for why suppression tells the two
-        // apart.
+        // it owes the same exits. Suppression, raised only while a destroy runs, tells the
+        // two apart: the pre-destroy phase already reported a destroyed entity's.
         const bool notify = !scene::is_destroy_suppressed();
         world->contacts.release(entity, contact_end_reason::other_disabled, notify);
 
@@ -6695,7 +6686,8 @@ auto box3d_backend::get_world_stats() const -> world_stats
         return stats;
     }
     const b3Counters counters = b3World_GetCounters(world->id);
-    stats.body_count = counters.bodyCount;
+    // The world's own body (world::ground), which joints without a second body hold on to, is none of the scene's.
+    stats.body_count = counters.bodyCount - 1;
     stats.awake_body_count = b3World_GetAwakeBodyCount(world->id);
     stats.shape_count = counters.shapeCount;
     stats.contact_count = counters.contactCount;
@@ -7012,7 +7004,7 @@ void box3d_backend::simulate(delta_t step_dt)
         sub_steps = std::clamp(ctx.get<settings>().physics.sub_steps, 1, box3d::max_sub_step_count);
     }
 
-    // Exactly one time step per call, like the Bullet backend.
+    // Exactly one time step per call.
     world.in_simulate = true;
     b3World_Step(world.id, dt, sub_steps);
     world.in_simulate = false;

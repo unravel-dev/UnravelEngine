@@ -3,7 +3,6 @@
 
 #include <base/platform/config.hpp>
 #include <cmd_line/parser.h>
-#include <engine/physics/physics_types.h>
 #include <filesystem/filesystem.h>
 #include <graphics/graphics.h>
 #include <hpp/span.hpp>
@@ -78,9 +77,8 @@ struct platform_renderer_settings
 /**
  * @brief Resolved cold-boot configuration used when initializing systems.
  *
- * Published on @ref rtti::context before @ref engine::init_core so cold systems
- * (renderer, physics, ...) can read it. Compared against project peeks when
- * opening a project to decide whether a process restart is required.
+ * Published on @ref rtti::context before @ref engine::init_core so cold systems (the renderer) can read it. Compared
+ * against project peeks when opening a project to decide whether a process restart is required.
  *
  * To add a new cold field later: persist it under settings, add a member + cli
  * flag here, wire from_settings / resolve / requires_restart, read it in init,
@@ -89,7 +87,6 @@ struct platform_renderer_settings
 struct boot_config
 {
     preferred_renderer renderer{preferred_renderer::auto_detect};
-    physics_backend_type physics{physics_backend_type::auto_detect};
     /// The graphics APIs a deployed game ships shaders for (settings::build_settings::renderers), in the order it
     /// tries them. Empty outside a deployed game and in a build that ships every API of its platform. No restart
     /// depends on it: a running process never gets another build's list.
@@ -102,13 +99,7 @@ struct boot_config
     struct cli_overrides
     {
         bool renderer{false};
-        bool physics{false};
     } cli;
-
-    friend auto operator==(const boot_config& lhs, const boot_config& rhs) -> bool
-    {
-        return lhs.renderer == rhs.renderer && lhs.physics == rhs.physics;
-    }
 };
 
 [[nodiscard]] ENGINE_EXPORT auto preferred_renderer_to_string(preferred_renderer value) -> hpp::string_view;
@@ -134,11 +125,6 @@ struct boot_config
     -> std::vector<preferred_renderer>;
 [[nodiscard]] ENGINE_EXPORT auto is_preferred_renderer_available_on(preferred_renderer value,
                                                                    renderer_platform platform) -> bool;
-
-[[nodiscard]] ENGINE_EXPORT auto physics_backend_to_string(physics_backend_type value) -> hpp::string_view;
-[[nodiscard]] ENGINE_EXPORT auto physics_backend_pretty_name(physics_backend_type value) -> hpp::string_view;
-[[nodiscard]] ENGINE_EXPORT auto physics_backend_from_string(hpp::string_view value) -> physics_backend_type;
-[[nodiscard]] ENGINE_EXPORT auto available_physics_backends() -> hpp::span<const physics_backend_type>;
 
 /**
  * @brief Extracts cold boot fields from already-loaded project settings.

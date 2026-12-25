@@ -40,7 +40,7 @@ constexpr uint32_t SUN_SHADOW_IDLE_FRAMES = 120;
 /// @p signature mixed with what of @p material the colliders read.
 auto sign_physics_material(const physics_material& material, uint64_t signature) -> uint64_t
 {
-    const float values[5] = {material.restitution, material.friction, material.stiffness, material.damping, material.rolling_resistance};
+    const float values[3] = {material.restitution, material.friction, material.rolling_resistance};
     const uint32_t modes[2] = {uint32_t(material.restitution_combine), uint32_t(material.friction_combine)};
     signature = XXH3_64bits_withSeed(values, sizeof(values), signature);
     return XXH3_64bits_withSeed(modes, sizeof(modes), signature);

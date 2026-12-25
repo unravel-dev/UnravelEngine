@@ -102,7 +102,7 @@ void collect_asset_details(const asset_handle<video_clip>& asset, content_item_s
 void collect_asset_details(const asset_handle<animation_clip>& asset, content_item_sections& sections);
 /// Shading, alpha mode, culling, texture maps and emission.
 void collect_asset_details(const asset_handle<material>& asset, content_item_sections& sections);
-/// Friction, restitution, stiffness and damping.
+/// Friction and restitution.
 void collect_asset_details(const asset_handle<physics_material>& asset, content_item_sections& sections);
 /// The model and pattern, what the last compile cut (pieces, bonds, chunks, the model's triangles, the volume) and
 /// the model's open edges when it is not closed, then each warning of the cut.

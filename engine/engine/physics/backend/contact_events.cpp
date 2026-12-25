@@ -171,16 +171,6 @@ auto contact_events::find_pair(entt::handle a, entt::handle b, contact_kind kind
                         });
 }
 
-auto contact_events::get_state(entt::handle a, entt::handle b, contact_kind kind) -> pair_state
-{
-    const uint32_t id = find_pair(a, b, kind);
-    if(id == contact_links::npos)
-    {
-        return pair_state::apart;
-    }
-    return pairs_.get(id).seen_stamp == pairs_.stamp() ? pair_state::noted : pair_state::going_on;
-}
-
 void contact_events::begin_step()
 {
     pairs_.advance_stamp();

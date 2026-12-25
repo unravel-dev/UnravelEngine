@@ -347,19 +347,6 @@ auto get_scene_contact_needs(const particle_emitter_component& emitter) -> audit
     return needs;
 }
 
-/// The enabled Terrain Hole modifiers of @p registry (a document's entities).
-void add_terrain_holes(entt::registry& registry, const std::string& document, audit::document_scan& out)
-{
-    for(const auto entity : registry.view<terrain_hole_component>())
-    {
-        const entt::handle handle(registry, entity);
-        if(handle.get<terrain_hole_component>().modifier.enabled)
-        {
-            out.terrain_holes.push_back({document, audit_entity_uid(handle), make_audit_entity_path(handle), {}});
-        }
-    }
-}
-
 /// The Foliage components of @p registry (a document's entities) that draw their plants farther than their types ask.
 void add_foliage_components(entt::registry& registry, const std::string& document, audit::document_scan& out)
 {
@@ -1128,7 +1115,6 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
                                                 out.silent_video_audio);
     add_emitter_material_problems(registry, document.key, out);
     add_emitter_collisions(registry, document.key, out);
-    add_terrain_holes(registry, document.key, out);
     add_terrain_layer_reads(registry, document.key, out);
     add_color_textures(registry, document.key, out);
     add_foliage_components(registry, document.key, out);

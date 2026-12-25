@@ -125,23 +125,6 @@ auto terrain_tile::get_quad_layer(const terrain_layout& layout, uint32_t x, uint
     return best;
 }
 
-auto terrain_tile::get_main_layer(const terrain_layout& layout) const -> uint32_t
-{
-    if(control.empty())
-    {
-        return 0;
-    }
-    std::array<uint32_t, 256> quads{};
-    for(uint32_t z = 0; z < layout.tile_quads; ++z)
-    {
-        for(uint32_t x = 0; x < layout.tile_quads; ++x)
-        {
-            ++quads[get_quad_layer(layout, x, z)];
-        }
-    }
-    return uint32_t(std::max_element(quads.begin(), quads.end()) - quads.begin());
-}
-
 auto terrain_tile::is_hole(const terrain_layout& layout, uint32_t x, uint32_t z) const -> bool
 {
     if(holes.empty())
@@ -176,7 +159,7 @@ auto terrain_data::is_complete() const -> bool
                        [&](const terrain_tile& tile)
                        {
                            return tile.atlas.size() == atlas_size && tile.node_bounds.size() == bounds_size &&
-                                  tile.node_errors.size() == errors_size &&
+                                  tile.node_errors.size() == errors_size && !tile.box3d_height_field.empty() &&
                                   (tile.holes.empty() || tile.holes.size() == hole_bytes) &&
                                   (tile.control.empty() || tile.control.size() == control_size);
                        });
@@ -506,31 +489,20 @@ auto cook_box3d_height_field(const terrain_layout& layout, const terrain_tile& t
     return result;
 }
 
-namespace
-{
-/// Whether @p tile carries what @p wanted names.
-auto tile_has_contents(const terrain_tile& tile, const terrain_contents& wanted) -> bool
-{
-    const bool height_fields_match = tile.box3d_height_field.empty() != wanted.box3d_height_fields;
-    const bool gi_matches = wanted.gi || tile.gi == nullptr;
-    return height_fields_match && gi_matches;
-}
-} // namespace
-
 auto match_terrain_contents(const std::shared_ptr<const terrain_data>& data, const terrain_contents& wanted)
     -> std::shared_ptr<const terrain_data>
 {
-    if(!data)
+    if(!data || wanted.gi)
     {
-        return nullptr;
+        return data;
     }
-    const bool matches = std::all_of(data->tiles.begin(),
-                                     data->tiles.end(),
-                                     [&](const terrain_tile& tile)
-                                     {
-                                         return tile_has_contents(tile, wanted);
-                                     });
-    if(matches)
+    const bool has_gi = std::any_of(data->tiles.begin(),
+                                    data->tiles.end(),
+                                    [](const terrain_tile& tile)
+                                    {
+                                        return tile.gi != nullptr;
+                                    });
+    if(!has_gi)
     {
         return data;
     }
@@ -540,18 +512,7 @@ auto match_terrain_contents(const std::shared_ptr<const terrain_data>& data, con
     copy->tiles = data->tiles;
     for(auto& tile : copy->tiles)
     {
-        if(!wanted.box3d_height_fields)
-        {
-            tile.box3d_height_field.clear();
-        }
-        else if(tile.box3d_height_field.empty())
-        {
-            tile.box3d_height_field = cook_box3d_height_field(copy->layout, tile);
-        }
-        if(!wanted.gi)
-        {
-            tile.gi.reset();
-        }
+        tile.gi.reset();
     }
     return copy;
 }

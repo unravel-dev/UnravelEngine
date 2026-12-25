@@ -84,7 +84,7 @@ struct contact_participant
  * @brief Turns what touches in each step into contacts that begin and end, and reports them.
  *
  * A backend calls begin_step, then touch for each pair its step left touching, then end_step, which reports. The rules
- * are the same on every backend: who hears, what is tracked, and which ends are owed when a side goes away.
+ * are here: who hears, what is tracked, and which ends are owed when a side goes away.
  */
 class ENGINE_EXPORT contact_events
 {
@@ -99,8 +99,6 @@ public:
 
     /// Whether any entity hears contacts of a kind. While none does, a backend has nothing to look for.
     auto may_anyone_hear(contact_kind kind) const -> bool;
-    /// Whether anyone is told of a contact of these two. For a sensor contact @p a is the sensor.
-    auto is_heard(entt::handle a, entt::handle b, contact_kind kind) const -> bool;
     /// Calls @p visit with each entity that hears contacts of a kind.
     template<typename Visit>
     void each_hearing(contact_kind kind, Visit&& visit) const
@@ -125,19 +123,6 @@ public:
      *         from @p b.
      */
     auto touch(entt::handle a, entt::handle b, contact_kind kind) -> std::vector<manifold_point>*;
-
-    /// What is known of a contact of two entities while a step's contacts are noted.
-    enum class pair_state : uint8_t
-    {
-        /// Not tracked: it begins if they touch.
-        apart,
-        /// It began in an earlier step and ends unless it is noted in this one.
-        going_on,
-        /// Noted in this step.
-        noted
-    };
-    /// Lets a backend skip a costly look for a contact it has already, or for the points of an old one.
-    auto get_state(entt::handle a, entt::handle b, contact_kind kind) -> pair_state;
 
     /// Ends the pairs that touched no more, then reports what began and what ended.
     void end_step();
@@ -168,6 +153,8 @@ private:
     };
 
     auto can_hear(entt::handle entity, contact_kind kind) const -> bool;
+    /// Whether anyone is told of a contact of these two. For a sensor contact @p a is the sensor.
+    auto is_heard(entt::handle a, entt::handle b, contact_kind kind) const -> bool;
     /// The flags that govern a pair: the sensor's alone, or those of either side of a collision. So a projectile
     /// without a script that dies inside a sensor with one still gives the sensor its exit.
     auto get_pair_flags(entt::handle a, entt::handle b, contact_kind kind) const -> contact_event_flags;

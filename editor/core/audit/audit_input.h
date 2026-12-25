@@ -454,8 +454,6 @@ struct document_scan
     std::vector<entity_problem> emitter_materials;
     /// The particle emitters that collide while they simulate in Local space, where nothing collides.
     std::vector<entity_problem> local_space_collisions;
-    /// The enabled Terrain Hole modifiers, which Bullet's height fields cannot cut.
-    std::vector<entity_problem> terrain_holes;
     /// The terrains whose layers read their textures twice.
     std::vector<terrain_layer_reads> terrain_layer_reads;
     /// Each scene's and prefab's particle emitters that collide with physics colliders.

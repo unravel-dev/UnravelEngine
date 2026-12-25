@@ -30,7 +30,6 @@
 #include <editor/editing/prefab_bake.h>
 #include <editor/navigation/nav_cook.h>
 #include <editor/terrain/terrain_cook.h>
-#include <engine/physics/physics_types.h>
 #include <engine/settings/settings.h>
 #include <editor/system/project_manager.h>
 #include <engine/assets/asset_manager.h>
@@ -327,14 +326,13 @@ auto find_left_out_assets(asset_manager& am, const deploy_settings& params, cons
 /// The terrain's vertex shader: a deploy whose scenes hold no terrain leaves it out.
 constexpr const char* TERRAIN_VERTEX_SHADER_KEY = "engine:/data/shaders/terrain/vs_terrain.eshader";
 
-/// Bakes the project's terrains into `staging`, with what the profile's physics and renderer read.
+/// Bakes the project's terrains into `staging`, with what the profile's renderer reads.
 auto cook_terrains(rtti::context& ctx,
                    const fs::path& staging,
                    const settings& shipped_settings,
                    const left_out_assets& left_out) -> terrain_cook_result
 {
     terrain_contents contents;
-    contents.box3d_height_fields = resolve_physics_backend(shipped_settings.physics.backend) == physics_backend_type::box3d;
     contents.gi = shipped_settings.graphics.limits.global_illumination;
     return cook_project_terrains(ctx, staging, contents, left_out);
 }

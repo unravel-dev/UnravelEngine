@@ -60,33 +60,6 @@ namespace unravel
 namespace
 {
 
-// auto clone_entity_impl(entt::registry& r, entt::handle entity) -> entt::handle
-// {
-//     entt::handle object(r, r.create());
-
-//     for(auto [id, storage] : r.storage())
-//     {
-//         auto name = storage.type().name();
-
-//         if(name.find("edyn::") != hpp::string_view::npos)
-//         {
-//             continue;
-//         }
-
-//         if(name.find("bullet::") != hpp::string_view::npos)
-//         {
-//             continue;
-//         }
-
-//         if(storage.contains(entity) && !storage.contains(object))
-//         {
-//             storage.push(object, storage.value(entity));
-//         }
-//     }
-
-//     return object;
-// }
-
 template<typename Registry>
 void remove_all_components(entt::basic_handle<Registry> handle)
 {

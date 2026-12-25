@@ -82,8 +82,7 @@ python .agents/skills/unravel-editor-mcp/scripts/editor_ctl.py stop --port 27391
 ```
 
 `stop` ends only the editor `start` recorded for that port, with what it started (shader
-compiles, script builds), also after a restart into another renderer or physics backend gave it
-another pid. When it prints that another editor answers on the port, it could not tell that one is
+compiles, script builds), also after a restart into another renderer gave it another pid. When it prints that another editor answers on the port, it could not tell that one is
 yours and left it running. List the editor processes again to confirm none of yours is left. Then
 read the errors of the run:
 

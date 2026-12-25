@@ -358,9 +358,6 @@ struct terrain_bake_input
     terrain_layout layout;
     /// The modifiers, in the order they apply, prepared (terrain_modifier_op::prepare) before the key and the bake.
     std::vector<std::shared_ptr<terrain_modifier_op>> modifiers;
-    /// Whether the tiles get Box3D height fields (terrain_tile::box3d_height_field). Not part of the bake's key: the
-    /// terrain is the same whichever physics reads it (match_terrain_contents).
-    bool cook_box3d = true;
 };
 
 /// Prepares every modifier of @p input: reads what they sample through @p images.

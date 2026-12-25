@@ -37,8 +37,7 @@ with gameplay scripted in C# on CoreCLR. It is in active development and not pro
   in the background, preferences and save slots; scripts open in Visual Studio Code, Rider or any other editor.
 - **Animation** - animation controllers, blend spaces, layers, root motion, humanoid retargeting, IK,
   spring bones and morph targets.
-- **Physics** - Box3D or Bullet backends. Joints, ragdolls and destructible objects need Box3D, the
-  default.
+- **Physics** - Box3D: rigid bodies, character controllers, joints, ragdolls and destructible objects.
 - **Navigation** - navigation meshes that rebuild at run time, obstacles, links and crowds.
 - **Particles and video** - CPU and GPU particles with collisions, sub-emitters, ribbons and trails,
   and video clips that play into textures.
@@ -343,7 +342,6 @@ For questions, help and discussion, join the [Discord server](https://discord.gg
 [RmlUi](https://github.com/mikke89/RmlUi),
 [Assimp](https://github.com/assimp/assimp),
 [Box3D](https://github.com/erincatto/box3d),
-[Bullet](https://github.com/bulletphysics/bullet3),
 [miniaudio](https://github.com/mackron/miniaudio),
 [FreeType](https://freetype.org),
 [GLM](https://github.com/g-truc/glm),

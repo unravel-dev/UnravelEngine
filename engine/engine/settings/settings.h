@@ -360,9 +360,6 @@ struct settings
 
     struct physics_settings
     {
-        /// Cold: physics engine adapter. Applied at process start; changing it requires restart.
-        physics_backend_type backend{physics_backend_type::auto_detect};
-
         /// The shortest fixed step the settings and scripts take.
         static constexpr float min_fixed_timestep{0.001f};
         /// Seconds of a fixed step. Scripts change it while playing through Time.fixedDeltaTime.
@@ -371,16 +368,11 @@ struct settings
         /// Scripts change it while playing through Time.maxFixedSteps.
         int max_fixed_steps{8};
 
-        /// Constraint solver iterations per step. Bullet's default is 10; a pile of
-        /// primitives is usually indistinguishable at 4-6, and solver time scales
-        /// close to linearly with this.
-        int solver_iterations{10};
-
         /// World gravity in meters per second squared. Scripts change it while playing through Physics.gravity.
         math::vec3 gravity{get_default_gravity()};
 
-        /// Box3D: solver sub-steps per fixed step. More keep stacks and ragdoll joints stiffer at the cost of solve
-        /// time; 4 is Box3D's own recommendation.
+        /// Solver sub-steps per fixed step. More keep stacks and ragdoll joints stiffer at the cost of solve time; 4 is
+        /// Box3D's own recommendation.
         int sub_steps{4};
 
         /// Broken-off parts of destructibles that move as bodies at once, across the scene. Past it the oldest parts

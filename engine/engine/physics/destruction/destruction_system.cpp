@@ -1328,13 +1328,9 @@ auto get_object_frame(entt::handle owner, destructible_frame& frame) -> bool
     return true;
 }
 
-void begin_step(rtti::context& ctx, entt::registry& registry, const physics_backend& backend)
+void begin_step(rtti::context& ctx, entt::registry& registry)
 {
     using namespace destruction_system_detail;
-    if(!backend.breaks_destructibles())
-    {
-        return;
-    }
     registry.view<destructible_component, active_component>().each(
         [&](auto /*entity*/, destructible_component& comp, active_component& /*active*/)
         {
@@ -1363,10 +1359,6 @@ void end_step(rtti::context& ctx, entt::registry& registry, physics_backend& bac
 {
     using namespace destruction_system_detail;
     APP_SCOPE_PERF("Physics/Destruction/Step");
-    if(!backend.breaks_destructibles())
-    {
-        return;
-    }
     thread_local std::vector<destructible_component*> changed;
     thread_local std::vector<carried_pusher> carried;
     changed.clear();
@@ -1450,7 +1442,7 @@ void explode(rtti::context& ctx,
     const float reach = full_reach + std::max(falloff, 0.0f);
     const bool is_finite = std::isfinite(center.x) && std::isfinite(center.y) && std::isfinite(center.z) &&
                            std::isfinite(impulse_per_area) && std::isfinite(reach);
-    if(!backend.breaks_destructibles() || !is_finite || !(impulse_per_area > 0.0f) || !(reach > 0.0f))
+    if(!is_finite || !(impulse_per_area > 0.0f) || !(reach > 0.0f))
     {
         return;
     }

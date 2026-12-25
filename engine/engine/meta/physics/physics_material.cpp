@@ -63,22 +63,6 @@ REFLECT(physics_material)
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 1.0f},
         })
-        .data<&physics_material::stiffness>("stiffness"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "stiffness"},
-            entt::attribute{"pretty_name", "Stiffness"},
-            entt::attribute{"tooltip", "Stiffness represents how much force is required to deform the material. A high value means the material is very stiff (resists deformation)."},
-            entt::attribute{"min", 0.0f},
-            entt::attribute{"max", 1.0f},
-        })
-        .data<&physics_material::damping>("damping"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "damping"},
-            entt::attribute{"pretty_name", "Damping"},
-            entt::attribute{"tooltip", "Damping represents energy loss in motion (e.g., through internal friction). A value of 0.0 means no damping (energy is conserved), while 1.0 represents very high damping (rapid energy loss). Typical values range from 0.01 to 0.3 for realistic simulations."},
-            entt::attribute{"min", 0.0f},
-            entt::attribute{"max", 1.0f},
-        })
         .data<&physics_material::rolling_resistance>("rolling_resistance"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "rolling_resistance"},
@@ -121,8 +105,6 @@ SAVE(physics_material)
 {
     try_save(ar, ser20::make_nvp("restitution", obj.restitution));
     try_save(ar, ser20::make_nvp("friction", obj.friction));
-    try_save(ar, ser20::make_nvp("stiffness", obj.stiffness));
-    try_save(ar, ser20::make_nvp("damping", obj.damping));
     try_save(ar, ser20::make_nvp("restitution_combine", obj.restitution_combine));
     try_save(ar, ser20::make_nvp("friction_combine", obj.friction_combine));
     try_save(ar, ser20::make_nvp("rolling_resistance", obj.rolling_resistance));
@@ -138,8 +120,6 @@ LOAD(physics_material)
 {
     try_load(ar, ser20::make_nvp("restitution", obj.restitution));
     try_load(ar, ser20::make_nvp("friction", obj.friction));
-    try_load(ar, ser20::make_nvp("stiffness", obj.stiffness));
-    try_load(ar, ser20::make_nvp("damping", obj.damping));
     try_load(ar, ser20::make_nvp("restitution_combine", obj.restitution_combine));
     try_load(ar, ser20::make_nvp("friction_combine", obj.friction_combine));
     try_load(ar, ser20::make_nvp("rolling_resistance", obj.rolling_resistance));

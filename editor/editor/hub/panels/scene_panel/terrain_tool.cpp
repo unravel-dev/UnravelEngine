@@ -48,7 +48,9 @@ constexpr std::array<brush_mode_button, 8> SCULPT_MODES = {{
     {terrain_brush_mode::erode, "Erode", "Lets ground steeper than the Talus Angle slide down until it rests at it, as loose rock and soil do."},
     {terrain_brush_mode::ramp, "Ramp", "Lays a straight slope from where the stroke starts to where it ends: press on the ground, drag and let go."},
     {terrain_brush_mode::noise, "Noise", "Roughens the ground with bumps fixed to the terrain. Hold Shift to push them the other way."},
-    {terrain_brush_mode::hole, "Hole", "Cuts holes in the ground for a cave mouth that a mesh fills. Hold Shift to fill them again. Bullet physics does not cut holes."},
+    {terrain_brush_mode::hole,
+     "Hole",
+     "Cuts holes in the ground for a cave mouth that a mesh fills. Hold Shift to fill them again."},
 }};
 
 static_assert(SCULPT_MODES.size() % SCULPT_MODES_PER_ROW == 0, "the sculpt brushes fill whole rows");

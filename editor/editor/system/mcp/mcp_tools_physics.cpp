@@ -679,7 +679,7 @@ void register_physics_tools(mcp_tool_registry& registry)
              "body) and speed. Compare drawn with interpolated, not with physics: a simulating body at weight 1 is "
              "drawn turned as interpolated (turn near 0), and only the root body's bone also stands at that "
              "position, since the others keep their bone lengths; a lower weight is drawn partly from the animation. "
-             "Bullet simulates no joints or ragdolls. Body and joint details are component properties: read them "
+             "Body and joint details are component properties: read them "
              "with scene_get_component_properties_batch (Physics: velocity, is_sleeping; Joint: state).",
          .input_schema_json = R"json({"type":"object","properties":{"ragdoll_bodies":{"type":"boolean"}}})json",
          .handler = handle_world,
@@ -710,8 +710,7 @@ void register_physics_tools(mcp_tool_registry& registry)
              "seconds per square meter and radius, as an explosion deals it, and throws what it breaks off as a blast does. Action shatter breaks every bond, and "
              "repair makes the object whole again and drops the damage still waiting. These four run only while the "
              "scene plays, after the splash screen: each is queued and takes effect at the end of the next physics "
-             "step (a paused game takes it at play_skip_frame), and play stopping makes the object whole again. "
-             "Breaking needs the Box3D backend: Bullet keeps destructibles whole.",
+             "step (a paused game takes it at play_skip_frame), and play stopping makes the object whole again.",
          .input_schema_json =
              R"json({"type":"object","properties":{"entity_id":{"type":"string"},)json"
              R"json("action":{"type":"string","enum":["stats","make_from_model","damage","damage_per_area","shatter","repair"]},)json"

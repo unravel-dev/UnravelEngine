@@ -931,19 +931,7 @@ void draw_layers_settings(rtti::context& ctx, settings_edit_target& target)
 
 void draw_physics_settings(rtti::context& ctx, settings_edit_target& target)
 {
-    auto& settings = ctx.get_cached<project_manager>().get_settings();
-    const physics_backend_type backend_before = settings.physics.backend;
-    if(!target.profile.empty())
-    {
-        draw_muted_text("Every profile shares the physics backend, which gameplay is tuned to. The simulation step can "
-                        "differ per profile.");
-        ImGui::Spacing();
-    }
-    if(inspect_and_save(ctx, target, "physics", [](unravel::settings& s) -> auto& { return s.physics; }) && target.profile.empty() &&
-       resolve_physics_backend(settings.physics.backend) != resolve_physics_backend(backend_before))
-    {
-        ask_restart(ctx, "physics backend");
-    }
+    inspect_and_save(ctx, target, "physics", [](settings& s) -> auto& { return s.physics; });
 }
 
 void draw_audio_settings(rtti::context& ctx, settings_edit_target& target)
@@ -1046,8 +1034,8 @@ auto make_project_settings_categories(rtti::context& ctx, settings_edit_target& 
          {}},
         {"Physics",
          ICON_MDI_ATOM,
-         "The physics backend and the simulation step.",
-         "backend timestep fixed step solver iterations box3d bullet",
+         "The simulation step, gravity and the limits of destruction.",
+         "timestep fixed step sub steps gravity debris destructible pieces box3d",
          draws(&draw_physics_settings),
          counts("physics")},
         {"Audio",

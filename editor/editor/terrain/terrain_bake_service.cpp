@@ -3,7 +3,6 @@
 #include <engine/ecs/scene.h>
 #include <engine/engine.h>
 #include <engine/events.h>
-#include <engine/physics/physics_types.h>
 #include <engine/play_mode.h>
 #include <engine/profiler/profiler.h>
 #include <engine/settings/settings.h>
@@ -29,16 +28,6 @@ constexpr std::chrono::milliseconds WRITE_DELAY{1000};
 constexpr std::chrono::milliseconds CHECK_INTERVAL{100};
 /// The files written for a terrain this session that stay: the current one and the one before, for an undo.
 constexpr size_t KEPT_FILES = 2;
-
-/// Whether the project's physics is Box3D, whose height fields a bake cooks.
-auto uses_box3d(rtti::context& ctx) -> bool
-{
-    if(!ctx.has<settings>())
-    {
-        return true;
-    }
-    return resolve_physics_backend(ctx.get<settings>().physics.backend) == physics_backend_type::box3d;
-}
 
 /// The bake of @p input: only the tiles its change from @p previous reaches baked again, every tile without one.
 auto bake_changes(const terrain_bake_input& input,
@@ -107,13 +96,12 @@ void terrain_bake_service::on_frame_update(rtti::context& ctx, const frame_times
     if(now - checked_ >= CHECK_INTERVAL)
     {
         checked_ = now;
-        const bool cook_box3d = uses_box3d(ctx);
         bool is_complete = true;
         for(auto* scn : scene::get_all_scenes())
         {
             if(scn != nullptr && scn->registry && !scn->registry->storage<terrain_component>().empty())
             {
-                is_complete = request_bakes(ctx, *scn, cook_box3d) && is_complete;
+                is_complete = request_bakes(ctx, *scn) && is_complete;
             }
         }
         if(is_complete)
@@ -178,7 +166,7 @@ void terrain_bake_service::take_finished(rtti::context& ctx)
     }
 }
 
-auto terrain_bake_service::request_bakes(rtti::context& ctx, scene& scn, bool cook_box3d) -> bool
+auto terrain_bake_service::request_bakes(rtti::context& ctx, scene& scn) -> bool
 {
     auto& registry = *scn.registry;
     auto& threads = ctx.get_cached<threader>();
@@ -194,7 +182,6 @@ auto terrain_bake_service::request_bakes(rtti::context& ctx, scene& scn, bool co
                 return;
             }
             auto request = std::make_shared<terrain_bake_request>(make_terrain_bake_request(registry, entity, images_.get()));
-            request->input.cook_box3d = cook_box3d;
             if(request->signature == state.signature && state.generation != 0)
             {
                 return;

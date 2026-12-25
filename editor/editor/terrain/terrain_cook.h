@@ -33,8 +33,7 @@ struct terrain_cook_result
  * bake the editor already made is copied, others are made now. A terrain whose saved bake key differs from the bake
  * its modifiers make now (a scene not saved since, a heightmap image changed on disk) is reported, not shipped. The
  * Foliage components whose generated plants grow on those terrains are checked too (terrain_cook_result::stale_foliage).
- * @param contents What the shipped tiles carry: Box3D height fields when the game's physics is Box3D, GI data when its
- * profile lets scenes use global illumination.
+ * @param contents What the shipped tiles carry: GI data when the profile lets scenes use global illumination.
  * @param left_out The assets the deploy does not ship: their scenes and prefabs are neither checked nor baked.
  */
 auto cook_project_terrains(rtti::context& ctx,

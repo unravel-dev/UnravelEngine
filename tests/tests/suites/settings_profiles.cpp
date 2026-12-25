@@ -10,7 +10,7 @@
  *   - document paths: within / related, adding and removing paths, leaf paths, changed paths;
  *   - sparse overrides: only the overridden properties are stated, they apply over any base and the
  *     rest follows the base, reverting removes them, a document's unknown paths and the settings every
- *     profile shares (layers, input, the physics backend, the deploy location) are left out;
+ *     profile shares (layers, input, the deploy location) are left out;
  *   - profile files: a new Android or Web profile's starting values (feature limits included), save / load
  *     round trip, rename, delete;
  *   - a project from before profiles: Desktop and Android made from its deploy.cfg, its releases and its
@@ -243,10 +243,11 @@ void test_sparse_overrides()
     settings other_base;
     other_base.graphics.particles.spawn_scale = 0.9f;
     other_base.graphics.particles.sorting = false;
-    other_base.physics.solver_iterations = 3;
+    other_base.physics.max_fixed_steps = 3;
     const auto resolved = deployment::resolve_settings(other_base, profile);
     check(resolved.graphics.particles.spawn_scale == 0.5f, "the override applies over any base");
-    check(!resolved.graphics.particles.sorting && resolved.physics.solver_iterations == 3, "and the rest follows the base");
+    check(!resolved.graphics.particles.sorting && resolved.physics.max_fixed_steps == 3,
+          "and the rest follows the base");
     check(resolved.build.profile == "Phone" && resolved.build.platform == target_platform::desktop, "the build names the profile");
 
     {
@@ -284,15 +285,16 @@ void test_sparse_overrides()
     {
         unravel::profile_overrides read;
         const std::string stated =
-            R"({"settings":{"graphics":{"particles":{"sorting":false},"no_such":1},"layer":{"layers":{"value3":"X"}},"physics":{"backend":1,"solver_iterations":4}}})";
+            R"({"settings":{"graphics":{"particles":{"sorting":false},"no_such":1},)"
+            R"("layer":{"layers":{"value3":"X"}},"physics":{"backend":1,"max_fixed_steps":4}}})";
         const auto dropped = read.read(stated, base, &deployment::is_overridable_settings_path);
-        check(read.get_paths() == serialization::path_set{"graphics/particles/sorting", "physics/solver_iterations"},
+        check(read.get_paths() == serialization::path_set{"graphics/particles/sorting", "physics/max_fixed_steps"},
               "a document's known, per-profile paths are kept");
         check(dropped.size() == 3, "unknown paths and shared settings are left out and reported");
         settings applied;
         read.apply(applied);
-        check(!applied.graphics.particles.sorting && applied.physics.solver_iterations == 4 &&
-                  applied.layer.layers[3] == base.layer.layers[3] && applied.physics.backend == base.physics.backend,
+        check(!applied.graphics.particles.sorting && applied.physics.max_fixed_steps == 4 &&
+                  applied.layer.layers[3] == base.layer.layers[3],
               "only the kept overrides reach the settings");
         check(leaf_paths(read.get_document()) == read.get_paths(), "and the document is written again without the rest");
         check(!read.is_unreadable(), "a document that parses is readable");
@@ -308,12 +310,12 @@ void test_sparse_overrides()
     {
         settings before;
         settings current = before;
-        current.physics.solver_iterations = 9;
+        current.physics.max_fixed_steps = 9;
         settings edited = before;
         edited.graphics.particles.spawn_scale = 0.25f;
         const auto changed = serialization::apply_edit(before, edited, unravel::SETTINGS_DOCUMENT_ROOT, current);
         check(changed == serialization::path_set{"graphics/particles/spawn_scale"} && current.graphics.particles.spawn_scale == 0.25f &&
-                  current.physics.solver_iterations == 9,
+                  current.physics.max_fixed_steps == 9,
               "an edit carried over keeps what changed meanwhile");
     }
 
@@ -515,7 +517,7 @@ void test_unreadable_profile(const fs::path& root)
     check(profiles.set_android("Android", identity).is_ok() && read_text(deploy_file) == from_newer,
           "saving a profile for another change keeps a file it did not edit byte for byte");
     auto edited = *profiles.resolve_settings("Android", base);
-    edited.physics.solver_iterations = 2;
+    edited.physics.max_fixed_steps = 2;
     check(!profiles.override_settings("Android", base, edited).is_ok() && read_text(settings_file) == conflicted,
           "and its overrides cannot change until it is mended");
 }
@@ -544,20 +546,20 @@ void test_project_profiles(const fs::path& root)
               profiles.find("Android Low")->settings.get_paths() == profiles.find("Android")->settings.get_paths(),
           "a copy starts with the profile's overrides");
     auto edited = *profiles.resolve_settings("Android", base);
-    edited.physics.solver_iterations = 2;
+    edited.physics.max_fixed_steps = 2;
     check(profiles.override_settings("Android", base, edited).is_ok() &&
-              profiles.resolve_settings("Android", base)->physics.solver_iterations == 2,
+              profiles.resolve_settings("Android", base)->physics.max_fixed_steps == 2,
           "an edit of a profile's settings becomes its override");
     {
         // An edit started before a tool changed another override keeps the tool's change.
         const auto before = *profiles.resolve_settings("Android", base);
         auto by_tool = before;
-        by_tool.physics.solver_iterations = 6;
+        by_tool.physics.max_fixed_steps = 6;
         profiles.override_settings("Android", base, by_tool);
         auto by_editor = before;
         by_editor.graphics.particles.spawn_scale = 0.3f;
         check(profiles.override_settings("Android", base, before, by_editor).is_ok() &&
-                  profiles.resolve_settings("Android", base)->physics.solver_iterations == 6 &&
+                  profiles.resolve_settings("Android", base)->physics.max_fixed_steps == 6 &&
                   profiles.resolve_settings("Android", base)->graphics.particles.spawn_scale == 0.3f,
               "an edit stores what it changed over the profile's current overrides");
     }

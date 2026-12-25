@@ -15,9 +15,9 @@
  *   - the sorted-vector contact map had no per-body index, making "does destroying
  *     this body owe anyone an event" an O(n) scan on a path taken by every death.
  *
- * The contact graph is covered directly rather than through a live btDynamicsWorld:
+ * The contact graph is covered directly rather than through a live physics world:
  * the intrusive link surgery is the part most likely to be wrong, and it is pure
- * data-structure code with no Bullet dependency.
+ * data-structure code.
  *
  * A physics material survives its compiled file, and loading one that is missing or not a
  * compiled material says it failed, so the asset reader makes it a failed load rather than a
@@ -60,7 +60,7 @@ namespace
 // contact_graph fixture
 // ---------------------------------------------------------------------------------
 
-/// Stands in for bullet::rigidbody, which is where the real link header lives.
+/// Stands in for contact_participant, which is where the real link header lives.
 struct test_body
 {
     contact_links links{};
@@ -543,10 +543,9 @@ void test_events_leave_out_what_is_turned_off()
     check_eq(heard.reports.size(), 1, "it is met once it is on again");
 }
 
-void test_events_say_what_is_known_of_a_pair()
+void test_events_know_a_pair_from_either_side()
 {
-    std::printf("test_events_say_what_is_known_of_a_pair\n");
-    using pair_state = contact_events::pair_state;
+    std::printf("test_events_know_a_pair_from_either_side\n");
     contact_recorder heard;
     events_fixture fx(heard);
     auto crate = fx.spawn();
@@ -560,18 +559,12 @@ void test_events_say_what_is_known_of_a_pair()
         heard.hear(pairs.back().first);
     }
     step_contacts(fx.contacts, pairs);
-    const auto get_state = [&](entt::handle a, entt::handle b)
-    {
-        return fx.contacts.get_state(a, b, contact_kind::collision);
-    };
     fx.contacts.begin_step();
-    check(get_state(crate, ground) == pair_state::apart, "two that never touched are apart");
-    fx.contacts.touch(crate, ground, contact_kind::collision);
-    check(get_state(crate, ground) == pair_state::noted && get_state(ground, crate) == pair_state::noted,
-          "noted in this step, whichever side asks");
-    check(get_state(pairs[3].first, ground) == pair_state::going_on, "an old pair not noted yet goes on");
+    check(fx.contacts.touch(crate, ground, contact_kind::collision) != nullptr, "a new pair takes its points");
+    check(fx.contacts.touch(ground, crate, contact_kind::collision) == nullptr, "stated from the side it began with");
+    check(fx.contacts.touch(ground, pairs[3].first, contact_kind::collision) == nullptr, "an old pair takes none");
     fx.contacts.end_step();
-    check_eq(fx.count_tracked(ground), 1, "and ends when it is not");
+    check_eq(fx.count_tracked(ground), 2, "it goes on whichever side is named first, and the pairs not noted end");
 }
 
 void test_events_tell_each_side_why_it_ended()
@@ -974,7 +967,7 @@ void test_entt_destroys_in_reverse_pool_order()
     }
 
     // THE reason a marker component cannot be trusted to run first: any pool assured
-    // after it is destroyed before it. In this engine bullet::rigidbody's storage is
+    // after it is destroyed before it. In this engine contact_participant's storage is
     // assured at play_begin, prefab_id_component on first instantiation - all long
     // after anything a scene constructor could register.
     {
@@ -1608,7 +1601,7 @@ void run_physics_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_events_track_only_what_is_heard());
     RUN_CASE(test_events_respect_a_body_that_opted_out());
     RUN_CASE(test_events_leave_out_what_is_turned_off());
-    RUN_CASE(test_events_say_what_is_known_of_a_pair());
+    RUN_CASE(test_events_know_a_pair_from_either_side());
     RUN_CASE(test_events_tell_each_side_why_it_ended());
     RUN_CASE(test_events_survive_a_listener_that_destroys());
     RUN_CASE(test_events_forget_an_entity_that_goes());

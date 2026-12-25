@@ -21,7 +21,7 @@ struct dirty_ids
 {
     enum : uint8_t
     {
-        /// Physics backend transform sync (see the physics backends). On transform_component.
+        /// Physics transform sync (see physics_backend). On transform_component.
         physics = 1,
         /// Model pose refresh: submesh/bone poses and cached render-proxy bounds
         /// (see model_component::update_armature). On transform_component.

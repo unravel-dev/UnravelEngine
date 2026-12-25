@@ -28,8 +28,6 @@ struct reflected_row
 {
     hpp::string_view group;
     hpp::string_view name;
-    /// Stored immediately, but only applied at process start.
-    bool cold{false};
 };
 
 /// The curated part of the surface: which settings an agent sees. Not how they are read or
@@ -53,10 +51,8 @@ auto reflected_rows() -> const std::vector<reflected_row>&
         {"graphics", "foliage"},
         {"graphics", "terrain"},
         {"graphics", "eviction"},
-        {"physics", "backend", true},
         {"physics", "fixed_timestep"},
         {"physics", "max_fixed_steps"},
-        {"physics", "solver_iterations"},
         {"physics", "gravity"},
         {"physics", "sub_steps"},
         {"physics", "max_debris_bodies"},
@@ -101,6 +97,7 @@ struct custom_row
     hpp::string_view group;
     hpp::string_view name;
     std::string schema;
+    /// Stored immediately, but only applied at process start.
     bool cold{false};
     std::function<std::string(rtti::context&, const settings&)> get;
     /// Empty for read-only rows.
@@ -280,16 +277,15 @@ private:
     std::map<std::string, settings_value_tree> children_;
 };
 
-auto find_reflected_row(hpp::string_view group, hpp::string_view name) -> const reflected_row*
+auto is_reflected_row(hpp::string_view group, hpp::string_view name) -> bool
 {
-    for(const auto& row : reflected_rows())
-    {
-        if(row.group == group && row.name == name)
-        {
-            return &row;
-        }
-    }
-    return nullptr;
+    const auto& rows = reflected_rows();
+    return std::any_of(rows.begin(),
+                       rows.end(),
+                       [&](const reflected_row& row)
+                       {
+                           return row.group == group && row.name == name;
+                       });
 }
 
 auto reflected_names_in(hpp::string_view group) -> std::unordered_set<std::string>
@@ -404,8 +400,8 @@ void register_settings_tools(mcp_tool_registry& registry)
          .description =
              "List the project settings this server exposes: dotted path, type, range, enum values, description, "
              "whether it is read-only, whether a change needs an editor restart (cold), and whether a settings profile "
-             "may override it (per_profile). Every profile shares the layers, the input actions, the physics backend and "
-             "the Game view's resolutions. Optional group filter.",
+             "may override it (per_profile). Every profile shares the layers, the input actions and the Game view's "
+             "resolutions. Optional group filter.",
          .input_schema_json =
              R"json({"type":"object","properties":{"group":{"type":"string"},"groups":{"type":"array","items":{"type":"string"}}}})json",
          .handler =
@@ -447,7 +443,7 @@ void register_settings_tools(mcp_tool_registry& registry)
                  const auto prop = find_meta_property(group_property(row.group).type(), row.name);
                  if(prop)
                  {
-                     add_row(row.group, row.name, row.cold, meta_property_schema(prop));
+                     add_row(row.group, row.name, false, meta_property_schema(prop));
                  }
              }
              for(const auto& row : custom_rows(pm->get_settings()))
@@ -547,13 +543,13 @@ void register_settings_tools(mcp_tool_registry& registry)
         {.name = "settings_set",
          .description =
              "Write project settings and save them. `properties` maps dotted paths to values, e.g. "
-             "{\"standalone.startup_scene\":\"app:/data/Main.spfb\",\"physics.solver_iterations\":6}; ranges and "
+             "{\"standalone.startup_scene\":\"app:/data/Main.spfb\",\"physics.sub_steps\":6}; ranges and "
              "enum names as settings_list_properties lists them. A path may go into a property's fields, as "
              "settings_get lists them (\"graphics.limits.bloom\":false), or set a property whole with an object "
              "(\"graphics.limits\":{\"bloom\":false}): an object sets only the fields it names. All-or-nothing: "
-             "nothing is written when any entry is rejected. Cold settings are stored but need an editor restart to "
-             "take effect. With profile, the values become overrides of that profile (overridden lists them; "
-             "settings_profiles_revert removes them), and settings every profile shares (per_profile false) are refused. "
+             "nothing is written when any entry is rejected. With profile, the values become overrides of that "
+             "profile (overridden lists them; settings_profiles_revert removes them), and settings every profile "
+             "shares (per_profile false) are refused. "
              "Without profile, shadowed lists the paths the editor's preview profile overrides: the editor shows the "
              "profile's values for them until it previews the project settings again.",
          .input_schema_json =
@@ -585,7 +581,6 @@ void register_settings_tools(mcp_tool_registry& registry)
              std::vector<std::string> applied;
              std::vector<std::string> unknown;
              std::vector<std::string> errors;
-             std::vector<std::string> restart_required;
              std::map<std::string, settings_value_tree> per_group;
              std::map<std::string, std::vector<std::string>> group_paths;
 
@@ -630,15 +625,10 @@ void register_settings_tools(mcp_tool_registry& registry)
                      else
                      {
                          applied.push_back(path);
-                         if(custom_it->cold)
-                         {
-                             restart_required.push_back(path);
-                         }
                      }
                      continue;
                  }
-                 const auto* row = find_reflected_row(group, name);
-                 if(row == nullptr)
+                 if(!is_reflected_row(group, name))
                  {
                      unknown.push_back(path);
                      continue;
@@ -651,10 +641,6 @@ void register_settings_tools(mcp_tool_registry& registry)
                      continue;
                  }
                  group_paths[std::string(group)].push_back(path);
-                 if(row->cold)
-                 {
-                     restart_required.push_back(path);
-                 }
              }
 
              auto candidate_object = entt::forward_as_meta(candidate);
@@ -715,20 +701,18 @@ void register_settings_tools(mcp_tool_registry& registry)
                      return {.text = overridden.error, .is_error = true};
                  }
                  const auto* found = pm->get_profiles().find(profile);
-                 return {.text = fmt::format(R"({{"ok":true,"profile":{},"applied":{},"overridden":{},"restart_required":{}}})",
+                 return {.text = fmt::format(R"({{"ok":true,"profile":{},"applied":{},"overridden":{}}})",
                                              make_json_string(profile),
                                              strings_to_json_array(applied),
-                                             strings_to_json_array(to_dotted_paths(found->settings.get_paths())),
-                                             strings_to_json_array(restart_required)),
+                                             strings_to_json_array(to_dotted_paths(found->settings.get_paths()))),
                          .is_error = false};
              }
              pm->get_settings() = std::move(candidate);
              pm->save_project_settings(ctx);
 
              const auto shadowed = find_previewed_overrides(*pm, applied);
-             return {.text = fmt::format(R"({{"ok":true,"applied":{},"restart_required":{},"shadowed":{}{}}})",
+             return {.text = fmt::format(R"({{"ok":true,"applied":{},"shadowed":{}{}}})",
                                          strings_to_json_array(applied),
-                                         strings_to_json_array(restart_required),
                                          strings_to_json_array(shadowed),
                                          shadowed.empty()
                                              ? std::string{}

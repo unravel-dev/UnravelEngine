@@ -57,7 +57,7 @@ struct sim_fixture
         : ctx(c)
         , registry(*c.get_cached<ecs>().get_scene().registry)
     {
-        backend = create_physics_backend(physics_backend_type::box3d);
+        backend = create_physics_backend();
         backend->init();
     }
 

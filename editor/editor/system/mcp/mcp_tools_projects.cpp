@@ -298,7 +298,9 @@ void register_project_tools(mcp_tool_registry& registry)
                      }
                      if(pm.is_restart_pending())
                      {
-                         return {.text = R"({"ok":true,"restarting":true,"note":"The project uses another renderer or physics backend; the editor restarts and opens it. Reconnect once editor_get_status answers."})",
+                         return {.text = R"({"ok":true,"restarting":true,"note":"The project uses another renderer; )"
+                                         R"(the editor restarts and opens it. Reconnect once editor_get_status )"
+                                         R"(answers."})",
                                  .is_error = false};
                      }
 

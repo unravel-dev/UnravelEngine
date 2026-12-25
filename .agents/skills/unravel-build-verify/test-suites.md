@@ -196,7 +196,6 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `shape fit` | the collider a new body gets from its model's mesh, why a body collides with nothing |
 | `physics contacts / destroy funnel` | contact events, the entity destroy funnel |
 | `box3d backend smoke` | the Box3D backend on the real scene |
-| `bullet task scheduler` | the threads Bullet's step runs on: whole loops, equal sums, workers that wake up |
 | `box3d joints and ragdolls` | joints, ragdolls and their body properties |
 | `destruction fracture` | the tool that cuts a destructible's pieces when its asset compiles |
 | `destruction runtime` | destructibles while a scene plays: damage, islands and their Box3D bodies |

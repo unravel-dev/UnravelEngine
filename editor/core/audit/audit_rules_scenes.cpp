@@ -5,7 +5,6 @@
 #include <asset_compiler/asset_compiler.h>
 #include <deploy/shader_cook.h>
 #include <engine/assets/impl/asset_extensions.h>
-#include <engine/physics/physics_types.h>
 #include <engine/rendering/render_feature_support.h>
 #include <graphics/graphics.h>
 #include <hpp/uuid.hpp>
@@ -762,27 +761,6 @@ void check_local_space_collisions(rule_context& context, const document_scan& sc
     }
 }
 
-void check_terrain_holes(rule_context& context, const document_scan& scan)
-{
-    for(const auto& hole : scan.terrain_holes)
-    {
-        for(const auto& profile : context.get_input().profiles)
-        {
-            if(resolve_physics_backend(profile.resolved.physics.backend) != physics_backend_type::bullet ||
-               !is_shipped_by(profile, hole.document))
-            {
-                continue;
-            }
-            auto item = context.make(rules::TERRAIN_HOLES_BULLET,
-                                     make_document_subject(hole.document, hole.entity_id, hole.entity),
-                                     "The Terrain Hole opens the ground for the eye only: the profile's physics is "
-                                     "Bullet, whose terrain collides over holes.");
-            item.profiles.push_back(profile.name);
-            context.add(std::move(item));
-        }
-    }
-}
-
 void check_terrain_layer_reads(rule_context& context, const document_scan& scan)
 {
     for(const auto& terrain : scan.terrain_layer_reads)
@@ -1193,7 +1171,6 @@ check_features(context, scan);
     check_scene_color_reads(context, scan);
     check_emitter_materials(context, scan);
     check_local_space_collisions(context, scan);
-    check_terrain_holes(context, scan);
     check_terrain_layer_reads(context, scan);
     check_collision_casts(context, scan);
     check_unreported_scene_contacts(context, scan);

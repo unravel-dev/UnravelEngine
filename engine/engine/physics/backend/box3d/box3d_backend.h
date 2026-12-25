@@ -14,7 +14,7 @@ namespace unravel
  * entity scale is baked into the shapes. The character controller is a geometric capsule
  * mover (cast / collide / solve planes) backed by a kinematic proxy body so sensors and
  * dynamic bodies still see it. Contact bookkeeping reuses contact_graph and folds the
- * current touching set every step, so the enter / exit semantics match bullet_backend.
+ * current touching set every step.
  */
 class box3d_backend : public physics_backend
 {
@@ -114,10 +114,6 @@ public:
     void on_create_destructible_component(entt::registry& r, entt::entity e) override;
     void on_destroy_destructible_component(entt::registry& r, entt::entity e) override;
     void sync_destructible(entt::handle entity) override;
-    auto breaks_destructibles() const -> bool override
-    {
-        return true;
-    }
     void carry_on_pusher(std::uint64_t body, const math::vec3& direction, float speed) override;
 
     void set_terrain_colliders(entt::handle entity, const physical_terrain& terrain) override;

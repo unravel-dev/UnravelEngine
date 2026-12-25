@@ -591,11 +591,9 @@ auto game::prepare_boot_config(rtti::context& ctx, const cmd_line::parser& parse
     {
         ctx.add<boot_config>(resolved);
     }
-    APPLOG_INFO("Resolved boot config: renderer={} (cli={}) physics={} (cli={})",
+    APPLOG_INFO("Resolved boot config: renderer={} (cli={})",
                 preferred_renderer_to_string(resolved.renderer),
-                resolved.cli.renderer,
-                physics_backend_to_string(resolved.physics),
-                resolved.cli.physics);
+                resolved.cli.renderer);
     return true;
 }
 

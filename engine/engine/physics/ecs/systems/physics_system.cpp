@@ -14,7 +14,6 @@
 #include <engine/physics/ecs/systems/ragdoll_poses.h>
 #include <engine/play_mode.h>
 #include <engine/profiler/profiler.h>
-#include <engine/settings/boot_config.h>
 #include <engine/settings/settings.h>
 
 #include <logging/logging.h>
@@ -567,7 +566,7 @@ void simulate_step(rtti::context& ctx,
     hand_moves_to_step(registry, tracked, backend, step_seconds);
     take_kinematic_steps(registry, tracked, share);
     hand_rides_to_step(registry, backend, step_seconds);
-    destruction::begin_step(ctx, registry, backend);
+    destruction::begin_step(ctx, registry);
     backend.sync_to_physics(ctx, step_dt);
     note_step_starts(registry, tracked);
     backend.simulate(step_dt);
@@ -657,7 +656,7 @@ auto is_physics_playing(rtti::context& ctx) -> bool
     return ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_simulation_running();
 }
 
-/// A cast the backends can run: a unit direction and a finite length.
+/// A cast the backend can run: a unit direction and a finite length.
 struct cast_query
 {
     math::vec3 direction{};
@@ -687,8 +686,8 @@ auto is_usable_radius(float radius) noexcept -> bool
 }
 
 /**
- * @brief Makes a cast fit for the backends, whose libraries assert on bad input: the direction turns unit length and
- *        the length is cut to MAX_QUERY_DISTANCE.
+ * @brief Makes a cast fit for the backend, which takes a unit direction and a finite length: the direction turns unit
+ *        length and the length is cut to MAX_QUERY_DISTANCE.
  * @return Nothing for a cast that can hit nothing: a zero or non-finite direction, a non-finite origin, or a NaN or
  *         negative distance.
  */
@@ -826,22 +825,7 @@ auto physics_system::init(rtti::context& ctx) -> bool
 {
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
 
-    physics_backend_type backend_type = physics_backend_type::auto_detect;
-    if(ctx.has<boot_config>())
-    {
-        backend_type = ctx.get<boot_config>().physics;
-    }
-    APPLOG_INFO("{}::{}: creating physics backend {} (selected: {})",
-                hpp::type_name_str(*this),
-                __func__,
-                physics_backend_to_string(resolve_physics_backend(backend_type)),
-                physics_backend_to_string(backend_type));
-    backend_ = create_physics_backend(backend_type);
-    if(!backend_)
-    {
-        APPLOG_ERROR("{}::{}: failed to create physics backend", hpp::type_name_str(*this), __func__);
-        return false;
-    }
+    backend_ = create_physics_backend();
 
     auto& ev = ctx.get_cached<events>();
     ev.on_frame_update.connect(sentinel_, frame_update_priority::physics, this, &physics_system::on_frame_update);

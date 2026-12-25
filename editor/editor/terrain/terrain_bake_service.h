@@ -67,7 +67,7 @@ private:
     void take_finished(rtti::context& ctx);
     /// Starts a bake for each terrain of @p scn whose request changed and has none running. False when a terrain was
     /// skipped because its bake still runs.
-    auto request_bakes(rtti::context& ctx, scene& scn, bool cook_box3d) -> bool;
+    auto request_bakes(rtti::context& ctx, scene& scn) -> bool;
     /// Writes the files of bakes that held still long enough.
     void write_settled(std::chrono::steady_clock::time_point now);
 

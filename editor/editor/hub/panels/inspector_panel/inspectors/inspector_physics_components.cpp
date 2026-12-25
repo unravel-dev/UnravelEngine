@@ -12,7 +12,6 @@
 #include <engine/physics/physics_types.h>
 #include <engine/play_mode.h>
 #include <engine/rendering/ecs/components/model_component.h>
-#include <engine/settings/boot_config.h>
 #include <imgui/imgui.h>
 
 #include <algorithm>
@@ -47,13 +46,6 @@ constexpr const char* AUTO_SETUP_TOOLTIP =
     "human joint ranges, masses by body segment, and the pairs that overlap at rest left apart. Replaces the bodies "
     "there are.";
 constexpr const char* AUTO_SETUP_PLAY_TOOLTIP = "Auto Setup works in edit mode only: stop play to use it.";
-constexpr const char* BULLET_JOINT_HINT = "Bullet, the physics backend this editor runs, does not simulate joints: "
-                                          "this joint does nothing in play. Box3D simulates them.";
-constexpr const char* BULLET_RAGDOLL_HINT = "Bullet, the physics backend this editor runs, does not simulate "
-                                            "ragdolls: these bodies do nothing in play. Box3D simulates them.";
-constexpr const char* BULLET_DESTRUCTIBLE_HINT = "Bullet, the physics backend this editor runs, does not break "
-                                                 "destructibles: this object stays whole in play, as one static body. "
-                                                 "Box3D breaks them.";
 /// The physics rows the inspector puts notes on, by the names of their properties.
 constexpr const char* PHYSICS_SHAPES_ROW = "shapes";
 constexpr const char* PHYSICS_GRAVITY_ROW = "is_using_gravity";
@@ -75,15 +67,6 @@ void draw_status(ImU32 color, const std::string& text)
     ImGui::PushStyleColor(ImGuiCol_Text, color);
     ImGui::TextWrapped("%s", text.c_str());
     ImGui::PopStyleColor();
-}
-
-/// Whether this editor runs Bullet, which simulates neither joints nor ragdolls. The backend is picked when the
-/// editor starts, so a changed project setting counts only after a restart.
-auto is_running_bullet(rtti::context& ctx) -> bool
-{
-    const physics_backend_type selected =
-        ctx.has<boot_config>() ? ctx.get<boot_config>().physics : physics_backend_type::auto_detect;
-    return resolve_physics_backend(selected) == physics_backend_type::bullet;
 }
 
 auto get_state_name(ragdoll_state state) -> const char*
@@ -179,10 +162,6 @@ void draw_ragdoll_status(rtti::context& ctx, const ragdoll_component& data)
     {
         draw_ragdoll_edit_status(data);
     }
-    if(is_running_bullet(ctx))
-    {
-        draw_inspector_hint(BULLET_RAGDOLL_HINT);
-    }
 }
 
 /// The Auto Setup button, disabled while playing; true when it was clicked.
@@ -254,11 +233,6 @@ void draw_joint_status(rtti::context& ctx, joint_component& joint)
     if(const auto problem = find_joint_problem(joint); !problem.empty())
     {
         draw_status(INSPECTOR_STATUS_IDLE_COLOR, ICON_MDI_INFORMATION_OUTLINE " " + std::string(problem));
-        return;
-    }
-    if(is_running_bullet(ctx))
-    {
-        draw_inspector_hint(BULLET_JOINT_HINT);
         return;
     }
     if(!ctx.get_cached<play_mode>().is_active())
@@ -628,10 +602,6 @@ auto inspector_destructible_component::inspect(rtti::context& ctx,
     row_notes notes(var.base().data());
     detail::add_destructible_asset_notes(data, status, notes);
     detail::add_destructible_anchor_notes(data, notes);
-    if(detail::is_running_bullet(ctx))
-    {
-        draw_inspector_hint(detail::BULLET_DESTRUCTIBLE_HINT);
-    }
     notes.draw_summary(var.type());
     auto result = draw_make_from_model(ctx, data, detail::wants_make_from_model(ctx, data, status));
     const auto properties = inspect_var_properties(ctx, var, var_proxy, info, custom);

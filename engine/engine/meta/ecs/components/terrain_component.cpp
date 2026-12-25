@@ -306,7 +306,9 @@ REFLECT(terrain_layer)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "physics"},
             entt::attribute{"pretty_name", "Physics Material"},
-            entt::attribute{"tooltip", "The grip and bounce the ground has where this layer is painted most. Empty, the terrain's own Physics Material applies. Box3D reads it per ground cell, Bullet per terrain tile."},
+            entt::attribute{"tooltip",
+                            "The grip and bounce the ground has where this layer is painted most. Empty, the terrain's "
+                            "own Physics Material applies."},
         });
 }
 
@@ -404,7 +406,9 @@ REFLECT(terrain_component)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "collision"},
             entt::attribute{"pretty_name", "Collision"},
-            entt::attribute{"tooltip", "The terrain collides while playing, as a static height field per tile. Holes let bodies through on Box3D; on Bullet they collide as ground."},
+            entt::attribute{"tooltip",
+                            "The terrain collides while playing, as a static height field per tile. Holes let bodies "
+                            "through."},
         })
         .data<&terrain_component::set_physics_material, &terrain_component::get_physics_material>("physics_material"_hs)
         .custom<entt::attributes>(entt::attributes{

@@ -1,7 +1,7 @@
 ---
 name: unravel-physics
 description: >-
-  UnravelEngine physics on Box3D and Bullet: rigid bodies, shapes, layers, casts, character
+  UnravelEngine physics on Box3D: rigid bodies, shapes, layers, casts, character
   controllers, joints, wheels, ragdolls, destructibles, collision and sensor callbacks,
   interpolation between fixed steps. Use when bodies ignore forces or fall through, contacts or
   exits go missing, characters or follow cameras stutter, joints, wheels and ragdolls misbehave,
@@ -10,22 +10,18 @@ description: >-
 
 # Unravel physics
 
-Covers the physics system, its two backends and the physics components under
+Covers the physics system, its Box3D backend and the physics components under
 `engine/engine/physics/`, with their inspectors, gizmos and MCP tools in the editor. Joints,
 wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). Destructibles
 (fracture, damage, islands, load, debris, drawing): [destruction.md](destruction.md).
 
 ## Gotchas
 
-- The backend is a cold boot setting (`settings.physics.backend`, `boot_config.physics`):
-  `physics_backend_type` `auto_detect` (Box3D, through `resolve_physics_backend`), `box3d` or
-  `bullet`. It is persisted by value, so new values go last, and a change needs a restart.
-- Bullet builds no joints and no ragdolls: play start warns once per feature and the
-  inspectors say so. Joint and ragdoll work is Box3D work.
-- Bullet's loops run on `bullet::task_scheduler`, never on `btCreateDefaultTaskScheduler()`: with that one, two
-  processes running Bullet hang each other on Windows (`bullet_task_scheduler.h` says why). A step keeps
-  its thread on the workers' cores (`platform::thread_cores_scope`), or its loops cross between two caches.
-- Forces and torques reach dynamic bodies only, on both backends (`apply_force` returns early
+- Box3D is the one physics engine. The system, scripts and tools simulate through `physics_backend`; outside
+  `engine/engine/physics/backend/box3d/` its own calls only make data: terrain height fields (`terrain_data.cpp`), a
+  destructible's hulls (`destructible_build.cpp`) and the hulls navigation reads (`make_physics_hull`,
+  `physics_mesh_geometry.cpp`).
+- Forces and torques reach dynamic bodies only (`apply_force` returns early
   otherwise). A kinematic body moves through its transform; a velocity written to it is
   discarded by the next sync.
 - Box3D's `b3Body_SetType` and `b3Body_SetMotionLocks` (when a fixed rotation turns on or off)
@@ -34,24 +30,17 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   rotation-frozen body while acceleration and velocity-change modes still work. Read
   `b3Body_GetMass` first when a Box3D body ignores impulses.
 - Box3D bakes entity scale into shapes (a scale change rebuilds them) and gives concave meshes
-  contacts on static bodies only. `settings.physics.solver_iterations` is Bullet's; Box3D
-  solves with `settings.physics.sub_steps` (4, clamped to 1..16) per fixed step.
+  contacts on static bodies only. It solves with `settings.physics.sub_steps` (4, clamped to 1..16)
+  per fixed step.
 - Box3D takes hulls of at most 128 faces and 128 edges. Every Box3D hull goes through
   `create_hull_within_limits` (`box3d_hull.cpp`), which tries fewer vertices until one fits and
   keeps the farthest points, so a detailed mesh's convex shape keeps its size. The refused
-  attempts are not logged. Points that enclose no volume (a flat mesh) make no shape on Box3D and
-  a warning that says so; Bullet keeps them as a plate of its collision margin.
-- Bullet's contacts are springs: `get_contact_strength` scales the materials' stiffness and damping by the
-  heavier body's mass, except in a character's contacts (its comment says why). Box3D does not read the
-  material's stiffness and damping.
-- Bullet rests convex mesh shapes and destructible pieces on its collision margin, about 4 cm
-  higher than Box3D; its primitives and plants keep their size.
+  attempts are not logged. Points that enclose no volume (a flat mesh) make no shape and a warning
+  that says so.
 - Box3D moves a kinematic body to its transform by velocity, which it caps per step.
   `move_kinematic_transform` places the body at once instead when one step cannot carry the move
   (`step_carries`), which would stop short for good, and when the body is not `placed` yet: made,
-  changed kind, or enabled again. Bullet has the same rule and limits. Its `dynamics_world_t` moves the
-  body inside the step: contacts are solved at the old pose with the speed to the new one, since at the
-  new pose a lift would push its load ahead of itself.
+  changed kind, or enabled again.
 - A kinematic body moved between fixed updates (`OnUpdate`, an animation) goes there step by step: every step
   takes the share its time pays for (`kinematic_steps.h`), as with a character's queued moves, so its speed is even
   and friction holds what lies on it. A backend reads `physics_component::get_stepped_pose`, never the transform:
@@ -82,7 +71,7 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   other components. Nothing destroys an entity with a raw `registry.destroy()`. By default only
   the sensor exit is raised; a body asks for the collision exit with
   `contact_event_flags::collision_exit_on_destroy`.
-- A new collision event type is dispatched in both backends (`dispatch_contacts`) and forwarded
+- A new collision event type is dispatched by the backend (`dispatch_contacts`) and forwarded
   by `script_system` (an `on_*` function and its cached `internal_n2m_*` method) through
   `engine/engine/scripting/ecs/components/script_component.cpp` to the `internal_n2m_*` method in
   `engine_data/data/scripts/scene/components/ScriptComponent.cs`.
@@ -106,11 +95,11 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   Frame-sized moves per step make the steps uneven, which interpolation shows as a wobble.
 - A character pushes a dynamic body only through its backend's `push_dynamic_bodies` (at most
   `push_strength` newtons), one-sided. The solver treats the character's own object as
-  immovable and shoves a body of any mass out of an overlap with it, so both backends keep the
-  character out of the bodies beside it (`keep_off_dynamic_bodies` on Box3D, `step_out_of_body`
-  on Bullet). A change to the walk is checked with a body too heavy to push.
+  immovable and shoves a body of any mass out of an overlap with it, so the backend keeps the
+  character out of the bodies beside it (`keep_off_dynamic_bodies`). A change to the walk is checked
+  with a body too heavy to push.
 - `ApplyImpulse` on a character: the vertical part goes to the backend's own vertical speed, the
-  horizontal part to the component's knockback, which both backends add to each step's walk. What
+  horizontal part to the component's knockback, which the backend adds to each step's walk. What
   is in the way takes it down to the speed it gives way at (`stop_at_obstacle`), and
   `slow_knockback` wears the rest off. A surface within the slope limit is never in the way, nor
   pushed by the walk.
@@ -125,7 +114,7 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   `seen_ground` where its transform is. The steps take the character to the first and it is drawn on the second. A
   character whose parent moves the ground too (`goes_with_parent`) is with the transform in the air, so take-off and
   landing cross the gap (`begin_ride`).
-- A character's contacts have no friction, on both backends: its own object is immovable, so with friction
+- A character's contacts have no friction: its own object is immovable, so with friction
   one that stands on a raft or a crate would hold it in place.
 - In C#, an interpolated character's `transform.position` trails `CharacterController.position`
   (where the last step left it) by up to one step. Scripts place a character with `Warp`.
@@ -162,10 +151,10 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 - Box3D's character controller is a capsule mover (`b3World_CastMover`,
   `b3World_CollideMover`, `b3SolvePlanes`) with a kinematic proxy body, so sensors and
   dynamic bodies still see it.
-- Both backends hand what touches in a step to `contact_events`
+- The backend hands what touches in a step to `contact_events`
   (`engine/engine/physics/backend/contact_events.h`), which holds the rules: which pairs are tracked
   (`contact_event_flags` on the component), which begin and end, and the ends owed when a side goes away.
-  Only entities marked `hears_collisions` or `hears_sensors` are told, and a backend looks for nothing while
+  Only entities marked `hears_collisions` or `hears_sensors` are told, and the backend looks for nothing while
   no entity has the mark: a script component sets it while a script overrides such a callback. An entity that is
   turned off begins no contact, though a terrain's or a plant's colliders stand until their system takes them away.
   It reports to a `contact_listener`: the scripts' (`script_system::on_collision_enter`,
@@ -190,8 +179,6 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   ([joints-and-ragdolls.md](joints-and-ragdolls.md), "Reading a ragdoll").
 - A body ignores forces: check its type (dynamic only), then on Box3D its mass
   (`b3Body_GetMass` against the authored mass), then its motion locks.
-- A new backend feature: implement it in both backends, or have the other warn once at play
-  start and the inspector say so, as Bullet does for joints.
 - A stutter: compare the mover's `interpolate` flag, then whether something writes its
   transform every frame (a write restarts the motion), then the camera's update order.
 
@@ -200,9 +187,8 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 - `unravel-tests --suite "shape fit"` runs the collider fitted to a model.
 - `unravel-tests --suite physics` runs "physics contacts / destroy funnel";
   `--suite box3d` runs "box3d backend smoke" (forces, mass, kinematic, characters,
-  interpolation on both backends) and "box3d joints and ragdolls"; `--suite joints` runs the
-  latter alone; `--suite destruction` runs the destructible suites; `--suite "bullet task"` the threads Bullet
-  steps on.
+  interpolation) and "box3d joints and ragdolls"; `--suite joints` runs the latter alone;
+  `--suite destruction` runs the destructible suites.
 - Play-mode smoke: bodies collide and come to rest, sensors fire enter and exit, the
   character walks and steps, and ending play leaves no bodies (MCP `physics_world`).
 - Profiler scopes `Physics/*` (`Physics/Box3D/Simulate Step`, `Physics/Fixed Update`,
@@ -215,7 +201,6 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 | System, fixed steps, interpolation | `engine/engine/physics/ecs/systems/physics_system.h` |
 | Backend interface and factory | `engine/engine/physics/backend/physics_backend.h`, `engine/engine/physics/backend/physics_backend_factory.cpp` |
 | Box3D backend | `engine/engine/physics/backend/box3d/box3d_backend.cpp` |
-| Bullet backend, its threads | `engine/engine/physics/backend/bullet/bullet_backend.cpp`, `engine/engine/physics/backend/bullet/bullet_task_scheduler.h` |
 | Components | `engine/engine/physics/ecs/components/` |
 | Shape of a new body, bodies without one | `engine/engine/physics/shape_fit.h` |
 | Shared types, `stepped_motion` | `engine/engine/physics/physics_types.h` |

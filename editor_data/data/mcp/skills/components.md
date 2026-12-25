@@ -395,7 +395,7 @@ turbulence_strength 0.3, scale growing 1 -> 2.6, gray fading alpha); sparks
   keeps the fields you leave out.
 - For meshes, set center/extends from the model AABB (assets_get_mesh_info's detail_bounds), or
   use a mesh shape. A convex mesh shape of a detailed mesh keeps its outermost
-  points (at most 128 hull faces on the default backend): close to the mesh,
+  points (at most 128 hull faces): close to the mesh,
   not exact, so a primitive is better where one fits. A flat mesh makes no
   convex shape (the log says so).
 - freeze_position / freeze_rotation are [x,y,z] booleans; include_layers /
@@ -414,16 +414,14 @@ turbulence_strength 0.3, scale growing 1 -> 2.6, gray fading alpha); sparks
 - velocity / angular_velocity / is_sleeping are read-only: the simulation writes
   them, so read them in play mode to confirm something moves.
 - Motion: gravity_scale (0 floats, 0.2 drifts down slowly), linear_damping /
-  angular_damping (per second: speed falls by e^-damping each second on both
-  backends; 2-5 feels like water), is_continuous (fast small
+  angular_damping (per second: speed falls by e^-damping each second; 2-5
+  feels like water), is_continuous (fast small
   bodies against other moving bodies), can_sleep, surface_velocity (a conveyor:
   the surface moves along its contacts in the body's space while the body stays
   put, e.g. [0,0,2] on a static belt).
 - Physics material rolling_resistance (0..1) stops rolling balls and capsules.
-  Both backends support it and surface_velocity; Bullet caps each rolling row
-  at the value, so heavy bodies roll a little further there.
 - A body whose entity scale changes rebuilds its shapes on the next step (scale
-  is built into the shapes on both backends), which is costly for mesh
+  is built into the shapes), which is costly for mesh
   colliders scaled every frame.
 - interpolate (off by default) places a dynamic body between its last two
   physics steps every frame. Turn it on for bodies the camera follows (a car
@@ -479,9 +477,6 @@ Its X axis is the hinge, slider, twist or wheel axis.
   +Y); a hinge about world Z -> [0,-90,0]; a slider pointing down -> [0,0,-90].
 - Chains and bridges: one ball or hinge joint entity between each pair of
   links, placed where they touch, body_a = the link above, body_b = the next.
-- Joints and ragdolls need the Box3D backend (the default). Bullet does not
-  simulate them: they do nothing there, and play start logs a warning when the
-  scene has any.
 
 ## Ragdoll
 
@@ -530,8 +525,7 @@ Make Destructible in a model's right-click menu in the Content Browser) and
 set asset to the .destructible key. The component makes
 the object's collision from the pieces, so the entity needs no Physics
 component. Whole, the object costs what a static model costs. It breaks only
-while playing and only on the Box3D backend (the default): Bullet keeps it
-whole.
+while playing.
 
 - asset: the Destructible. mass: kilograms of the whole object, shared among
   the pieces by their size.
@@ -863,7 +857,7 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   Noise (noise {amplitude, wavelength, octaves, seed, falloff}), Terrain Hole
   (mask, optional), Terrain Paint (layer index, weight_map, strength,
   falloff). The editor bakes after each change; the terrain follows a moment
-  later. Holes do not collide on Bullet.
+  later. Holes let bodies through.
 - layers: [{name, albedo, normal, size, roughness, normal_strength, physics,
   rotation, break_up_tiling, far_size, far_distance}], at most 32; albedo's
   alpha is the height the layers blend by. size is metres a repeat; rotation
@@ -871,7 +865,7 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   read at shifting offsets; far_size (0 off) is metres a repeat from
   far_distance on, blending in from half that. physics is a
   physics material: where the layer is painted most, the ground has its grip
-  and bounce (per cell on Box3D, per tile on Bullet); TerrainComponent.
+  and bounce, cell by cell; TerrainComponent.
   TryGetLayer in C# names the layer under a point, such as a cast's hit. Only a material with
   a Terrain Layers node (its Material Attributes into the Surface Output)
   draws them; every layer's textures take the first layer's size and format.

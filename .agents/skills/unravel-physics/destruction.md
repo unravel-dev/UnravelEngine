@@ -1,9 +1,8 @@
 # Destructibles
 
-Box3D only: on Bullet a destructible is one static compound of its piece hulls that never
-breaks (play start warns once). Code: the asset `engine/engine/physics/destruction/destructible.h`,
-the cutter `editor/core/asset_compiler/fracture/`, the graph `destruction_graph.h`, the run-time
-state `destructible_runtime.h`, the system `destruction_system.h`, the component
+Code: the asset `engine/engine/physics/destruction/destructible.h`, the cutter
+`editor/core/asset_compiler/fracture/`, the graph `destruction_graph.h`, the run-time state
+`destructible_runtime.h`, the system `destruction_system.h`, the component
 `engine/engine/physics/ecs/components/destructible_component.h`, the Box3D bodies in
 `box3d_backend.cpp` (`sync_destructible_islands`).
 
@@ -95,7 +94,7 @@ state `destructible_runtime.h`, the system `destruction_system.h`, the component
   within a step.
 - The body that pushed parts off a held island goes on with them (`request.pusher`, the backend's
   own body handle): `end_step` calls `physics_backend::carry_on_pusher`, because the solver
-  stopped the body against the static wall in that step. Bullet's does nothing.
+  stopped the body against the static wall in that step.
 - Anchors: Bottom holds pieces within `anchor_height` of the lowest point; Static Contact
   holds pieces that overlap static colliders when the run-time state is made (needs
   `physics_system` in the context, so suites skip it); None makes the whole object one dynamic
@@ -148,7 +147,7 @@ state `destructible_runtime.h`, the system `destruction_system.h`, the component
 
 - `unravel-tests --suite destruction` runs "destruction fracture" (the cutter) and
   "destruction runtime" (damage, islands, debris, budget, repair, explosions, impacts, load,
-  drawing, navigation, Bullet). The runtime fixture drives `begin_step`, the backend's sync,
+  drawing, navigation). The runtime fixture drives `begin_step`, the backend's sync,
   simulate, sync and dispatch, `end_step` and `show` itself: the runner has no physics system.
 - MCP `physics_destruction` reads stats and applies damage in play; `physics_world` counts
   destructibles and debris bodies.

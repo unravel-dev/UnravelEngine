@@ -98,7 +98,7 @@ public:
     /**
      * @brief Prepares restart CLI args: -p names the project whose opening asked for the restart, or the open one.
      *
-     * Also strips -r/--renderer and -B/--physics so the next process applies that project's boot settings.
+     * Also strips -r/--renderer so the next process applies that project's boot settings.
      */
     void prepare_restart(std::vector<std::string>& arguments);
 
@@ -185,7 +185,7 @@ public:
     auto revert_profile_deploy(rtti::context& ctx, const std::string& name, hpp::string_view path) -> deployment::result;
 
     /// True once opening a project asked the editor to restart, because the project uses another
-    /// renderer or physics backend than the running one; the project opens after the restart.
+    /// renderer than the running one; the project opens after the restart.
     auto is_restart_pending() const -> bool
     {
         return !restart_project_.empty();
