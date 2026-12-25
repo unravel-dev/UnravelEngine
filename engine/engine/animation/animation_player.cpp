@@ -995,6 +995,35 @@ void animation_player::finish_crossfade(animation_layer& layer)
     layer.blend_pose_valid = false;
 }
 
+void animation_player::replace_motion(size_t layer_idx,
+                                      bool target,
+                                      const asset_handle<animation_clip>& clip,
+                                      const std::shared_ptr<blend_space_def>& blend_space,
+                                      bool loop)
+{
+    auto& layer = get_layer(layer_idx);
+    auto& layer_state = target ? layer.target_state : layer.current_state;
+    const auto& replaced = layer_state.state;
+
+    animation_state state;
+    if(blend_space)
+    {
+        state.blend_space = blend_space;
+    }
+    else
+    {
+        state.clip = clip;
+    }
+    state.loop = loop;
+    state.speed = replaced.speed;
+    state.loop_count = loop ? replaced.loop_count : 0;
+    state.set_progress(replaced.get_progress());
+    // Markers up to here were the replaced motion's to report, and the step between the two motions moves nothing.
+    state.reset_event_window(false);
+    layer_state.state = std::move(state);
+    reset_root_motion_tracking(layer_state);
+}
+
 void animation_player::set_blend_space(size_t layer_idx, const std::shared_ptr<blend_space_def>& blend_space, bool loop)
 {
     auto& layer = get_layer(layer_idx);

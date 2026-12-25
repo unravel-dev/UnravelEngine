@@ -3,11 +3,13 @@
 
 #include <deploy/files.h>
 #include <editor/assets/asset_actions.h>
+#include <editor/editing/animation_retarget_check.h>
 #include <editor/editing/prefab_bake.h>
 #include <editor/foliage/foliage_brush.h>
 #include <editor/navigation/nav_cook.h>
 #include <editor/navigation/nav_editing.h>
 #include <engine/animation/animation_controller.h>
+#include <engine/animation/ecs/components/animation_component.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/missing_asset_recorder.h>
 #include <engine/audio/ecs/components/audio_source_component.h>
@@ -811,6 +813,24 @@ auto shows_vertex_color(const asset_handle<material>& named, vertex_color_reads&
     return is_shown;
 }
 
+/// Why Clip Overrides of @p animation change nothing (find_clip_override_problems); empty when they all do.
+auto find_unused_clip_override(const animation_component& animation) -> std::string
+{
+    // Waits for the load: the scan reads what its documents name.
+    const auto controller = animation.get_clip_overrides().empty() ? nullptr : get_loaded_controller(animation, true);
+    if(!controller)
+    {
+        return {};
+    }
+    const auto controller_clips = get_controller_clips(*controller);
+    std::string sentences;
+    for(const auto& problem : find_clip_override_problems(controller_clips, animation.get_clip_overrides()))
+    {
+        sentences += (sentences.empty() ? "" : " ") + problem.text;
+    }
+    return sentences;
+}
+
 /// Whether a Line or a Trail draws @p named: none named, one that does not load, or a Surface material. Any other
 /// leaves the component drawing the engine's strip material.
 auto draws_on_strips(const asset_handle<material>& named) -> bool
@@ -1095,6 +1115,10 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
                                                return find_body_shape_problem(body.get_owner());
                                            },
                                            out.bodies_without_shape);
+    add_entity_problems<animation_component>(registry,
+                                             document.key,
+                                             &find_unused_clip_override,
+                                             out.unused_clip_overrides);
     add_entity_problems<video_player_component>(registry,
                                                 document.key,
                                                 [](const video_player_component& player)

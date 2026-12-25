@@ -1,5 +1,6 @@
 #pragma once
 
+#include <engine/animation/animation_controller.h>
 #include <engine/animation/animation_player.h>
 
 #include <context/context.hpp>
@@ -36,6 +37,10 @@ struct animation_retarget_check
     /// Turns the character's retarget pose adds to its bones.
     size_t pose_offset_count{};
 };
+
+/// The controller `animation` plays, when it is loaded (or `waits` for it); null without one or when it failed to load.
+auto get_loaded_controller(const animation_component& animation, bool waits)
+    -> std::shared_ptr<const animation_controller>;
 
 /// Checks how `clip` binds onto `model`'s skeleton with `animation`'s retargeting settings.
 auto check_animation_retarget(animation_component& animation,

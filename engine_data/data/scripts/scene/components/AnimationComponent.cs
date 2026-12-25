@@ -27,7 +27,8 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Whether root motion from the clip is applied to the transform.
+        /// Whether root motion from the clip is applied to the transform. A script that overrides
+        /// <see cref="ScriptComponent.OnRootMotion"/> is given the motion in its place.
         /// </summary>
         public bool applyRootMotion
         {
@@ -70,6 +71,33 @@ namespace Unravel.Core
             }
             set => internal_m2n_animation_set_controller(owner, value?.uid ?? Guid.Empty);
         }
+
+        /// <summary>
+        /// Plays another clip wherever the controller's states name <paramref name="clip"/>, on this entity alone: many
+        /// characters share one controller and keep their own motions. A state that plays the clip goes on at its
+        /// position with the other one. Overrides stay when <see cref="controller"/> changes.
+        /// </summary>
+        /// <param name="clip">The clip the controller names.</param>
+        /// <param name="replacement">The clip to play in its place; null plays the controller's own again.</param>
+        public void SetClipOverride(AnimationClip clip, AnimationClip replacement)
+        {
+            internal_m2n_animation_set_clip_override(owner, clip?.uid ?? Guid.Empty, replacement?.uid ?? Guid.Empty);
+        }
+
+        /// <summary>
+        /// The clip this entity plays in place of <paramref name="clip"/>, or null when it plays the clip itself.
+        /// </summary>
+        /// <param name="clip">The clip the controller names.</param>
+        public AnimationClip GetClipOverride(AnimationClip clip)
+        {
+            var uid = internal_m2n_animation_get_clip_override(owner, clip?.uid ?? Guid.Empty);
+            return uid == Guid.Empty ? null : new AnimationClip { uid = uid };
+        }
+
+        /// <summary>
+        /// Plays the controller's own clips again.
+        /// </summary>
+        public void ClearClipOverrides() => internal_m2n_animation_clear_clip_overrides(owner);
 
         /// <summary>
         /// Sets a float parameter of the controller. Int parameters take the rounded value.
@@ -359,6 +387,15 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void internal_m2n_animation_set_controller(Entity eid, Guid uid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_animation_set_clip_override(Entity eid, Guid clip, Guid replacement);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Guid internal_m2n_animation_get_clip_override(Entity eid, Guid clip);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_animation_clear_clip_overrides(Entity eid);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern bool internal_m2n_animation_set_float(Entity eid, string name, float value);

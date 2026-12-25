@@ -261,7 +261,7 @@ auto visit_row_names(const void* object, std::string property, Visit&& visit) ->
 }
 
 /// A warned row as the summary names it: its group first where its own name does not hold it. A sub-object's row,
-/// named by its path, takes the last property's name.
+/// named by its path, takes the last property's name, and a row in a list the list's name and the element's index.
 auto make_summary_row_name(const entt::meta_type& type, const std::string& property) -> std::string
 {
     // Rows drawn by name (a script's members) are named as their rows name them.
@@ -271,8 +271,14 @@ auto make_summary_row_name(const entt::meta_type& type, const std::string& prope
     }
     entt::meta_data prop;
     entt::meta_type owner = type;
+    std::string element;
     for(const auto& name : string_utils::tokenize(property, "."))
     {
+        if(prop && name.front() == '[')
+        {
+            element = " " + name.substr(1, name.size() - 2);
+            break;
+        }
         prop = owner ? owner.data(entt::hashed_string{name.c_str()}.value()) : entt::meta_data{};
         if(!prop)
         {
@@ -284,7 +290,7 @@ auto make_summary_row_name(const entt::meta_type& type, const std::string& prope
     {
         return property;
     }
-    const std::string name = entt::get_pretty_name(prop);
+    const std::string name = entt::get_pretty_name(prop) + element;
     const auto group = entt::get_attribute_as<std::string>(prop, "group");
     return group.empty() || name.find(group) != std::string::npos ? name : group + " > " + name;
 }
@@ -308,6 +314,11 @@ void reveal_row_if_asked(const void* object, const std::string& property)
 /// Draws the notes of the row of @p property of @p object under its value.
 void draw_row_notes(const void* object, const std::string& property);
 } // namespace
+
+auto get_list_element_row(std::size_t index) -> std::string
+{
+    return "[" + std::to_string(index) + "]";
+}
 
 row_notes::row_notes(const void* object)
     : object_(object)

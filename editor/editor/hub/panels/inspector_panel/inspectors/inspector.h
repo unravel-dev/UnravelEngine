@@ -283,6 +283,9 @@ struct row_note
     std::function<void()> fix;
 };
 
+/// The name of a list's element in the path of its rows: "clip_overrides.[2].clip" is the Clip row of the third.
+auto get_list_element_row(std::size_t index) -> std::string;
+
 /// Whether an asset suits the row that would hold it.
 struct asset_fit
 {
@@ -316,7 +319,7 @@ struct asset_fit_rule
  * its own (numbers, asset fields, curves), and lists, under their header. A map, a sub-object and a row a custom drawer
  * takes show none. The rows of a sub-object are the object's rows by their path from it ("settings.volumetric"),
  * whether the sub-object is drawn flattened, under a title or folded: inspect_property draws it from a copy, which no
- * object's notes name.
+ * object's notes name. The rows of a list's elements are the object's rows too (get_list_element_row).
  */
 class row_notes
 {

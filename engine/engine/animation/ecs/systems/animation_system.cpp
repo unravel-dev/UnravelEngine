@@ -2,12 +2,15 @@
 #include <base/hash.hpp>
 #include <engine/animation/animation.h>
 #include <engine/animation/ecs/components/animation_component.h>
+#include <engine/animation/ecs/components/animation_listeners.h>
 #include <engine/ecs/components/id_component.h>
 #include <engine/ecs/components/tag_component.h>
 #include <engine/ecs/components/transform_component.h>
 #include <engine/events.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
+#include <engine/scripting/ecs/components/script_component.h>
+#include <engine/scripting/ecs/systems/script_system.h>
 
 #include <engine/ecs/ecs.h>
 #include <engine/engine.h>
@@ -74,47 +77,78 @@ auto is_finite(const math::quat& q) -> bool
 }
 
 /**
- * @brief Moves the model entity by a frame's root motion: the delta is carried from the root
- * node's parent frame into the entity's own space, so it follows every rotation and scale between
- * them, then the entity steps along its own axes (its scale included) and turns about its own up.
- * A character controller takes the step as a world move instead, so it collides.
+ * @brief A frame's root motion in the model entity's own space: the delta is carried there from the root node's parent
+ * frame, so it follows every rotation and scale between them. Nothing when the delta is not finite.
  */
-void move_by_root_motion(const animation_pose::root_motion_result& motion,
-                       const model_component& model,
-                       entt::handle model_entity,
-                       transform_component& entity_transform,
-                       character_controller_component* character)
+auto get_root_motion_step(const animation_pose::root_motion_result& motion,
+                          const model_component& model,
+                          entt::handle model_entity) -> hpp::optional<root_motion_step>
 {
-    math::vec3 move(0.0f);
+    root_motion_step step;
     if(motion.root_position_node_index >= 0)
     {
         const math::vec3 delta =
             math::mix(math::vec3(0.0f), motion.root_transform_delta.get_translation(), motion.root_position_weights);
-        move = math::mat3(get_node_parent_frame(model, model_entity, motion.root_position_node_index)) * delta;
+        step.move = math::mat3(get_node_parent_frame(model, model_entity, motion.root_position_node_index)) * delta;
     }
-    math::quat turn = math::identity<math::quat>();
     if(motion.root_rotation_node_index >= 0)
     {
         const math::quat frame = get_frame_rotation(get_node_parent_frame(model, model_entity, motion.root_rotation_node_index));
         const math::quat delta =
             math::slerp(math::identity<math::quat>(), motion.root_transform_delta.get_rotation(), motion.root_rotation_weight);
-        turn = math::normalize(frame * delta * glm::inverse(frame));
+        step.turn = math::normalize(frame * delta * glm::inverse(frame));
     }
-    if(!is_finite(move) || !is_finite(turn))
+    if(!is_finite(step.move) || !is_finite(step.turn))
     {
-        return;
+        return {};
     }
+    return step;
+}
+
+/// @p move, which is in the entity's own space, in world space.
+auto to_world_move(const math::vec3& move, const transform_component& entity_transform) -> math::vec3
+{
+    return entity_transform.get_transform_global().transform_vector(move);
+}
+
+/// @p step, which is in the entity's own space, in world space.
+auto to_world_step(const root_motion_step& step, const transform_component& entity_transform) -> root_motion_step
+{
+    root_motion_step world;
+    world.move = to_world_move(step.move, entity_transform);
+    const math::quat rotation = entity_transform.get_rotation_global();
+    world.turn = math::normalize(rotation * step.turn * glm::inverse(rotation));
+    return world;
+}
+
+/**
+ * @brief Moves the entity by a step in its own space: along its own axes (its scale included), then about its own up.
+ * A character controller takes the step as a world move instead, so it collides.
+ */
+void move_by_root_motion(const root_motion_step& step,
+                         transform_component& entity_transform,
+                         character_controller_component* character)
+{
     // The step is in the entity's frame before this frame's turn, so it moves first.
     if(character != nullptr)
     {
-        character->move(math::mat3(entity_transform.get_transform_global().get_matrix()) * move);
+        character->move(to_world_move(step.move, entity_transform));
     }
     else
     {
+        const math::vec3 scaled_move = entity_transform.get_scale_local() * step.move;
         entity_transform.set_position_local(entity_transform.get_position_local() +
-                                            entity_transform.get_rotation_local() * (entity_transform.get_scale_local() * move));
+                                            entity_transform.get_rotation_local() * scaled_move);
     }
-    entity_transform.set_rotation_local(math::normalize(entity_transform.get_rotation_local() * turn));
+    entity_transform.set_rotation_local(math::normalize(entity_transform.get_rotation_local() * step.turn));
+}
+
+/// Whether some entity of the registry carries @p Mark: without one, no receiver of scripts is looked for.
+template<typename Mark>
+auto has_marks(const entt::registry& registry) -> bool
+{
+    const auto* marks = registry.storage<Mark>();
+    return marks != nullptr && !marks->empty();
 }
 
 /**
@@ -387,6 +421,10 @@ void animation_system::on_update(scene& scn, delta_t dt)
 
     // Character controllers only move while the simulation runs.
     const bool is_simulating = ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active();
+    // The scripts are told after this update.
+    const bool tells_scripts = script_system::runs_scripts_of(ctx, scn);
+    const bool may_hear_states = tells_scripts && has_marks<hears_animation_states>(*scn.registry);
+    const bool may_take_motion = tells_scripts && has_marks<takes_root_motion>(*scn.registry);
 
     auto update_entity = [&](entt::entity entity)
                   {
@@ -395,6 +433,7 @@ void animation_system::on_update(scene& scn, delta_t dt)
                       // This is needed as we call .get on the animations inside the player
                       tpp::this_thread::register_this_thread(thread_name, true);
 
+                      const entt::handle animated(*scn.registry, entity);
                       auto& animation_comp = view.get<animation_component>(entity);
                       auto& model_comp = view.get<model_component>(entity);
 
@@ -415,10 +454,14 @@ void animation_system::on_update(scene& scn, delta_t dt)
 
                       // A controller decides what the player plays before time advances, so a
                       // transition it fires is visible in this frame's pose.
+                      animation_controller_instance* controller = nullptr;
                       if(player.is_playing())
                       {
-                          if(auto* controller = animation_comp.try_get_controller_instance())
+                          controller = animation_comp.try_get_controller_instance();
+                          if(controller != nullptr)
                           {
+                              controller->hear_state_events(
+                                  may_hear_states && is_receiver_marked<hears_animation_states>(animated));
                               controller->update(player,
                                                  model_comp.get_armature_version(),
                                                  [&model_comp](animation_skeleton_desc& desc)
@@ -429,6 +472,11 @@ void animation_system::on_update(scene& scn, delta_t dt)
                       }
 
                       bool updated = player.update_time(adjusted_dt);
+                      if(controller != nullptr && controller->hears_state_events())
+                      {
+                          // A crossfade this step finished is told this frame.
+                          controller->sync(player);
+                      }
 
                       if(updated && should_update_poses)
                       {
@@ -493,7 +541,15 @@ void animation_system::on_update(scene& scn, delta_t dt)
                           // would turn the character a little every frame.
                           if(apply_root_motion && has_root_motion && adjusted_dt != delta_t::zero())
                           {
-                              move_by_root_motion(root_motion, model_comp, entt::handle(*scn.registry, entity), transform_comp, character);
+                              const auto step = get_root_motion_step(root_motion, model_comp, animated);
+                              if(step && may_take_motion && is_receiver_marked<takes_root_motion>(animated))
+                              {
+                                  animation_comp.leave_root_motion(to_world_step(*step, transform_comp));
+                              }
+                              else if(step)
+                              {
+                                  move_by_root_motion(*step, transform_comp, character);
+                              }
                           }
                           apply_morph_curves(player, model_comp);
                       }

@@ -839,6 +839,9 @@ auto script_system::load_engine_domain(rtti::context& ctx, bool recompile) -> bo
     cache_.on_particle_hits_method = cache_.script_component_type.get_method("internal_n2m_on_particle_hits", 2);
     cache_.on_animation_event_method =
         cache_.script_component_type.get_method("internal_n2m_on_animation_event", 8);
+    cache_.on_animation_state_method =
+        cache_.script_component_type.get_method("internal_n2m_on_animation_state", 5);
+    cache_.on_root_motion_method = cache_.script_component_type.get_method("internal_n2m_on_root_motion", 3);
     cache_.invoke_method = cache_.script_component_type.get_method("internal_n2m_invoke", 2);
     cache_.draw_gizmos_invoker = dotnet::make_method_invoker<void(int32_t)>(
         cache_.script_component_type.get_method("internal_n2m_draw_gizmos", 1));
@@ -1395,7 +1398,7 @@ void script_system::on_frame_update(rtti::context& ctx, const frame_times& times
                 }
             });
 
-        if(play.is_simulation_running() && !play.is_simulation_paused())
+        if(runs_scripts_of(ctx, scn) && !play.is_simulation_paused())
         {
             dispatch_animation_events(scn);
             dispatch_particle_events(scn);
@@ -1421,18 +1424,6 @@ void script_system::on_frame_update(rtti::context& ctx, const frame_times& times
 
 namespace
 {
-/// The entity whose scripts take what happens to @p entity: itself, or its nearest ancestor with scripts.
-auto find_script_receiver(entt::handle entity) -> entt::handle
-{
-    entt::handle receiver = entity;
-    while(receiver && !(receiver.all_of<script_component>() && receiver.get<script_component>().has_script_components()))
-    {
-        auto* transform = receiver.try_get<transform_component>();
-        receiver = transform ? transform->get_parent() : entt::handle{};
-    }
-    return receiver;
-}
-
 using managed_particle_event = dotnetpp_backend::managed_interface::particle_event;
 // ParticleEvent in ParticleEmitterComponent.cs has this layout: the events cross as its bytes.
 static_assert(sizeof(managed_particle_event) == 19 * sizeof(float), "ParticleEvent is 19 floats, ints and ids of 4 bytes");
@@ -1516,6 +1507,12 @@ auto find_particle_hits(entt::registry& registry, const std::vector<ps_soa::part
     return hits;
 }
 
+/// The scripts of @p receiver, looked up again for each call: one before it may have removed them or its entity.
+auto get_receiving_scripts(entt::handle receiver) -> script_component*
+{
+    return receiver.valid() ? receiver.try_get<script_component>() : nullptr;
+}
+
 /// Tells each receiver of @p hits of the particles of the emitter on entity @p emitter that touched its colliders,
 /// in one call. @p hits holds the ones of each receiver together.
 void send_particle_hits(entt::registry& registry, entt::entity emitter, const std::vector<particle_hit>& hits)
@@ -1529,9 +1526,7 @@ void send_particle_hits(entt::registry& registry, entt::entity emitter, const st
         {
             of_receiver.push_back(hits[first].event);
         }
-        // A handler before this one may have destroyed the receiver.
-        auto* scripts = registry.valid(receiver) ? registry.try_get<script_component>(receiver) : nullptr;
-        if(scripts != nullptr)
+        if(auto* scripts = get_receiving_scripts(entt::handle(registry, receiver)))
         {
             scripts->on_particle_hits(emitter, of_receiver);
         }
@@ -1568,6 +1563,42 @@ void script_system::dispatch_particle_events(scene& scn)
     }
 }
 
+namespace
+{
+/// Tells the scripts that answer for the animated entity @p animated what it did this frame: the states its controller
+/// entered and left, the events its clips crossed, then its root motion.
+void send_animation_news(entt::handle animated)
+{
+    // Taken out first: a handler may change what the player plays, or destroy the entity.
+    auto& animation = animated.get<animation_component>();
+    const auto states = animation.take_state_events();
+    const auto events = animation.get_player().get_fired_events();
+    animation.get_player().clear_fired_events();
+    const auto root_motion = animation.take_root_motion();
+    const entt::handle receiver = find_script_receiver(animated);
+
+    for(const auto& event : states)
+    {
+        if(auto* scripts = get_receiving_scripts(receiver))
+        {
+            scripts->on_animation_state(animated, event);
+        }
+    }
+    for(const auto& hit : events)
+    {
+        if(auto* scripts = get_receiving_scripts(receiver))
+        {
+            scripts->on_animation_event(hit);
+        }
+    }
+    auto* scripts = root_motion ? get_receiving_scripts(receiver) : nullptr;
+    if(scripts != nullptr)
+    {
+        scripts->on_root_motion(animated, *root_motion);
+    }
+}
+} // namespace
+
 void script_system::dispatch_animation_events(scene& scn)
 {
     APP_SCOPE_PERF("Script/Animation Events");
@@ -1577,43 +1608,22 @@ void script_system::dispatch_animation_events(scene& scn)
     }
 
     auto& registry = *scn.registry;
-    std::vector<animation_event_hit> events;
     std::vector<entt::entity> sources;
     registry.view<animation_component>().each(
         [&](auto e, auto&& comp)
         {
-            if(!comp.get_player().get_fired_events().empty())
+            if(comp.has_script_events())
             {
                 sources.push_back(e);
             }
         });
 
-    for(auto source : sources)
+    for(const auto source : sources)
     {
-        auto* animation = registry.try_get<animation_component>(source);
-        if(animation == nullptr)
+        const entt::handle animated(registry, source);
+        if(animated.valid() && animated.all_of<animation_component>())
         {
-            continue;
-        }
-        // Copied out first: a handler may change what the player plays (or destroy the entity).
-        events = animation->get_player().get_fired_events();
-        animation->get_player().clear_fired_events();
-
-        // The animated entity takes its events, or its nearest ancestor with scripts.
-        const entt::handle receiver = find_script_receiver(entt::handle(registry, source));
-        if(!receiver)
-        {
-            continue;
-        }
-
-        for(const auto& hit : events)
-        {
-            auto* scripts = receiver.valid() ? receiver.try_get<script_component>() : nullptr;
-            if(scripts == nullptr)
-            {
-                break;
-            }
-            scripts->on_animation_event(hit);
+            send_animation_news(animated);
         }
     }
 }
@@ -2013,7 +2023,7 @@ auto get_overridden_hook(const dotnet::method& method) -> int
         hpp::string_view parameter;
         int hook{};
     };
-    static const std::array<hook_method, 7> hook_methods{{
+    static const std::array<hook_method, 10> hook_methods{{
         {"OnDrawGizmos", "", script_hook::draw_gizmos},
         {"OnDrawGizmosSelected", "", script_hook::draw_gizmos_selected},
         {"OnValidate", "", script_hook::validate},
@@ -2021,6 +2031,9 @@ auto get_overridden_hook(const dotnet::method& method) -> int
         {"OnCollisionExit", "Collision", script_hook::collision_exit},
         {"OnSensorEnter", "Collision", script_hook::sensor_enter},
         {"OnSensorExit", "Collision", script_hook::sensor_exit},
+        {"OnAnimationStateEnter", "AnimationStateEvent", script_hook::animation_state_enter},
+        {"OnAnimationStateExit", "AnimationStateEvent", script_hook::animation_state_exit},
+        {"OnRootMotion", "RootMotion", script_hook::root_motion},
     }};
     const std::string name = method.get_name();
     const auto found = std::find_if(hook_methods.begin(),
@@ -2040,6 +2053,12 @@ auto get_overridden_hook(const dotnet::method& method) -> int
     return is_override ? found->hook : 0;
 }
 } // namespace
+
+auto script_system::runs_scripts_of(const rtti::context& ctx, const scene& scn) -> bool
+{
+    return ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_simulation_running() &&
+           &ctx.get_cached<ecs>().get_scene() == &scn;
+}
 
 auto script_system::get_script_hooks(const script_component::script_object& script) const -> int
 {

@@ -115,6 +115,19 @@ struct animation_state_def
     math::vec2 graph_position{};
 };
 
+/**
+ * @brief A clip one entity plays in place of one of its controller's.
+ */
+struct animation_clip_override
+{
+    friend auto operator==(const animation_clip_override&, const animation_clip_override&) -> bool = default;
+
+    /// The clip as the controller's states name it.
+    asset_handle<animation_clip> clip;
+    /// What the entity plays in its place; empty leaves the controller's clip.
+    asset_handle<animation_clip> replacement;
+};
+
 struct animation_transition_def
 {
     friend auto operator==(const animation_transition_def&, const animation_transition_def&) -> bool = default;
@@ -210,6 +223,30 @@ auto find_animation_state(const animation_layer_def& layer, hpp::string_view nam
  * blend states without points. Empty when the controller is consistent.
  */
 auto validate_animation_controller(const animation_controller& controller) -> std::vector<std::string>;
+
+/**
+ * @brief The clips the states of a controller name, each once, in the states' order.
+ */
+auto get_controller_clips(const animation_controller& controller) -> std::vector<asset_handle<animation_clip>>;
+
+/// An override that changes nothing, by its place in the list, and why in a full sentence.
+struct animation_clip_override_problem
+{
+    friend auto operator==(const animation_clip_override_problem&, const animation_clip_override_problem&)
+        -> bool = default;
+
+    size_t index{};
+    std::string text;
+};
+
+/**
+ * @brief Which of @p overrides change nothing in a controller that plays @p controller_clips (get_controller_clips):
+ * they replace a clip it does not play, or one an override before them replaces. One without a clip or a replacement
+ * is not finished and is not named.
+ */
+auto find_clip_override_problems(const std::vector<asset_handle<animation_clip>>& controller_clips,
+                                 const std::vector<animation_clip_override>& overrides)
+    -> std::vector<animation_clip_override_problem>;
 
 /**
  * @brief Renames a state and every transition and default-state reference to it.

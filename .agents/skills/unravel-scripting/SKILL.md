@@ -64,8 +64,10 @@ Glue and API:
   too), menu commands, and editor scripts. Which callbacks a type overrides is read from its declared
   methods (`script_system::get_script_hooks`), never by calling it.
 - A callback that costs something to serve gets a `script_system::script_hook` bit, and the engine does its work
-  only for scripts that override it. Contacts go through marks a script component keeps on its entity
-  (`script_component::mark_hearing`), so the physics step sees who listens without asking C#.
+  only for scripts that override it. Contacts, animation states and root motion go through marks a script component
+  keeps on its entity (`script_component::update_marks`), so the physics step and the animation's pool threads see
+  who listens without asking C#. An entity without scripts is answered for by its nearest parent with some
+  (`find_script_receiver`).
 
 Script members:
 

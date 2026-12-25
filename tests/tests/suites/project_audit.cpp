@@ -1344,6 +1344,18 @@ void test_scene_rules()
           "the issue names the player's entity and says why, as a sentence");
     in.scan.silent_video_audio.clear();
 
+    in.scan.unused_clip_overrides.push_back({"app:/data/Main.spfb",
+                                             "uid-guard",
+                                             "Root/Guard",
+                                             "The controller does not play Swim, so its override changes nothing."});
+    const auto override_issues = check_with(in, &audit::detail::check_scenes);
+    const auto* unused = find_rule_issue(override_issues, audit::rules::CLIP_OVERRIDE_UNUSED);
+    require(unused != nullptr, "a Clip Override that changes nothing is reported");
+    check(unused->where.detail == "uid-guard" && unused->level == audit::severity::warning &&
+              contains(unused->message, "Swim"),
+          "the issue names the animated entity and the clip");
+    in.scan.unused_clip_overrides.clear();
+
     in.scan.bodies_without_shape.push_back(
         {"app:/data/Main.spfb", "uid-crate", "Root/Crate", "The body has no shape, so nothing collides with it"});
     const auto body_issues = check_with(in, &audit::detail::check_scenes);

@@ -305,6 +305,36 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// Called when a layer of the <see cref="AnimationComponent.controller"/> of this entity (or of a child without
+        /// scripts of its own) begins to play a state: when a crossfade to it starts. A state that is entered again
+        /// while it plays is left first. Runs before <see cref="OnUpdate"/> in the frame it happened.
+        /// </summary>
+        /// <param name="stateEvent">The state, its tag and its layer.</param>
+        public virtual void OnAnimationStateEnter(AnimationStateEvent stateEvent)
+        {
+        }
+
+        /// <summary>
+        /// Called when a layer plays a state no more: the crossfade from it, or the fade out of the layer, is done or
+        /// was cut short, or the controller was replaced. Every <see cref="OnAnimationStateEnter"/> is followed by one
+        /// of these, unless the entity is destroyed first.
+        /// </summary>
+        /// <param name="stateEvent">The state, its tag and its layer.</param>
+        public virtual void OnAnimationStateExit(AnimationStateEvent stateEvent)
+        {
+        }
+
+        /// <summary>
+        /// Called every frame the animation of this entity (or of a child without scripts of its own) has root motion,
+        /// while <see cref="AnimationComponent.applyRootMotion"/> is on. A script that overrides this moves the
+        /// character itself: the engine then applies neither the step nor the turn. Runs before <see cref="OnUpdate"/>.
+        /// </summary>
+        /// <param name="motion">The frame's step and turn, in world space.</param>
+        public virtual void OnRootMotion(RootMotion motion)
+        {
+        }
+
+        /// <summary>
         /// Called on every enabled script that has started when the application goes into the background
         /// (<paramref name="paused"/> true) and when it comes back: a phone's home button, a browser tab hidden or
         /// closed. Save here what must outlive the session: a phone or a browser may end the application in the
@@ -752,6 +782,37 @@ namespace Unravel.Core
                 {
                     AnimationEventHandlers.Invoke(this, handler, animationEvent);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Internal method invoked when a controller enters a state (<paramref name="entered"/> is not 0) or leaves
+        /// one. Calls <see cref="OnAnimationStateEnter"/> or <see cref="OnAnimationStateExit"/>.
+        /// </summary>
+        private void internal_n2m_on_animation_state(Entity animated, int entered, int layer, string state, string tag)
+        {
+            var stateEvent = new AnimationStateEvent { entity = animated, state = state, tag = tag, layer = layer };
+            using (Run(this))
+            {
+                if (entered != 0)
+                {
+                    OnAnimationStateEnter(stateEvent);
+                }
+                else
+                {
+                    OnAnimationStateExit(stateEvent);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Internal method invoked with a frame's root motion. Calls <see cref="OnRootMotion"/>.
+        /// </summary>
+        private void internal_n2m_on_root_motion(Entity animated, Vector3 move, Quaternion turn)
+        {
+            using (Run(this))
+            {
+                OnRootMotion(new RootMotion { entity = animated, move = move, turn = turn });
             }
         }
 

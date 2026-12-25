@@ -47,6 +47,9 @@ in `editor_data/data/mcp/skills/animation.md`, "Root motion".
 - The delta lives in the root node's parent frame. `animation_system` maps it through the
   local transforms up to the model entity, moves the entity once per frame along its own axes
   (with its scale), then post-multiplies the turn.
+- An entity whose scripts override `OnRootMotion` (mark `takes_root_motion`, on it or on the parent whose
+  scripts answer for it) is not moved: `animation_component::leave_root_motion` keeps the step in world space and
+  `script_system` hands it over in the same frame, after the animation update.
 - When rotation is extracted and the rotation root is not an ancestor of the position root, the
   step is rebased by the turn taken so far (`rebase_root_translation`); headings are absolute
   twists, so per-step turns telescope to the clip's total.

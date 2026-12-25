@@ -15,6 +15,7 @@ namespace rules
 constexpr const char* MISSING_ASSET = "reference.missing_asset";
 constexpr const char* UNREADABLE_DOCUMENT = "document.unreadable";
 constexpr const char* INVALID_CONTROLLER = "animation.controller_invalid";
+constexpr const char* CLIP_OVERRIDE_UNUSED = "animation.clip_override_unused";
 constexpr const char* JOINT_PROBLEM = "physics.joint_problem";
 constexpr const char* BODY_WITHOUT_SHAPE = "physics.body_without_shape";
 constexpr const char* FEATURE_OFF = "scene.feature_off";

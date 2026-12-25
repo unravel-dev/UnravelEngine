@@ -91,6 +91,63 @@ auto animation_component::get_controller_instance() const -> const animation_con
     return controller_instance_.is_bound() ? &controller_instance_ : nullptr;
 }
 
+void animation_component::set_clip_overrides(const std::vector<animation_clip_override>& overrides)
+{
+    controller_instance_.set_clip_overrides(overrides);
+}
+
+auto animation_component::get_clip_overrides() const -> const std::vector<animation_clip_override>&
+{
+    return controller_instance_.get_clip_overrides();
+}
+
+void animation_component::set_clip_override(const asset_handle<animation_clip>& clip,
+                                            const asset_handle<animation_clip>& replacement)
+{
+    if(!clip || get_played_clip(clip).refers_to_same(replacement ? replacement : clip))
+    {
+        return;
+    }
+    auto overrides = get_clip_overrides();
+    std::erase_if(overrides,
+                  [&](const animation_clip_override& entry)
+                  {
+                      return entry.clip.refers_to_same(clip);
+                  });
+    if(replacement)
+    {
+        overrides.push_back({clip, replacement});
+    }
+    set_clip_overrides(overrides);
+}
+
+auto animation_component::get_played_clip(const asset_handle<animation_clip>& clip) const
+    -> const asset_handle<animation_clip>&
+{
+    return controller_instance_.get_played_clip(clip);
+}
+
+void animation_component::leave_root_motion(const root_motion_step& step)
+{
+    root_motion_step_ = step;
+}
+
+auto animation_component::take_root_motion() -> hpp::optional<root_motion_step>
+{
+    return std::exchange(root_motion_step_, hpp::nullopt);
+}
+
+auto animation_component::take_state_events() -> std::vector<animation_state_event>
+{
+    return controller_instance_.take_state_events();
+}
+
+auto animation_component::has_script_events() const -> bool
+{
+    return root_motion_step_.has_value() || controller_instance_.has_state_events() ||
+           !player_.get_fired_events().empty();
+}
+
 void animation_component::set_autoplay(bool on)
 {
     auto_play_ = on;

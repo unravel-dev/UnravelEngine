@@ -278,6 +278,38 @@ LOAD(animation_blend_point_def)
 LOAD_INSTANTIATE(animation_blend_point_def, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(animation_blend_point_def, ser20::iarchive_binary_t);
 
+REFLECT(animation_clip_override)
+{
+    entt::meta_factory<animation_clip_override>{}
+        .type("animation_clip_override"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "animation_clip_override"},
+            entt::attribute{"pretty_name", "Clip Override"},
+        })
+        .data<&animation_clip_override::clip>("clip"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "clip"},
+            entt::attribute{"pretty_name", "Clip"},
+            entt::attribute{"tooltip", "The clip the controller's states name."},
+        })
+        .data<&animation_clip_override::replacement>("replacement"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "replacement"},
+            entt::attribute{"pretty_name", "Replacement"},
+            entt::attribute{"tooltip", "The clip this character plays in its place. Empty keeps the controller's."},
+        });
+}
+
+SERIALIZE(animation_clip_override)
+{
+    try_serialize(ar, ser20::make_nvp("clip", obj.clip));
+    try_serialize(ar, ser20::make_nvp("replacement", obj.replacement));
+}
+SERIALIZE_INSTANTIATE(animation_clip_override, ser20::oarchive_associative_t);
+SERIALIZE_INSTANTIATE(animation_clip_override, ser20::oarchive_binary_t);
+SERIALIZE_INSTANTIATE(animation_clip_override, ser20::iarchive_associative_t);
+SERIALIZE_INSTANTIATE(animation_clip_override, ser20::iarchive_binary_t);
+
 REFLECT(animation_state_def)
 {
     const auto plays = [](auto&& is_shown)

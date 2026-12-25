@@ -70,6 +70,7 @@ Animation properties:
 |---|---|
 | animation | One clip key; with auto_play true it loops. |
 | controller | An animation controller asset (.actrl). While set it drives the animation and the clip is ignored. |
+| clip_overrides | [{clip, replacement}] clips this character plays in place of the controller's (section 5). |
 | auto_play | Start playing on its own (play mode). |
 | speed | Playback rate. |
 | apply_root_motion | Move the entity by the clip's root (section 4). |
@@ -158,6 +159,17 @@ rolls, climbs want their travel extracted. Seated or kneeling poses whose
 pelvis sits off the root want keep_position_xz true. Only the turn about the
 up axis is ever extracted. Leave apply_root_motion false for showcase loops.
 
+A script on the animated entity (or on a parent, when the entity has no
+scripts of its own) that overrides OnRootMotion moves the character itself:
+while apply_root_motion is on it gets each frame's step in world space, and
+the engine no longer moves the entity. Use it to scale, steer or block a move:
+
+    public override void OnRootMotion(RootMotion motion)
+    {
+        character.Move(motion.move * attackReach);
+        transform.RotateBy(motion.turn);
+    }
+
 ## 5. Controllers
 
 Create one, then write it with assets_set_properties_batch. A list takes
@@ -211,7 +223,29 @@ Scripts drive it with animation.SetFloat / SetInt / SetBool / SetTrigger /
 ResetTrigger, read it with GetCurrentStateName / IsInState / IsInTag /
 IsInTransition / GetStateTime, and jump with CrossFade / PlayState. Without
 a controller: Blend(clip, seconds, loop, phaseSync), BlendLayer, StopLayer,
-SetLayerWeight. From MCP, in play mode: animation_set_parameters
+SetLayerWeight.
+
+To act when a state starts or ends, override OnAnimationStateEnter /
+OnAnimationStateExit instead of asking IsInState every frame. The event holds
+the state's name and tag, the layer index and the animated entity. A state is
+entered when a transition to it starts and left when that crossfade ends, so
+two states are in for the length of a crossfade. Which scripts are told, and
+the cost of none (nothing), are as with OnRootMotion:
+
+    public override void OnAnimationStateEnter(AnimationStateEvent e)
+    {
+        if (e.tag == "Attack") { weapon.SetActive(true); }
+    }
+
+One controller serves characters with clips of their own: clip_overrides on
+the Animation component names a clip of the controller and what this character
+plays in its place, blend space points included. Scripts change it while the
+game plays, and a state that is playing goes on from the same phase:
+
+    animation.SetClipOverride(walk, limp);   // null takes the override away
+    animation.ClearClipOverrides();
+
+From MCP, in play mode: animation_set_parameters
 {"entity_id","values":{"Speed":3},"triggers":["Attack"]} or {"state":...}
 to crossfade straight to a state; animation_get_state reports each layer's
 state, normalized time, transition and the blended curves - the proof a
@@ -285,6 +319,8 @@ reach their targets.
 | Feet slide, steps too long | height_ratio; root motion on with keep_in_place clips, or off with travelling clips. |
 | Walks away and snaps back at the loop | apply_root_motion false on a travelling clip. |
 | Drifts up or sinks | keep_position_y false on a clip that should keep it. |
+| Apply Root Motion on, yet the entity stays | A script overrides OnRootMotion and does not move it; the Animation inspector says so. |
+| A clip override shows nothing | Its clip must be one the controller plays; the inspector and the project audit name one that is not. |
 | Trigger does nothing | animation_get_state in play mode; transition conditions; validate the controller. |
 | Event never arrives | min_weight above the clip's blend weight; method name must match exactly. |
 | IK looks wrong in reads | Reads show the animated pose; capture instead. |

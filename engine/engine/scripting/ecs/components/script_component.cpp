@@ -1,5 +1,7 @@
 #include "script_component.h"
 #include <engine/animation/animation_player.h>
+#include <engine/animation/ecs/components/animation_component.h>
+#include <engine/animation/ecs/components/animation_listeners.h>
 #include <dotnetpp/dotnetpp.h>
 
 #include <engine/ecs/components/transform_component.h>
@@ -47,6 +49,32 @@ auto engine_script_cache() -> const script_system::engine_script_cache&
     const auto& ctx = engine::context();
     return ctx.get_cached<script_system>().get_cache();
 }
+
+/// Gives @p owner the mark @p Mark, or takes it away.
+template<typename Mark>
+void set_mark(entt::handle owner, bool is_marked)
+{
+    if(is_marked)
+    {
+        owner.emplace_or_replace<Mark>();
+    }
+    else
+    {
+        owner.remove<Mark>();
+    }
+}
+
+/// Calls @p visit with each mark an entity carries for its scripts, as its type, and the callbacks that ask for it.
+template<typename Visit>
+void each_script_mark(Visit&& visit)
+{
+    using script_hook = script_system::script_hook;
+    visit(entt::type_identity<hears_collisions>{}, script_hook::collision_enter | script_hook::collision_exit);
+    visit(entt::type_identity<hears_sensors>{}, script_hook::sensor_enter | script_hook::sensor_exit);
+    visit(entt::type_identity<hears_animation_states>{},
+          script_hook::animation_state_enter | script_hook::animation_state_exit);
+    visit(entt::type_identity<takes_root_motion>{}, script_hook::root_motion);
+}
 } // namespace
 
 void script_component::on_create_component(entt::registry& r, entt::entity e)
@@ -61,13 +89,14 @@ void script_component::on_destroy_component(entt::registry& r, entt::entity e)
 {
     // Only from storages there are: one made here would break the walk over all of them that destroys the component
     // (scene::clear_entity).
-    for(const auto mark : {entt::type_hash<hears_collisions>::value(), entt::type_hash<hears_sensors>::value()})
-    {
-        if(auto* marked = r.storage(mark))
+    each_script_mark(
+        [&](auto mark, int)
         {
-            marked->remove(e);
-        }
-    }
+            if(auto* marked = r.storage(entt::type_hash<typename decltype(mark)::type>::value()))
+            {
+                marked->remove(e);
+            }
+        });
 }
 
 auto script_component::has_hook(int hooks) const -> bool
@@ -81,26 +110,14 @@ auto script_component::has_hook(int hooks) const -> bool
                        });
 }
 
-void script_component::mark_hearing()
+void script_component::update_marks()
 {
-    using script_hook = script_system::script_hook;
-    auto owner = get_owner();
-    if(has_hook(script_hook::collision_enter | script_hook::collision_exit))
-    {
-        owner.emplace_or_replace<hears_collisions>();
-    }
-    else
-    {
-        owner.remove<hears_collisions>();
-    }
-    if(has_hook(script_hook::sensor_enter | script_hook::sensor_exit))
-    {
-        owner.emplace_or_replace<hears_sensors>();
-    }
-    else
-    {
-        owner.remove<hears_sensors>();
-    }
+    const auto owner = get_owner();
+    each_script_mark(
+        [&](auto mark, int hooks)
+        {
+            set_mark<typename decltype(mark)::type>(owner, has_hook(hooks));
+        });
 }
 
 template<typename F>
@@ -110,9 +127,18 @@ void script_component::each_overriding(int hook, F&& call)
     safe_foreach(script_components_,
                  [&](auto& script)
                  {
-                     if((scripts.get_script_hooks(script) & hook) != 0)
+                     if((scripts.get_script_hooks(script) & hook) == 0)
                      {
-                         call(script.pinned->get_object());
+                         return;
+                     }
+                     auto obj = script.pinned->get_object();
+                     try
+                     {
+                         call(obj);
+                     }
+                     catch(const dotnet::exception& e)
+                     {
+                         script_system::log_script_exception(e, obj, get_owner());
                      }
                  });
 }
@@ -476,6 +502,44 @@ void script_component::on_sensor_exit(const dotnet::object& obj,
     }
 }
 
+void script_component::on_animation_state(entt::handle animated, const animation_state_event& event)
+{
+    using script_hook = script_system::script_hook;
+    using state_signature = void(entt::entity, int32_t, int32_t, const std::string&, const std::string&);
+    each_overriding(event.is_enter ? script_hook::animation_state_enter : script_hook::animation_state_exit,
+                    [&](const dotnet::object& obj)
+                    {
+                        auto method = dotnet::make_method_invoker<state_signature>(
+                            engine_script_cache().on_animation_state_method,
+                            false);
+                        method(obj,
+                               to_script_entity(animated),
+                               int32_t(event.is_enter),
+                               int32_t(event.layer),
+                               event.state,
+                               event.tag);
+                    });
+}
+
+void script_component::on_root_motion(entt::handle animated, const root_motion_step& step)
+{
+    using converter = dotnetpp_backend::managed_interface::converter;
+    using managed_vector = dotnetpp_backend::managed_interface::vector3;
+    using managed_quaternion = dotnetpp_backend::managed_interface::quaternion;
+    using motion_signature = void(entt::entity, managed_vector, managed_quaternion);
+    each_overriding(script_system::script_hook::root_motion,
+                    [&](const dotnet::object& obj)
+                    {
+                        auto method = dotnet::make_method_invoker<motion_signature>(
+                            engine_script_cache().on_root_motion_method,
+                            false);
+                        method(obj,
+                               to_script_entity(animated),
+                               converter::convert<math::vec3, managed_vector>(step.move),
+                               converter::convert<math::quat, managed_quaternion>(step.turn));
+                    });
+}
+
 void script_component::on_animation_event(const animation_event_hit& hit)
 {
     safe_foreach(script_components_,
@@ -617,7 +681,7 @@ void script_component::process_pending_deletions()
                             });
     if(erased != 0)
     {
-        mark_hearing();
+        update_marks();
     }
 }
 
@@ -709,7 +773,7 @@ auto script_component::add_script_component(const script_object& script_obj, boo
     auto obj = added.pinned->get_object();
 
     set_entity(obj, get_owner());
-    mark_hearing();
+    update_marks();
 
     if(process_callbacks)
     {
@@ -964,6 +1028,22 @@ auto script_component::has_script_components(const std::string& type_name) const
     {
         return component.pinned->get_object().get_type().get_name() == type_name;
     });
+}
+
+auto find_script_receiver(entt::handle entity) -> entt::handle
+{
+    entt::handle receiver = entity;
+    const auto has_scripts = [](entt::handle candidate)
+    {
+        const auto* scripts = candidate.try_get<script_component>();
+        return scripts != nullptr && scripts->has_script_components();
+    };
+    while(receiver && !has_scripts(receiver))
+    {
+        const auto* transform = receiver.try_get<transform_component>();
+        receiver = transform != nullptr ? transform->get_parent() : entt::handle{};
+    }
+    return receiver;
 }
 
 auto is_live_script(const script_component::script_object& script) -> bool

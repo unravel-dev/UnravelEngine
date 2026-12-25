@@ -96,6 +96,14 @@ REFLECT(animation_component)
             return animation != nullptr && animation->get_pose_retargeting() == animation_pose_retargeting::rest_aligned;
         });
 
+    // Overrides replace clips of a controller.
+    const auto has_controller = entt::property_predicate<bool>(
+        [](const entt::meta_any& object)
+        {
+            const auto* animation = object.try_cast<animation_component>();
+            return animation != nullptr && bool(animation->get_controller());
+        });
+
     // Register animation_component class with entt
     entt::meta_factory<animation_component>{}
         .type("animation_component"_hs)
@@ -120,6 +128,16 @@ REFLECT(animation_component)
             entt::attribute{"pretty_name", "Controller"},
             entt::attribute{"tooltip", "State machine to play. While set, it drives the animation and the Animation clip is ignored."},
         })
+        .data<&animation_component::set_clip_overrides, &animation_component::get_clip_overrides>("clip_overrides"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "clip_overrides"},
+            entt::attribute{"pretty_name", "Clip Overrides"},
+            entt::attribute{"element_label", "Clip"},
+            entt::attribute{"tooltip",
+                            "Clips this character plays in place of the controller's. Many characters can share one "
+                            "controller and keep their own motions."},
+            entt::attribute{"predicate", has_controller},
+        })
         .data<&animation_component::set_autoplay, &animation_component::get_autoplay>("auto_play"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "auto_play"},
@@ -136,6 +154,9 @@ REFLECT(animation_component)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "apply_root_motion"},
             entt::attribute{"pretty_name", "Apply Root Motion"},
+            entt::attribute{"tooltip",
+                            "Moves and turns the entity by the root motion of the clips. A script that overrides "
+                            "OnRootMotion is given the motion in its place."},
         })
         .data<&animation_component::set_speed, &animation_component::get_speed>("speed"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -186,6 +207,7 @@ SAVE(animation_component)
     try_save(ar, ser20::make_nvp("controller", obj.get_controller()));
     try_save(ar, ser20::make_nvp("retarget_pose", obj.get_retarget_pose()));
     try_save(ar, ser20::make_nvp("retarget_pose_offsets", obj.get_retarget_pose_offsets()));
+    try_save(ar, ser20::make_nvp("clip_overrides", obj.get_clip_overrides()));
 }
 SAVE_INSTANTIATE(animation_component, ser20::oarchive_associative_t);
 SAVE_INSTANTIATE(animation_component, ser20::oarchive_binary_t);
@@ -251,6 +273,12 @@ LOAD(animation_component)
     if(try_load(ar, ser20::make_nvp("retarget_pose_offsets", retarget_pose_offsets)))
     {
         obj.set_retarget_pose_offsets(retarget_pose_offsets);
+    }
+
+    auto clip_overrides = obj.get_clip_overrides();
+    if(try_load(ar, ser20::make_nvp("clip_overrides", clip_overrides)))
+    {
+        obj.set_clip_overrides(clip_overrides);
     }
 }
 LOAD_INSTANTIATE(animation_component, ser20::iarchive_associative_t);

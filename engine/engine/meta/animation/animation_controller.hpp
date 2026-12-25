@@ -23,6 +23,9 @@ SAVE_EXTERN(animation_blend_point_def);
 LOAD_EXTERN(animation_blend_point_def);
 REFLECT_EXTERN(animation_blend_point_def);
 
+SERIALIZE_EXTERN(animation_clip_override);
+REFLECT_EXTERN(animation_clip_override);
+
 SAVE_EXTERN(animation_state_def);
 LOAD_EXTERN(animation_state_def);
 REFLECT_EXTERN(animation_state_def);

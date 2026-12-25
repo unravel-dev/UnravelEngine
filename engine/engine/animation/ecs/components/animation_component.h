@@ -5,8 +5,19 @@
 #include <engine/animation/animation_controller_instance.h>
 #include <engine/animation/animation_player.h>
 
+#include <hpp/optional.hpp>
+
 namespace unravel
 {
+
+/**
+ * @brief What a frame's root motion does to its entity.
+ */
+struct root_motion_step
+{
+    math::vec3 move{0.0f, 0.0f, 0.0f};
+    math::quat turn = math::identity<math::quat>();
+};
 
 class animation_component : public component_crtp<animation_component, owned_component>
 {
@@ -54,6 +65,31 @@ public:
      * update, which runs on worker threads that must not block on a load.
      */
     auto try_get_controller_instance() -> animation_controller_instance*;
+
+    /**
+     * @brief Clips this entity plays in place of its controller's, so characters share one controller and keep their
+     * own motions. A playing state goes on at its position with the other clip.
+     */
+    void set_clip_overrides(const std::vector<animation_clip_override>& overrides);
+    auto get_clip_overrides() const -> const std::vector<animation_clip_override>&;
+    /// Plays @p replacement where the controller names @p clip, or the clip itself again when it is empty.
+    void set_clip_override(const asset_handle<animation_clip>& clip, const asset_handle<animation_clip>& replacement);
+    /// What this entity plays where its controller names @p clip: its replacement, or the clip itself.
+    auto get_played_clip(const asset_handle<animation_clip>& clip) const -> const asset_handle<animation_clip>&;
+
+    /**
+     * @brief The frame's root motion in world space, left for the scripts that move the entity themselves
+     * (takes_root_motion). A step nobody took is replaced by the next frame's.
+     */
+    void leave_root_motion(const root_motion_step& step);
+    /// The step left for the scripts, which is gone after the call; nothing in a frame without root motion.
+    auto take_root_motion() -> hpp::optional<root_motion_step>;
+
+    /// The states the controller entered and left that no script was told of yet; gone after the call.
+    auto take_state_events() -> std::vector<animation_state_event>;
+
+    /// Whether something waits to be told to scripts: a clip's event, a state change or root motion.
+    auto has_script_events() const -> bool;
 
     void set_culling_mode(const culling_mode& animation);
     auto get_culling_mode() const -> const culling_mode&;
@@ -124,6 +160,7 @@ private:
     asset_handle<animation_clip> animation_;
     asset_handle<animation_controller> controller_;
     animation_controller_instance controller_instance_;
+    hpp::optional<root_motion_step> root_motion_step_;
 
     animation_player player_;
 

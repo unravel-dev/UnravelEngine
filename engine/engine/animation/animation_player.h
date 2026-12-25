@@ -411,6 +411,17 @@ public:
     void set_state_parameters(size_t layer_idx, bool target, hpp::span<const float> params);
 
     /**
+     * @brief Gives the layer's current state, or its crossfade target, another motion: a clip, or a blend space when
+     * one is given. The state goes on from its position with the loops it counted, and a crossfade it is part of
+     * runs on.
+     */
+    void replace_motion(size_t layer_idx,
+                        bool target,
+                        const asset_handle<animation_clip>& clip,
+                        const std::shared_ptr<blend_space_def>& blend_space,
+                        bool loop);
+
+    /**
      * @brief Sets the playback rate of the layer's current state, or of its crossfade target.
      */
     void set_state_speed(size_t layer_idx, bool target, float speed);

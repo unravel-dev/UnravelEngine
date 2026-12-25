@@ -14,7 +14,9 @@
 namespace unravel
 {
 struct animation_event_hit;
+struct animation_state_event;
 struct destructible_break;
+struct root_motion_step;
 
 /**
  * @class script_component
@@ -194,6 +196,12 @@ public:
      */
     void on_animation_event(const animation_event_hit& hit);
 
+    /// Tells the scripts that override it that the controller of @p animated entered or left a state
+    /// (OnAnimationStateEnter, OnAnimationStateExit).
+    void on_animation_state(entt::handle animated, const animation_state_event& event);
+    /// Hands the frame's root motion of @p animated to the scripts that override OnRootMotion.
+    void on_root_motion(entt::handle animated, const root_motion_step& step);
+
     /// Tells every script on the entity that a joint it takes part in broke.
     void on_joint_break(entt::handle joint, entt::handle body_a, entt::handle body_b, float force, float torque);
     /// Tells the scripts that a part broke off the destructible on this entity.
@@ -210,10 +218,11 @@ public:
 private:
     /// Whether a script of the entity overrides one of these callbacks (script_system::script_hook bits).
     auto has_hook(int hooks) const -> bool;
-    /// Marks the entity as one that hears its contacts, or takes the marks away, as its scripts now ask
-    /// (hears_collisions).
-    void mark_hearing();
-    /// Calls @p call with the object of each script that overrides @p hook (a script_system::script_hook bit).
+    /// Marks the entity with what its scripts ask to be told, or takes the marks away (hears_collisions,
+    /// hears_animation_states).
+    void update_marks();
+    /// Calls @p call with the object of each script that overrides @p hook (a script_system::script_hook bit). What a
+    /// script throws is logged, and the next script is called.
     template<typename F>
     void each_overriding(int hook, F&& call);
 
@@ -270,6 +279,19 @@ struct script_identity
     std::string type_name{};
     size_t place{};
 };
+
+/// The entity whose scripts are told what happens to @p entity: itself, or its nearest ancestor with scripts; an empty
+/// handle when there is none. Reads only.
+auto find_script_receiver(entt::handle entity) -> entt::handle;
+
+/// Whether the entity whose scripts are told what happens to @p entity (find_script_receiver) carries @p Mark, which
+/// says what they ask to be told (hears_animation_states). Reads only.
+template<typename Mark>
+auto is_receiver_marked(entt::handle entity) -> bool
+{
+    const entt::handle receiver = find_script_receiver(entity);
+    return receiver && receiver.all_of<Mark>();
+}
 
 /// Whether @p script still counts among its entity's scripts: it has its object and is not queued for removal.
 auto is_live_script(const script_component::script_object& script) -> bool;

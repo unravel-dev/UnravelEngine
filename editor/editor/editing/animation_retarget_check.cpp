@@ -142,17 +142,25 @@ auto get_state_clip(const animation_state_def& state) -> asset_handle<animation_
 /// The clip the controller's base layer starts in, when the controller is loaded (or `waits` for it).
 auto get_controller_default_clip(const animation_component& animation, bool waits) -> asset_handle<animation_clip>
 {
-    const auto& handle = animation.get_controller();
-    const auto controller = handle ? handle.try_get(waits) : nullptr;
-    if(!controller || asset_handle<animation_controller>::is_empty(controller) || controller->layers.empty())
+    const auto controller = get_loaded_controller(animation, waits);
+    if(!controller || controller->layers.empty())
     {
         return {};
     }
     const auto& layer = controller->layers.front();
     const int state = find_animation_state(layer, layer.default_state);
-    return state >= 0 ? get_state_clip(layer.states[size_t(state)]) : asset_handle<animation_clip>{};
+    return state >= 0 ? animation.get_played_clip(get_state_clip(layer.states[size_t(state)]))
+                      : asset_handle<animation_clip>{};
 }
 } // namespace
+
+auto get_loaded_controller(const animation_component& animation, bool waits)
+    -> std::shared_ptr<const animation_controller>
+{
+    const auto& handle = animation.get_controller();
+    auto controller = handle ? handle.try_get(waits) : nullptr;
+    return asset_handle<animation_controller>::is_empty(controller) ? nullptr : controller;
+}
 
 auto check_animation_retarget(animation_component& animation,
                               const model_component& model,

@@ -1073,6 +1073,44 @@ void test_list_loads_keep_the_elements_they_leave_out()
           "retarget pose offsets: the listed offset is the document's, the other stays");
 }
 
+auto make_named_clip(const std::string& name) -> asset_handle<animation_clip>
+{
+    auto& am = engine::context().get_cached<asset_manager>();
+    const std::string key = "app:/data/" + name + ".anim";
+    return am.get_asset_from_instance<animation_clip>(key, std::make_shared<animation_clip>());
+}
+
+void test_clip_overrides_survive_save_and_clone()
+{
+    begin_test("clip overrides survive a save and a clone, and a load that lists one keeps the others");
+
+    scene scn("scn");
+    auto source = scn.create_entity("source");
+    auto target = scn.create_entity("target");
+    const auto walk = make_named_clip("Walk");
+    const auto run = make_named_clip("Run");
+    const auto limp = make_named_clip("Limp");
+    const auto crawl = make_named_clip("Crawl");
+    const std::vector<animation_clip_override> overrides{{walk, limp}, {run, crawl}};
+    source.emplace<animation_component>().set_clip_overrides(overrides);
+    target.emplace<animation_component>().set_clip_overrides({{walk, crawl}, {run, limp}});
+
+    load_component_paths<animation_component>(source, target, {"clip_overrides[1]"});
+    const auto& loaded = target.get<animation_component>().get_clip_overrides();
+    check(loaded.size() == 2 && loaded[0] == animation_clip_override{walk, crawl} && loaded[1] == overrides[1],
+          "the listed override is the document's, the other stays");
+
+    load_component_paths<animation_component>(source, target, {"clip_overrides"});
+    check(target.get<animation_component>().get_clip_overrides() == overrides, "a whole list is the document's");
+    source.get<animation_component>().set_clip_overrides({});
+    load_component_paths<animation_component>(source, target, {"clip_overrides"});
+    check(target.get<animation_component>().get_clip_overrides().empty(), "an empty list takes the overrides away");
+
+    source.get<animation_component>().set_clip_overrides(overrides);
+    const auto copy = scn.clone_entity(source);
+    check(copy.get<animation_component>().get_clip_overrides() == overrides, "a copy plays the same clips");
+}
+
 void test_value_loads_keep_the_members_they_leave_out()
 {
     begin_test("a load that lists one member of a component's vector or struct keeps the members it leaves out");
@@ -9458,6 +9496,7 @@ void run_ecs_serialization_cases()
         RUN_CASE(test_component_load_honours_a_path_filter());
         RUN_CASE(test_filtered_list_load_steps_over_skipped_elements());
         RUN_CASE(test_list_loads_keep_the_elements_they_leave_out());
+        RUN_CASE(test_clip_overrides_survive_save_and_clone());
         RUN_CASE(test_value_loads_keep_the_members_they_leave_out());
         RUN_CASE(test_filtered_load_reads_an_entity_link_whole());
         RUN_CASE(test_filtered_load_reads_a_rotation_whole());

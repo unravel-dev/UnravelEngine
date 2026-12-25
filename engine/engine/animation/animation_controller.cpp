@@ -51,6 +51,18 @@ auto find_by_name(const Items& items, hpp::string_view name) -> int
     return it == items.end() ? -1 : int(it - items.begin());
 }
 
+/// Whether @p clip is one of @p clips.
+auto names_clip(const std::vector<asset_handle<animation_clip>>& clips, const asset_handle<animation_clip>& clip)
+    -> bool
+{
+    return std::any_of(clips.begin(),
+                       clips.end(),
+                       [&](const asset_handle<animation_clip>& named)
+                       {
+                           return named.refers_to_same(clip);
+                       });
+}
+
 /// Whether one of the transition's conditions is on a trigger, which firing the transition consumes.
 auto has_trigger_condition(const animation_controller& controller, const animation_transition_def& transition) -> bool
 {
@@ -310,6 +322,64 @@ auto validate_animation_controller(const animation_controller& controller) -> st
             problems.push_back(fmt::format("two layers are named '{}'", layer.name));
         }
         validate_layer(controller, layer, index == 0, problems);
+    }
+    return problems;
+}
+
+auto get_controller_clips(const animation_controller& controller) -> std::vector<asset_handle<animation_clip>>
+{
+    std::vector<asset_handle<animation_clip>> clips;
+    const auto add = [&](const asset_handle<animation_clip>& clip)
+    {
+        if(clip && !names_clip(clips, clip))
+        {
+            clips.push_back(clip);
+        }
+    };
+    for(const auto& layer : controller.layers)
+    {
+        for(const auto& state : layer.states)
+        {
+            if(state.motion == animation_motion_type::clip)
+            {
+                add(state.clip);
+                continue;
+            }
+            for(const auto& point : state.points)
+            {
+                add(point.clip);
+            }
+        }
+    }
+    return clips;
+}
+
+auto find_clip_override_problems(const std::vector<asset_handle<animation_clip>>& controller_clips,
+                                 const std::vector<animation_clip_override>& overrides)
+    -> std::vector<animation_clip_override_problem>
+{
+    std::vector<asset_handle<animation_clip>> replaced;
+    std::vector<animation_clip_override_problem> problems;
+    for(size_t index = 0; index < overrides.size(); ++index)
+    {
+        const auto& entry = overrides[index];
+        if(!entry.clip || !entry.replacement)
+        {
+            continue;
+        }
+        if(!names_clip(controller_clips, entry.clip))
+        {
+            problems.push_back({index,
+                                "The controller does not play " + entry.clip.name() +
+                                    ", so its override changes nothing."});
+        }
+        else if(names_clip(replaced, entry.clip))
+        {
+            problems.push_back({index,
+                                "Another override replaces " + entry.clip.name() + " already, so " +
+                                    entry.replacement.name() + " is not played."});
+        }
+        replaced.push_back(entry.clip);
     }
     return problems;
 }

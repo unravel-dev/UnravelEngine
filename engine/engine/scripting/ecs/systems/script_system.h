@@ -257,6 +257,10 @@ struct script_system
         dotnet::method on_particle_hits_method;
         // ScriptComponent.internal_n2m_on_animation_event(name, string, float, int, layer, weight, clip, clip name)
         dotnet::method on_animation_event_method;
+        // ScriptComponent.internal_n2m_on_animation_state(entity, entered, layer, state, tag)
+        dotnet::method on_animation_state_method;
+        // ScriptComponent.internal_n2m_on_root_motion(entity, move, turn)
+        dotnet::method on_root_motion_method;
         // ScriptComponent.internal_n2m_invoke(method name, encoded arguments) -> JSON, for tools
         dotnet::method invoke_method;
         // ScriptComponent.internal_n2m_draw_gizmos(selected): OnDrawGizmos, or OnDrawGizmosSelected when not 0
@@ -328,11 +332,16 @@ struct script_system
         static constexpr int draw_gizmos_selected = 2;
         /// OnValidate, called after the script's values change.
         static constexpr int validate = 4;
-        /// OnCollisionEnter and the ones after it: contacts (script_component::mark_hearing).
+        /// OnCollisionEnter and the ones after it: contacts (script_component::update_marks).
         static constexpr int collision_enter = 8;
         static constexpr int collision_exit = 16;
         static constexpr int sensor_enter = 32;
         static constexpr int sensor_exit = 64;
+        /// OnAnimationStateEnter and OnAnimationStateExit: the states of a controller.
+        static constexpr int animation_state_enter = 128;
+        static constexpr int animation_state_exit = 256;
+        /// OnRootMotion, which takes the root motion from the engine.
+        static constexpr int root_motion = 512;
     };
 
     /// What draw_gizmos is asked to call in a frame.
@@ -356,6 +365,10 @@ struct script_system
      * a deployed game never calls it.
      */
     void draw_gizmos(scene& scn, const gizmo_draw_request& request);
+
+    /// Whether the scripts of @p scn run: the game plays, past its splash, and it is the game's scene. They still do
+    /// while the game is paused, when nothing calls them.
+    static auto runs_scripts_of(const rtti::context& ctx, const scene& scn) -> bool;
 
     /// The callbacks @p type overrides (script_hook bits), 0 for a type that is not a script component.
     auto get_script_hooks(const dotnet::type& type) const -> int;

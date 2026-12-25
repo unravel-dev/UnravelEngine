@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <unordered_map>
+#include <utility>
 
 namespace unravel
 {
@@ -15,35 +16,6 @@ constexpr float FLOAT_EQUALS_TOLERANCE = 1e-4f;
 
 /// mask_version of a layer whose (empty) mask was already applied.
 constexpr uint64_t MASK_APPLIED_EMPTY = std::numeric_limits<uint64_t>::max();
-
-auto make_blend_space(const animation_state_def& def) -> std::shared_ptr<blend_space_def>
-{
-    if(def.motion == animation_motion_type::clip)
-    {
-        return {};
-    }
-    auto space = std::make_shared<blend_space_def>();
-    if(def.motion == animation_motion_type::blend_2d_directional)
-    {
-        space->set_2d_mode(blend_space_2d_mode::freeform_directional);
-    }
-    for(const auto& point : def.points)
-    {
-        if(!point.clip)
-        {
-            continue;
-        }
-        if(def.motion == animation_motion_type::blend_1d)
-        {
-            space->add_clip({point.position.x}, point.clip);
-        }
-        else
-        {
-            space->add_clip({point.position.x, point.position.y}, point.clip);
-        }
-    }
-    return space;
-}
 
 /// A clip state without a clip: the layer rests, contributing nothing.
 auto is_empty_state(const animation_state_def& def) -> bool
@@ -65,6 +37,13 @@ auto has_crossed(double previous, double current, double mark) -> bool
     }
     return candidate <= current;
 }
+
+/// Whether a layer above the base fades out: it still shows what its states played before.
+auto is_fading_out(const animation_player& player, size_t layer_index) -> bool
+{
+    const auto& player_layers = player.get_layers();
+    return layer_index < player_layers.size() && player_layers[layer_index].stopping;
+}
 } // namespace
 
 void animation_controller_instance::bind(const std::shared_ptr<const animation_controller>& controller)
@@ -77,21 +56,114 @@ void animation_controller_instance::bind(const std::shared_ptr<const animation_c
         }
         return;
     }
-    const bool reloads = controller_ != nullptr && controller != nullptr;
-    controller_ = controller;
-    if(reloads)
+    if(controller_ && controller)
     {
+        controller_ = controller;
         rebuild_preserving_state();
         return;
     }
+    // The layers leave their states before the runtime that names them goes.
+    reset();
+    controller_ = controller;
     bound_revision_ = controller_ ? controller_->revision : 0;
     build_runtime();
-    reset();
+    reset_values();
 }
 
-auto animation_controller_instance::matches_definition_shape() const -> bool
+void animation_controller_instance::set_clip_overrides(const std::vector<animation_clip_override>& overrides)
 {
-    if(controller_->layers.size() != layers_.size() || controller_->parameters.size() != values_.size())
+    if(clip_overrides_ == overrides)
+    {
+        return;
+    }
+    clip_overrides_ = overrides;
+    if(!controller_ || !matches_definition())
+    {
+        // Nothing is bound, or the next update rebuilds after an edit: the clips are resolved there.
+        return;
+    }
+    for(size_t layer_index = 0; layer_index < layers_.size(); ++layer_index)
+    {
+        auto& layer = layers_[layer_index];
+        const int shown = layer.next_state >= 0 ? layer.next_state : layer.current_state;
+        for(size_t state = 0; state < layer.states.size(); ++state)
+        {
+            const bool changed = resolve_motion(controller_->layers[layer_index].states[state], layer.states[state]);
+            layer.motion_check_pending |= changed && int(state) == shown;
+        }
+    }
+}
+
+auto animation_controller_instance::get_clip_overrides() const -> const std::vector<animation_clip_override>&
+{
+    return clip_overrides_;
+}
+
+auto animation_controller_instance::get_played_clip(const asset_handle<animation_clip>& clip) const
+    -> const asset_handle<animation_clip>&
+{
+    if(!clip)
+    {
+        return clip;
+    }
+    const auto found = std::find_if(clip_overrides_.begin(),
+                                    clip_overrides_.end(),
+                                    [&](const animation_clip_override& entry)
+                                    {
+                                        return entry.replacement && entry.clip.refers_to_same(clip);
+                                    });
+    return found != clip_overrides_.end() ? found->replacement : clip;
+}
+
+auto animation_controller_instance::make_blend_space(const animation_state_def& def) const
+    -> std::shared_ptr<blend_space_def>
+{
+    if(def.motion == animation_motion_type::clip)
+    {
+        return {};
+    }
+    auto space = std::make_shared<blend_space_def>();
+    if(def.motion == animation_motion_type::blend_2d_directional)
+    {
+        space->set_2d_mode(blend_space_2d_mode::freeform_directional);
+    }
+    for(const auto& point : def.points)
+    {
+        if(!point.clip)
+        {
+            continue;
+        }
+        if(def.motion == animation_motion_type::blend_1d)
+        {
+            space->add_clip({point.position.x}, get_played_clip(point.clip));
+        }
+        else
+        {
+            space->add_clip({point.position.x, point.position.y}, get_played_clip(point.clip));
+        }
+    }
+    return space;
+}
+
+auto animation_controller_instance::resolve_motion(const animation_state_def& def, state_runtime& runtime) const -> bool
+{
+    const auto& clip = get_played_clip(def.clip);
+    auto space = make_blend_space(def);
+    const bool has_same_space =
+        space && runtime.blend_space ? *space == *runtime.blend_space : space == runtime.blend_space;
+    if(runtime.clip == clip && has_same_space)
+    {
+        return false;
+    }
+    runtime.clip = clip;
+    runtime.blend_space = std::move(space);
+    return true;
+}
+
+auto animation_controller_instance::matches_definition() const -> bool
+{
+    if(controller_->revision != bound_revision_ || controller_->layers.size() != layers_.size() ||
+       controller_->parameters.size() != values_.size())
     {
         return false;
     }
@@ -118,6 +190,7 @@ void animation_controller_instance::rebuild_preserving_state()
         bool started{};
         std::optional<float> weight_override;
         std::optional<animation_layer_blend_mode> blend_mode_override;
+        std::vector<noted_state> noted_states;
     };
     const auto get_state_name = [](const std::vector<std::string>& names, int state) -> std::string
     {
@@ -133,7 +206,7 @@ void animation_controller_instance::rebuild_preserving_state()
     }
     for(size_t i = 0; i < layers_.size() && i < layer_names_.size(); ++i)
     {
-        const auto& layer = layers_[i];
+        auto& layer = layers_[i];
         const auto& names = state_names_[i];
         kept_layers.push_back({layer_names_[i],
                                get_state_name(names, layer.current_state),
@@ -142,7 +215,8 @@ void animation_controller_instance::rebuild_preserving_state()
                                layer.measured_time,
                                layer.started,
                                layer.weight_override,
-                               layer.blend_mode_override});
+                               layer.blend_mode_override,
+                               std::move(layer.noted_states)});
     }
     stale_layer_count_ = std::max(stale_layer_count_, layers_.size());
 
@@ -158,17 +232,20 @@ void animation_controller_instance::rebuild_preserving_state()
             values_[size_t(index)] = value;
         }
     }
-    for(const auto& kept : kept_layers)
+    for(size_t i = 0; i < kept_layers.size(); ++i)
     {
+        auto& kept = kept_layers[i];
         const int layer_index = controller_->find_layer(kept.name);
         if(layer_index < 0)
         {
+            note_states_left(i, kept.noted_states);
             continue;
         }
         const auto& def = controller_->layers[size_t(layer_index)];
         auto& layer = layers_[size_t(layer_index)];
         layer.weight_override = kept.weight_override;
         layer.blend_mode_override = kept.blend_mode_override;
+        layer.noted_states = std::move(kept.noted_states);
         const int current = kept.started ? find_animation_state(def, kept.current) : -1;
         if(current < 0)
         {
@@ -192,8 +269,9 @@ void animation_controller_instance::adopt_playing_motion(animation_player& playe
     auto& layer = layers_[layer_index];
     layer.motion_check_pending = false;
     const auto& player_layers = player.get_layers();
-    if(!layer.started || layer_index >= player_layers.size())
+    if(!layer.started || layer_index >= player_layers.size() || !player_layers[layer_index].has_motion())
     {
+        // A layer that plays nothing has no motion to keep: the update starts it again.
         return;
     }
     const auto& player_layer = player_layers[layer_index];
@@ -201,7 +279,8 @@ void animation_controller_instance::adopt_playing_motion(animation_player& playe
     if(crossfading && layer.next_state < 0)
     {
         // The crossfade's destination is gone: settle on the current state where it is.
-        enter_state(player, layer_index, layer.current_state, 0.0f, float(player_layer.current_state.state.get_progress()), false);
+        const float progress = float(player_layer.current_state.state.get_progress());
+        show_state(player, layer_index, layer.current_state, 0.0f, progress, false);
         return;
     }
     const int shown = crossfading ? layer.next_state : layer.current_state;
@@ -215,7 +294,7 @@ void animation_controller_instance::adopt_playing_motion(animation_player& playe
     bool same_motion = playing.loop == state_def.loop;
     if(state_def.motion == animation_motion_type::clip)
     {
-        same_motion = same_motion && !playing.blend_space && playing.clip == state_def.clip;
+        same_motion = same_motion && !playing.blend_space && playing.clip == runtime.clip;
     }
     else
     {
@@ -228,7 +307,7 @@ void animation_controller_instance::adopt_playing_motion(animation_player& playe
     }
     if(!same_motion)
     {
-        enter_state(player, layer_index, shown, 0.0f, playing.get_progress(), false);
+        player.replace_motion(layer_index, crossfading, runtime.clip, runtime.blend_space, state_def.loop);
     }
 }
 
@@ -287,7 +366,7 @@ void animation_controller_instance::build_runtime()
         {
             const auto& state_def = def.states[state_index];
             auto& state = layer.states[state_index];
-            state.blend_space = make_blend_space(state_def);
+            resolve_motion(state_def, state);
             state.parameter_x = controller_->find_parameter(state_def.parameter_x);
             state.parameter_y = controller_->find_parameter(state_def.parameter_y);
             state.speed_parameter = controller_->find_parameter(state_def.speed_parameter);
@@ -336,8 +415,10 @@ void animation_controller_instance::reset_values()
 void animation_controller_instance::reset()
 {
     reset_values();
-    for(auto& layer : layers_)
+    for(size_t layer_index = 0; layer_index < layers_.size(); ++layer_index)
     {
+        auto& layer = layers_[layer_index];
+        note_states_left(layer_index, layer.noted_states);
         layer.current_state = -1;
         layer.next_state = -1;
         layer.transition = -1;
@@ -362,9 +443,8 @@ void animation_controller_instance::update(animation_player& player,
     {
         return;
     }
-    if(controller_->revision != bound_revision_ || !matches_definition_shape())
+    if(!matches_definition())
     {
-        // Edited in place: runtime indices may point past the edited lists.
         rebuild_preserving_state();
     }
     apply_curves(player);
@@ -383,6 +463,7 @@ void animation_controller_instance::update(animation_player& player,
         {
             continue;
         }
+        layer.stopped = false;
         if(def.states.empty())
         {
             if(layer.started)
@@ -422,7 +503,7 @@ void animation_controller_instance::update(animation_player& player,
                     !is_empty_state(controller_->layers[layer_index].states[size_t(layer.current_state)]))
             {
                 // Something outside the controller cleared the layer: resume the current state.
-                enter_state(player, layer_index, layer.current_state, 0.0f, 0.0f, false);
+                show_state(player, layer_index, layer.current_state, 0.0f, 0.0f, false);
             }
             else
             {
@@ -430,6 +511,10 @@ void animation_controller_instance::update(animation_player& player,
             }
         }
         push_state_inputs(player, layer_index);
+    }
+    for(size_t layer_index = 0; layer_index < layers_.size(); ++layer_index)
+    {
+        note_state_changes(player, layer_index);
     }
     // A trigger fires one transition per layer that tests it, then resets.
     for(const int parameter : consumed_triggers_)
@@ -446,6 +531,7 @@ void animation_controller_instance::sync(const animation_player& player)
         if(layers_[layer_index].started)
         {
             track_transition_completion(player, layer_index);
+            note_state_changes(player, layer_index);
         }
     }
 }
@@ -476,6 +562,17 @@ void animation_controller_instance::enter_state(animation_player& player,
                                                 float start_progress,
                                                 bool phase_sync)
 {
+    show_state(player, layer_index, state, duration, start_progress, phase_sync);
+    layers_[layer_index].entered_state = state;
+}
+
+void animation_controller_instance::show_state(animation_player& player,
+                                               size_t layer_index,
+                                               int state,
+                                               float duration,
+                                               float start_progress,
+                                               bool phase_sync)
+{
     auto& layer = layers_[layer_index];
     const auto& def = controller_->layers[layer_index];
     if(state < 0 || size_t(state) >= def.states.size())
@@ -500,7 +597,7 @@ void animation_controller_instance::enter_state(animation_player& player,
 
     if(state_def.motion == animation_motion_type::clip)
     {
-        player.play_clip(layer_index, state_def.clip, params);
+        player.play_clip(layer_index, state_runtime.clip, params);
     }
     else
     {
@@ -601,6 +698,94 @@ void animation_controller_instance::track_transition_completion(const animation_
         layer.measured_state = layer.current_state;
         layer.measured_time = player_layers[layer_index].current_state.state.get_cycle_position();
     }
+}
+
+void animation_controller_instance::hear_state_events(bool heard)
+{
+    if(hears_state_events_ == heard)
+    {
+        return;
+    }
+    hears_state_events_ = heard;
+    if(!heard)
+    {
+        state_events_.clear();
+        for(auto& layer : layers_)
+        {
+            layer.noted_states.clear();
+        }
+    }
+}
+
+auto animation_controller_instance::hears_state_events() const -> bool
+{
+    return hears_state_events_;
+}
+
+auto animation_controller_instance::has_state_events() const -> bool
+{
+    return !state_events_.empty();
+}
+
+auto animation_controller_instance::take_state_events() -> std::vector<animation_state_event>
+{
+    return std::exchange(state_events_, {});
+}
+
+void animation_controller_instance::note_state_changes(const animation_player& player, size_t layer_index)
+{
+    auto& layer = layers_[layer_index];
+    const int entered_state = std::exchange(layer.entered_state, -1);
+    if(!hears_state_events_)
+    {
+        return;
+    }
+    const bool is_playing = layer.started && !layer.stopped;
+    const int current_state = is_playing ? layer.current_state : -1;
+    const int next_state = is_playing ? layer.next_state : -1;
+    const std::string& current = get_state_name(layer_index, current_state);
+    const std::string& next = get_state_name(layer_index, next_state);
+    const std::string& entered = get_state_name(layer_index, entered_state);
+    const bool shows_left_states = is_fading_out(player, layer_index);
+
+    std::erase_if(layer.noted_states,
+                  [&](const noted_state& noted)
+                  {
+                      const bool still_plays =
+                          (shows_left_states || noted.name == current || noted.name == next) && noted.name != entered;
+                      if(!still_plays)
+                      {
+                          state_events_.push_back({false, layer_index, noted.name, noted.tag});
+                      }
+                      return !still_plays;
+                  });
+
+    for(const int state : {current_state, next_state})
+    {
+        const std::string& name = get_state_name(layer_index, state);
+        const bool is_noted = std::any_of(layer.noted_states.begin(),
+                                          layer.noted_states.end(),
+                                          [&](const noted_state& noted)
+                                          {
+                                              return noted.name == name;
+                                          });
+        if(name.empty() || is_noted)
+        {
+            continue;
+        }
+        const std::string& tag = controller_->layers[layer_index].states[size_t(state)].tag;
+        layer.noted_states.push_back({name, tag});
+        state_events_.push_back({true, layer_index, name, tag});
+    }
+}
+
+void animation_controller_instance::note_states_left(size_t layer_index, std::vector<noted_state>& states)
+{
+    for(auto& state : states)
+    {
+        state_events_.push_back({false, layer_index, std::move(state.name), std::move(state.tag)});
+    }
+    states.clear();
 }
 
 void animation_controller_instance::evaluate_transitions(animation_player& player, size_t layer_index)
@@ -1123,7 +1308,6 @@ auto animation_controller_instance::cross_fade(size_t layer_index,
     layer.pending_state = state;
     layer.pending_duration = std::isfinite(duration) ? std::max(0.0f, duration) : 0.0f;
     layer.pending_offset = std::isfinite(normalized_time) ? normalized_time : 0.0f;
-    layer.stopped = false;
     return true;
 }
 

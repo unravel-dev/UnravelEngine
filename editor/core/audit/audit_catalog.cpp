@@ -48,6 +48,16 @@ auto make_rules() -> std::vector<rule>
                     "Open the controller in the Animation Controller window and correct what the issue names.",
                     {},
                     false});
+    list.push_back({rules::CLIP_OVERRIDE_UNUSED,
+                    "Clip Override Changes Nothing",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::scenes,
+                    "An Animation component's Clip Overrides replace a clip its controller does not play, or replace "
+                    "one clip twice: the character plays the controller's clip or the first replacement.",
+                    "Select the entity and pick a clip of the controller for the override, or remove the override.",
+                    {},
+                    false});
     list.push_back({rules::JOINT_PROBLEM,
                     "Joint Cannot Be Made",
                     severity::error,

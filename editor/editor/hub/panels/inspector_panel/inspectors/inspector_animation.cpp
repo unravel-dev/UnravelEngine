@@ -7,9 +7,11 @@
 #include <engine/animation/animation_humanoid.h>
 #include <engine/animation/animation_player.h>
 #include <engine/animation/ecs/components/animation_component.h>
+#include <engine/animation/ecs/components/animation_listeners.h>
 #include <engine/animation/ecs/systems/animation_system.h>
 #include <engine/play_mode.h>
 #include <engine/rendering/ecs/components/model_component.h>
+#include <engine/scripting/ecs/components/script_component.h>
 
 #include <imgui/imgui.h>
 #include <imgui/imgui_internal.h>
@@ -985,14 +987,77 @@ void inspector_animation_component::draw_retarget_section(rtti::context& ctx, an
     ImGui::PopID();
 }
 
+namespace
+{
+constexpr const char* ANIMATION_CLIP_OVERRIDES_ROW = "clip_overrides";
+constexpr const char* ANIMATION_ROOT_MOTION_ROW = "apply_root_motion";
+
+/// The Clip row of the override at @p index.
+auto get_clip_override_row(size_t index) -> std::string
+{
+    return std::string(ANIMATION_CLIP_OVERRIDES_ROW) + "." + get_list_element_row(index) + ".clip";
+}
+
+/// An override's Clip is picked among the controller's clips, and one that changes nothing says so there.
+void add_clip_override_notes(const animation_component& data, row_notes& notes)
+{
+    const auto controller = data.get_clip_overrides().empty() ? nullptr : get_loaded_controller(data, false);
+    if(!controller)
+    {
+        return;
+    }
+    const auto controller_clips =
+        std::make_shared<const std::vector<asset_handle<animation_clip>>>(get_controller_clips(*controller));
+    const auto get_fit = [controller_clips](const std::string& key) -> asset_fit
+    {
+        const bool is_played = std::any_of(controller_clips->begin(),
+                                           controller_clips->end(),
+                                           [&](const asset_handle<animation_clip>& clip)
+                                           {
+                                               return clip.id() == key;
+                                           });
+        return is_played ? asset_fit{asset_fit::state::fits, "The controller plays it."}
+                         : asset_fit{asset_fit::state::unfit, "The controller does not play it."};
+    };
+    for(size_t index = 0; index < data.get_clip_overrides().size(); ++index)
+    {
+        notes.set_fit_rule(get_clip_override_row(index), {"Controller Clips", get_fit});
+    }
+    for(auto& problem : find_clip_override_problems(*controller_clips, data.get_clip_overrides()))
+    {
+        row_note note;
+        note.text = std::move(problem.text);
+        notes.add(get_clip_override_row(problem.index), std::move(note));
+    }
+}
+
+/// Apply Root Motion says when a script takes the motion, and warns when a script waits for motion that is off.
+void add_root_motion_notes(animation_component& data, row_notes& notes)
+{
+    if(!is_receiver_marked<takes_root_motion>(data.get_owner()))
+    {
+        return;
+    }
+    row_note note;
+    note.is_warning = !data.get_apply_root_motion();
+    note.text = note.is_warning ? "A script overrides OnRootMotion, which is called only while this is on."
+                                : "A script overrides OnRootMotion, so in play it moves the entity by the root motion.";
+    notes.add(ANIMATION_ROOT_MOTION_ROW, std::move(note));
+}
+} // namespace
+
 auto inspector_animation_component::inspect(rtti::context& ctx,
                                             entt::meta_any& var,
                                             const meta_any_proxy& var_proxy,
                                             const var_info& info,
                                             const entt::meta_custom& custom) -> inspect_result
 {
-    auto result = inspect_var_properties(ctx, var, var_proxy, info, custom);
     auto& data = var.cast<animation_component&>();
+    row_notes notes(var.base().data());
+    add_clip_override_notes(data, notes);
+    add_root_motion_notes(data, notes);
+    notes.draw_summary(var.type());
+    auto result = inspect_var_properties(ctx, var, var_proxy, info, custom);
     ImGui::PushID("animation_player_section");
     draw_player_section(ctx, data);
     ImGui::PopID();

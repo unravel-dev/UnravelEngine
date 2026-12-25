@@ -29,6 +29,7 @@
 #include <serialization/associative_archive.h>
 #include <serialization/binary_archive.h>
 #include <engine/animation/animation_player.h>
+#include <engine/animation/ecs/components/animation_component.h>
 #include <engine/threading/threader.h>
 #include <uuid/uuid.h>
 
@@ -4414,6 +4415,408 @@ void test_controller_numbers_do_not_set_booleans()
     check(rig.instance.get_int("Crouch") == 1 && rig.instance.get_float("Crouch") == 1.0f, "a bool reads as 1 when on");
 }
 
+/// The events noted since the last call, as "+State" and "-State" in order; a layer above the base shows its index.
+auto take_state_news(controller_rig& rig) -> std::string
+{
+    std::string news;
+    for(const auto& event : rig.instance.take_state_events())
+    {
+        news += news.empty() ? "" : " ";
+        news += event.is_enter ? "+" : "-";
+        news += event.state;
+        news += event.layer > 0 ? "@" + std::to_string(event.layer) : "";
+    }
+    return news;
+}
+
+/// Steps the rig as the animation system does for a controller whose states are heard.
+void step_heard(controller_rig& rig, float dt)
+{
+    rig.step(dt);
+    rig.instance.sync(rig.player);
+}
+
+/// A rig whose base layer goes from Idle to Walk and back in crossfades of 0.3 s, on the bool Go.
+void make_go_rig(controller_rig& rig)
+{
+    rig.controller->parameters = {make_parameter("Go", animation_parameter_type::bool_value)};
+    rig.layer().states = {make_clip_state("Idle", make_constant_clip(0.0f, 1.0f)),
+                          make_clip_state("Walk", make_constant_clip(10.0f, 1.0f))};
+    rig.layer().states[1].tag = "Moving";
+    const animation_condition_def starts{"Go", animation_condition_mode::is_true, 0.0f};
+    const animation_condition_def ends{"Go", animation_condition_mode::is_false, 0.0f};
+    rig.layer().transitions = {make_transition("Idle", "Walk", {starts}, 0.3f),
+                               make_transition("Walk", "Idle", {ends}, 0.3f)};
+}
+
+void test_controller_tells_the_states_it_enters_and_leaves()
+{
+    std::printf("test_controller_tells_the_states_it_enters_and_leaves\n");
+    controller_rig rig;
+    make_go_rig(rig);
+    rig.instance.hear_state_events(true);
+    rig.start();
+    step_heard(rig, 0.1f);
+    check(take_state_news(rig) == "+Idle", "the default state is entered when the controller starts");
+    step_heard(rig, 0.1f);
+    check(!rig.instance.has_state_events(), "a state that goes on tells nothing");
+
+    rig.instance.set_bool("Go", true);
+    step_heard(rig, 0.1f);
+    const auto events = rig.instance.take_state_events();
+    require(events.size() == 1, "one event when a crossfade starts");
+    check(events[0].is_enter && events[0].state == "Walk" && events[0].tag == "Moving" && events[0].layer == 0,
+          "the crossfade's target is entered at its start, with its tag and layer");
+    step_heard(rig, 0.1f);
+    check(!rig.instance.has_state_events(), "nothing more while it runs");
+    step_heard(rig, 0.15f);
+    check(take_state_news(rig) == "-Idle", "the source is left in the step that ends the crossfade");
+}
+
+void test_controller_tells_an_interrupted_crossfade()
+{
+    std::printf("test_controller_tells_an_interrupted_crossfade\n");
+    controller_rig rig;
+    make_go_rig(rig);
+    rig.layer().transitions[0].interruptible = true;
+    rig.instance.hear_state_events(true);
+    rig.start();
+    step_heard(rig, 0.1f);
+    rig.instance.set_bool("Go", true);
+    step_heard(rig, 0.1f);
+    take_state_news(rig);
+    rig.instance.set_bool("Go", false);
+    step_heard(rig, 0.1f);
+    check(take_state_news(rig) == "-Idle +Idle", "a state entered again while it fades out is left first");
+    step_heard(rig, 0.4f);
+    check(take_state_news(rig) == "-Walk", "then the state that was cut short is left");
+}
+
+void test_controller_tells_scripted_changes()
+{
+    std::printf("test_controller_tells_scripted_changes\n");
+    controller_rig rig;
+    make_go_rig(rig);
+    rig.instance.hear_state_events(true);
+    rig.start();
+    step_heard(rig, 0.1f);
+    take_state_news(rig);
+
+    rig.instance.play_state(0, "Idle", 0.0f);
+    step_heard(rig, 0.1f);
+    check(take_state_news(rig) == "-Idle +Idle", "a state a script starts over is left and entered");
+    rig.instance.play_state(0, "Walk", 0.0f);
+    step_heard(rig, 0.1f);
+    check(take_state_news(rig) == "-Idle +Walk", "a cut leaves one state and enters the other");
+
+    rig.instance.stop_layer(0);
+    rig.player.clear(0);
+    step_heard(rig, 0.1f);
+    check(take_state_news(rig) == "-Walk", "a stopped layer leaves its state");
+    step_heard(rig, 0.1f);
+    check(!rig.instance.has_state_events(), "and tells nothing while it rests");
+    rig.instance.play_state(0, "Walk", 0.0f);
+    rig.instance.sync(rig.player);
+    check(!rig.instance.has_state_events(), "a state asked for is not entered before the update");
+    step_heard(rig, 0.1f);
+    check(take_state_news(rig) == "+Walk", "the update enters it");
+}
+
+void test_controller_tells_a_layer_that_fades_out()
+{
+    std::printf("test_controller_tells_a_layer_that_fades_out\n");
+    controller_rig rig;
+    make_go_rig(rig);
+    auto& upper = rig.controller->layers.emplace_back();
+    upper.name = "Upper";
+    upper.states = {animation_state_def{}, make_clip_state("Attack", make_constant_clip(5.0f, 1.0f))};
+    upper.states[0].name = "Rest";
+    const animation_condition_def starts{"Go", animation_condition_mode::is_true, 0.0f};
+    const animation_condition_def ends{"Go", animation_condition_mode::is_false, 0.0f};
+    upper.transitions = {make_transition("Rest", "Attack", {starts}, 0.0f),
+                         make_transition("Attack", "Rest", {ends}, 0.3f)};
+    rig.controller->layers[0].transitions.clear();
+    rig.instance.hear_state_events(true);
+    rig.start();
+    step_heard(rig, 0.1f);
+    rig.instance.set_bool("Go", true);
+    step_heard(rig, 0.1f);
+    check(take_state_news(rig) == "+Idle +Rest@1 -Rest@1 +Attack@1", "an empty state is left at once");
+
+    rig.instance.set_bool("Go", false);
+    step_heard(rig, 0.1f);
+    check(take_state_news(rig) == "+Rest@1", "the empty state is entered when the layer starts to fade out");
+    step_heard(rig, 0.1f);
+    check(!rig.instance.has_state_events(), "the state that fades out is not left while it shows");
+    step_heard(rig, 0.15f);
+    check(take_state_news(rig) == "-Attack@1", "it is left in the step that ends the fade");
+
+    rig.instance.set_bool("Go", true);
+    step_heard(rig, 0.1f);
+    rig.instance.set_bool("Go", false);
+    step_heard(rig, 0.1f);
+    take_state_news(rig);
+    rig.instance.set_bool("Go", true);
+    step_heard(rig, 0.1f);
+    check(take_state_news(rig) == "-Attack@1 -Rest@1 +Attack@1", "one entered again while it fades out is left first");
+}
+
+void test_controller_tells_states_across_edits()
+{
+    std::printf("test_controller_tells_states_across_edits\n");
+    controller_rig rig;
+    make_go_rig(rig);
+    auto& upper = rig.controller->layers.emplace_back();
+    upper.name = "Upper";
+    upper.states = {make_clip_state("Wave", make_constant_clip(5.0f, 1.0f))};
+    rig.instance.hear_state_events(true);
+    rig.start();
+    step_heard(rig, 0.1f);
+    check(take_state_news(rig) == "+Idle +Wave@1", "every layer tells its own");
+
+    ++rig.controller->revision;
+    step_heard(rig, 0.1f);
+    check(!rig.instance.has_state_events(), "an edit that keeps the states tells nothing");
+    rig.controller->layers.pop_back();
+    ++rig.controller->revision;
+    step_heard(rig, 0.1f);
+    check(take_state_news(rig) == "-Wave@1", "a layer the edit removed leaves its state");
+    rig.instance.bind(nullptr);
+    check(take_state_news(rig) == "-Idle", "a controller that goes leaves its states");
+}
+
+void test_controller_notes_nothing_unheard()
+{
+    std::printf("test_controller_notes_nothing_unheard\n");
+    controller_rig rig;
+    make_go_rig(rig);
+    rig.start();
+    step_heard(rig, 0.1f);
+    rig.instance.set_bool("Go", true);
+    step_heard(rig, 0.4f);
+    check(!rig.instance.has_state_events(), "nothing is noted while nobody hears");
+    rig.instance.hear_state_events(true);
+    step_heard(rig, 0.1f);
+    check(take_state_news(rig) == "+Walk", "what plays when the hearing starts counts as entered then");
+    rig.instance.set_bool("Go", false);
+    rig.step(0.1f);
+    rig.instance.hear_state_events(false);
+    check(!rig.instance.has_state_events(), "and its end drops what was not taken");
+}
+
+/// The handle of the clip that the state @p index of the base layer names.
+auto get_named_clip(controller_rig& rig, size_t index) -> asset_handle<animation_clip>
+{
+    return rig.layer().states[index].clip;
+}
+
+void test_clip_replacements_play_in_place_of_the_controllers()
+{
+    std::printf("test_clip_replacements_play_in_place_of_the_controllers\n");
+    controller_rig rig;
+    make_go_rig(rig);
+    const auto limp = make_clip_handle(make_constant_clip(20.0f, 1.0f));
+    rig.instance.set_clip_overrides({{get_named_clip(rig, 1), limp}});
+    rig.start();
+    rig.instance.set_bool("Go", true);
+    rig.step(0.1f);
+    rig.step(0.1f);
+    auto frame = rig.step(0.4f);
+    check(rig.state() == "Walk", "the state keeps its name");
+    check_near(frame.nodes[0].get_position().x, 20.0f, 1e-3f, "and plays the clip set before the controller started");
+    check(rig.instance.get_played_clip(get_named_clip(rig, 1)) == limp &&
+              rig.instance.get_played_clip(get_named_clip(rig, 0)) == get_named_clip(rig, 0),
+          "a clip without a replacement plays itself");
+
+    rig.instance.set_clip_overrides({{get_named_clip(rig, 1), {}}});
+    frame = rig.step(0.1f);
+    check_near(frame.nodes[0].get_position().x, 10.0f, 1e-3f, "one without a replacement is no override");
+    ++rig.controller->revision;
+    rig.instance.set_clip_overrides({{get_named_clip(rig, 1), limp}});
+    frame = rig.step(0.1f);
+    check_near(frame.nodes[0].get_position().x, 20.0f, 1e-3f, "one set with an edit of the controller plays");
+
+    auto other = std::make_shared<animation_controller>(*rig.controller);
+    rig.instance.bind(other);
+    frame = rig.step(0.1f);
+    check_near(frame.nodes[0].get_position().x, 20.0f, 1e-3f, "it stays when another controller is set");
+}
+
+void test_clip_replacement_keeps_the_position()
+{
+    std::printf("test_clip_replacement_keeps_the_position\n");
+    controller_rig rig;
+    rig.layer().states = {make_clip_state("Walk", make_linear_clip(0.0f, 1.0f, 1.0f)),
+                          make_clip_state("Run", make_linear_clip(0.0f, 1.0f, 1.0f))};
+    rig.instance.hear_state_events(true);
+    rig.start();
+    for(int i = 0; i < 5; ++i)
+    {
+        step_heard(rig, 0.1f);
+    }
+    take_state_news(rig);
+    const auto limp = make_clip_handle(make_linear_clip(100.0f, 101.0f, 2.0f));
+    const auto named = get_named_clip(rig, 0);
+    rig.instance.set_clip_overrides({{named, limp}});
+    auto frame = rig.step(0.0f);
+    check_near(frame.nodes[0].get_position().x, 100.5f, 1e-2f, "the other clip goes on from the same phase");
+    check(!rig.instance.has_state_events(), "the state is not entered again");
+
+    rig.step(0.2f);
+    rig.instance.set_clip_overrides({{named, limp}, {get_named_clip(rig, 1), limp}});
+    frame = rig.step(0.0f);
+    check_near(frame.nodes[0].get_position().x, 100.6f, 1e-2f, "one of a state that does not play shows nothing");
+    rig.instance.set_clip_overrides({});
+    frame = rig.step(0.0f);
+    check_near(frame.nodes[0].get_position().x, 0.6f, 1e-2f, "without it the controller's clip goes on");
+}
+
+void test_clip_replacement_keeps_the_loops()
+{
+    std::printf("test_clip_replacement_keeps_the_loops\n");
+    controller_rig rig;
+    rig.layer().states = {make_clip_state("Walk", make_constant_clip(0.0f, 1.0f)),
+                          make_clip_state("Rest", make_constant_clip(10.0f, 1.0f))};
+    auto after_two = make_transition("Walk", "Rest", {}, 0.0f);
+    after_two.has_exit_time = true;
+    after_two.exit_time = 2.0f;
+    rig.layer().transitions = {after_two};
+    rig.start();
+    for(int i = 0; i < 6; ++i)
+    {
+        rig.step(0.25f);
+    }
+    const float time_before = rig.instance.get_layer_status(0, rig.player).state_time;
+    rig.instance.set_clip_overrides({{get_named_clip(rig, 0), make_clip_handle(make_constant_clip(5.0f, 1.0f))}});
+    rig.step(0.0f);
+    check_near(rig.instance.get_layer_status(0, rig.player).state_time, time_before, 1e-3f, "the state time goes on");
+    for(int i = 0; i < 4; ++i)
+    {
+        rig.step(0.25f);
+    }
+    check(rig.state() == "Rest", "a transition due after two loops comes after two, not two more");
+}
+
+void test_clip_replacement_during_a_crossfade()
+{
+    std::printf("test_clip_replacement_during_a_crossfade\n");
+    controller_rig rig;
+    make_go_rig(rig);
+    rig.instance.hear_state_events(true);
+    rig.start();
+    step_heard(rig, 0.1f);
+    rig.instance.set_bool("Go", true);
+    step_heard(rig, 0.1f);
+    take_state_news(rig);
+    rig.instance.set_clip_overrides({{get_named_clip(rig, 1), make_clip_handle(make_constant_clip(20.0f, 1.0f))}});
+    auto frame = rig.step(0.0f);
+    check_near(frame.nodes[0].get_position().x, 20.0f / 3.0f, 1e-2f, "the crossfade goes on where it was");
+    check(rig.state() == "Idle" && !rig.instance.has_state_events(), "and its source is not left yet");
+    step_heard(rig, 0.1f);
+    step_heard(rig, 0.3f);
+    frame = rig.step(0.1f);
+    check_near(frame.nodes[0].get_position().x, 20.0f, 1e-3f, "the target ends on the replacement");
+    check(rig.state() == "Walk" && take_state_news(rig) == "-Idle", "and the source is left once");
+}
+
+void test_clip_replacement_of_blend_points()
+{
+    std::printf("test_clip_replacement_of_blend_points\n");
+    controller_rig rig;
+    rig.controller->parameters = {make_parameter("Speed", animation_parameter_type::float_value)};
+    animation_state_def move;
+    move.name = "Move";
+    move.motion = animation_motion_type::blend_1d;
+    move.parameter_x = "Speed";
+    move.points = {{make_clip_handle(make_constant_clip(0.0f, 1.0f)), {0.0f, 0.0f}},
+                   {make_clip_handle(make_constant_clip(10.0f, 1.0f)), {1.0f, 0.0f}}};
+    rig.layer().states = {move};
+    rig.start();
+    rig.instance.set_float("Speed", 0.5f);
+    auto frame = rig.step(0.1f);
+    check_near(frame.nodes[0].get_position().x, 5.0f, 1e-3f, "the blend of the controller's clips");
+    const auto run = rig.layer().states[0].points[1].clip;
+    rig.instance.set_clip_overrides({{run, make_clip_handle(make_constant_clip(30.0f, 1.0f))}});
+    frame = rig.step(0.1f);
+    check_near(frame.nodes[0].get_position().x, 15.0f, 1e-3f, "one point plays the replacement");
+    rig.instance.set_float("Speed", 1.0f);
+    frame = rig.step(0.1f);
+    check_near(frame.nodes[0].get_position().x, 30.0f, 1e-3f, "and the parameters still reach the blend");
+}
+
+void test_clip_replacement_after_a_stop()
+{
+    std::printf("test_clip_replacement_after_a_stop\n");
+    controller_rig rig;
+    make_go_rig(rig);
+    rig.start();
+    rig.step(0.1f);
+    rig.instance.stop_layer(0);
+    rig.player.clear(0);
+    rig.instance.set_clip_overrides({{get_named_clip(rig, 0), make_clip_handle(make_constant_clip(20.0f, 1.0f))}});
+    rig.step(0.1f);
+    check(!rig.player.get_layers()[0].has_motion(), "a swap does not start a layer a script stopped");
+    rig.instance.play_state(0, "Idle", 0.0f);
+    auto frame = rig.step(0.1f);
+    check_near(frame.nodes[0].get_position().x, 20.0f, 1e-3f, "its next start plays the replacement");
+}
+
+void test_clip_replacement_problems_are_named()
+{
+    std::printf("test_clip_replacement_problems_are_named\n");
+    controller_rig rig;
+    make_go_rig(rig);
+    const auto name_clip = [](const std::string& key)
+    {
+        auto clip = make_clip_handle(make_constant_clip(0.0f, 1.0f));
+        clip.set_internal_ids(generate_uuid(), key);
+        return clip;
+    };
+    const auto walk = name_clip("app:/data/Walk.anim");
+    const auto limp = name_clip("app:/data/Limp.anim");
+    const auto swim = name_clip("app:/data/Swim.anim");
+    rig.layer().states[1].clip = walk;
+    rig.layer().states.push_back(rig.layer().states[1]);
+    const auto clips = get_controller_clips(*rig.controller);
+    check(clips.size() == 2, "a clip two states play is listed once");
+    check(find_clip_override_problems(clips, {{walk, limp}, {walk, {}}, {{}, limp}}).empty(),
+          "an override that replaces a clip and unfinished ones are fine");
+    using problems = std::vector<animation_clip_override_problem>;
+    check(find_clip_override_problems(clips, {{walk, limp}, {swim, limp}}) ==
+              problems{{1, "The controller does not play Swim, so its override changes nothing."}},
+          "a clip the controller does not play is named");
+    check(find_clip_override_problems(clips, {{walk, limp}, {walk, swim}}) ==
+              problems{{1, "Another override replaces Walk already, so Swim is not played."}},
+          "and so is a second override of one clip");
+}
+
+void test_one_clip_override_is_set_and_taken_away()
+{
+    std::printf("test_one_clip_override_is_set_and_taken_away\n");
+    const auto walk = make_clip_handle(make_constant_clip(0.0f, 1.0f));
+    const auto run = make_clip_handle(make_constant_clip(1.0f, 1.0f));
+    const auto limp = make_clip_handle(make_constant_clip(2.0f, 1.0f));
+    animation_component animation;
+    animation.set_clip_override(walk, limp);
+    animation.set_clip_override(walk, limp);
+    animation.set_clip_override(run, limp);
+    check(animation.get_clip_overrides() == std::vector<animation_clip_override>{{walk, limp}, {run, limp}},
+          "each clip has one override");
+    animation.set_clip_override(walk, run);
+    check(animation.get_clip_overrides().size() == 2 && animation.get_played_clip(walk) == run,
+          "a second one for the clip replaces it");
+    animation.set_clip_override(walk, {});
+    animation.set_clip_override({}, limp);
+    check(animation.get_clip_overrides() == std::vector<animation_clip_override>{{run, limp}},
+          "an empty replacement takes it away, and an empty clip has none");
+
+    // A list written by hand may name a clip twice.
+    animation.set_clip_overrides({{walk, limp}, {walk, run}});
+    animation.set_clip_override(walk, {});
+    check(animation.get_clip_overrides().empty() && animation.get_played_clip(walk) == walk,
+          "every override of the clip goes");
+}
+
 void run_animation_suite(rtti::context& ctx)
 {
     g_pool = ctx.get_cached<threader>().pool.get();
@@ -4511,6 +4914,20 @@ void run_animation_suite(rtti::context& ctx)
     RUN_CASE(test_controller_keeps_script_layer_weight_and_reload_state());
     RUN_CASE(test_controller_setters_respect_parameter_types());
     RUN_CASE(test_controller_survives_binary_archives());
+    RUN_CASE(test_controller_tells_the_states_it_enters_and_leaves());
+    RUN_CASE(test_controller_tells_an_interrupted_crossfade());
+    RUN_CASE(test_controller_tells_scripted_changes());
+    RUN_CASE(test_controller_tells_a_layer_that_fades_out());
+    RUN_CASE(test_controller_tells_states_across_edits());
+    RUN_CASE(test_controller_notes_nothing_unheard());
+    RUN_CASE(test_clip_replacements_play_in_place_of_the_controllers());
+    RUN_CASE(test_clip_replacement_keeps_the_position());
+    RUN_CASE(test_clip_replacement_keeps_the_loops());
+    RUN_CASE(test_clip_replacement_during_a_crossfade());
+    RUN_CASE(test_clip_replacement_of_blend_points());
+    RUN_CASE(test_clip_replacement_after_a_stop());
+    RUN_CASE(test_clip_replacement_problems_are_named());
+    RUN_CASE(test_one_clip_override_is_set_and_taken_away());
 
     g_pool = nullptr;
 }

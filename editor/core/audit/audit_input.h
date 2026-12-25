@@ -404,6 +404,8 @@ struct document_scan
     std::vector<entity_problem> joints;
     /// The bodies nothing can collide with, with why (find_body_shape_problem).
     std::vector<entity_problem> bodies_without_shape;
+    /// The Animation components with Clip Overrides that change nothing, with why (find_clip_override_problems).
+    std::vector<entity_problem> unused_clip_overrides;
     /// The Video Players whose Audio Source entity plays no sound, with why.
     std::vector<entity_problem> silent_video_audio;
     std::vector<feature_use> features;

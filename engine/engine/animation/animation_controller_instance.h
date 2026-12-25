@@ -27,6 +27,17 @@ struct animation_skeleton_desc
 };
 
 /**
+ * @brief A state that a layer of a controller entered or left (animation_controller_instance::hear_state_events).
+ */
+struct animation_state_event
+{
+    bool is_enter{};
+    size_t layer{};
+    std::string state;
+    std::string tag;
+};
+
+/**
  * @brief Runtime of one animation_controller on one entity: parameter values, the active state
  * and transition of every layer, and the player calls that realise them.
  *
@@ -74,6 +85,29 @@ public:
     void bind(const std::shared_ptr<const animation_controller>& controller);
     auto get_controller() const -> const std::shared_ptr<const animation_controller>&;
     auto is_bound() const -> bool;
+
+    /**
+     * @brief The clips played in place of the definition's. They stay when another definition is bound. A playing
+     * state whose clip this changes goes on at its position with the other clip.
+     */
+    void set_clip_overrides(const std::vector<animation_clip_override>& overrides);
+    auto get_clip_overrides() const -> const std::vector<animation_clip_override>&;
+    /// What is played where the definition names @p clip: its replacement, or the clip itself.
+    auto get_played_clip(const asset_handle<animation_clip>& clip) const -> const asset_handle<animation_clip>&;
+
+    /**
+     * @brief Whether someone is told which states the layers enter and leave. Off by default: nothing is noted then.
+     *
+     * A layer enters a state when it starts to play it, at the start of a crossfade to it, and leaves it when it plays
+     * it no more: once the crossfade from it, or the fade out of the layer, is done or cut short, or the controller
+     * goes. A state that is entered again while it plays is left first. The states a layer plays when this turns on
+     * count as entered then.
+     */
+    void hear_state_events(bool heard);
+    auto hears_state_events() const -> bool;
+    auto has_state_events() const -> bool;
+    /// What was entered and left since the last call, in order.
+    auto take_state_events() -> std::vector<animation_state_event>;
 
     /**
      * @brief Parameters back to their defaults, layers back to their default states (entered on
@@ -143,10 +177,18 @@ public:
 private:
     struct state_runtime
     {
+        /// What the state plays, with the clip overrides in place.
+        asset_handle<animation_clip> clip;
         std::shared_ptr<blend_space_def> blend_space;
         int parameter_x{-1};
         int parameter_y{-1};
         int speed_parameter{-1};
+    };
+
+    struct noted_state
+    {
+        std::string name;
+        std::string tag;
     };
 
     struct transition_runtime
@@ -180,11 +222,19 @@ private:
         std::optional<animation_layer_blend_mode> blend_mode_override;
         /// Rebuilt after an edit: the next update checks the playing motion still is the state's.
         bool motion_check_pending{};
-        /// Stopped from a script; cross_fade / play_state start it again.
+        /// Stopped from a script, until the update enters the state cross_fade / play_state asked for.
         bool stopped{};
+        /// The state entered since the last note_state_changes, or -1: one that plays already is entered again.
+        int entered_state{-1};
+        /// The states noted as entered and not as left since, while someone hears the state events.
+        std::vector<noted_state> noted_states;
     };
 
     void build_runtime();
+    /// The blend space of a blend state, with the clip overrides in place; null for a clip state.
+    auto make_blend_space(const animation_state_def& def) const -> std::shared_ptr<blend_space_def>;
+    /// Gives @p runtime the clips the state plays now. Returns whether they changed.
+    auto resolve_motion(const animation_state_def& def, state_runtime& runtime) const -> bool;
     /// A float or int parameter's value as a number; 0 for an unknown index.
     auto read_number(int parameter) const -> float;
     /// Index of the named parameter when it has one of the given types, else -1.
@@ -196,24 +246,37 @@ private:
     void rebuild_preserving_state();
     /// Sets parameter values to the definition's defaults.
     void reset_values();
-    /// After a rebuild: keeps the player's motion when it still is the shown state's, else enters
-    /// the state again at its position without a crossfade.
+    /// After a rebuild or a change of the clip overrides: keeps the player's motion when it still is the shown
+    /// state's, else gives the playing state its own from the same position.
     void adopt_playing_motion(animation_player& player, size_t layer_index);
-    /// Whether the bound definition still has the lists the runtime was built for.
-    auto matches_definition_shape() const -> bool;
+    /// Whether the runtime was built for the bound definition as it is now. One edited in place may have other lists
+    /// than the runtime's indices point into.
+    auto matches_definition() const -> bool;
     void start_layer(animation_player& player, size_t layer_index);
+    /// Starts a state that the layer enters (hear_state_events).
     void enter_state(animation_player& player,
                      size_t layer_index,
                      int state,
                      float duration,
                      float start_progress,
                      bool phase_sync);
+    /// Puts a state's motion on the player. By itself it enters nothing: a state the layer is in already goes on so.
+    void show_state(animation_player& player,
+                    size_t layer_index,
+                    int state,
+                    float duration,
+                    float start_progress,
+                    bool phase_sync);
     void resolve_mask(animation_player& player,
                       size_t layer_index,
                       uint64_t skeleton_version,
                       const skeleton_provider_t& skeleton);
     void apply_curves(const animation_player& player);
     void track_transition_completion(const animation_player& player, size_t layer_index);
+    /// Queues an event for every state the layer entered or left since the last call.
+    void note_state_changes(const animation_player& player, size_t layer_index);
+    /// Queues that the noted states were left, and forgets them.
+    void note_states_left(size_t layer_index, std::vector<noted_state>& states);
     void evaluate_transitions(animation_player& player, size_t layer_index);
     auto is_transition_ready(const animation_player& player, size_t layer_index, size_t transition_index) const -> bool;
     auto are_conditions_met(const animation_transition_def& def, const transition_runtime& runtime) const -> bool;
@@ -226,6 +289,9 @@ private:
     std::vector<parameter_value> values_;
     std::vector<uint32_t> curve_ids_;
     std::vector<layer_runtime> layers_;
+    std::vector<animation_clip_override> clip_overrides_;
+    bool hears_state_events_{};
+    std::vector<animation_state_event> state_events_;
     animation_skeleton_desc skeleton_;
     /// Triggers transitions consumed this update; cleared once every layer has seen them.
     std::vector<int> consumed_triggers_;

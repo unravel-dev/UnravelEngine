@@ -6,6 +6,7 @@
 #include <engine/animation/ecs/components/animation_component.h>
 #include <engine/assets/asset_manager.h>
 
+#include <algorithm>
 #include <cmath>
 
 namespace unravel
@@ -400,6 +401,35 @@ auto internal_m2n_animation_get_layer_count(entt::entity id) -> int
 
 } // namespace
 
+void internal_m2n_animation_set_clip_override(entt::entity id, hpp::uuid clip, hpp::uuid replacement)
+{
+    if(auto comp = safe_get_component<animation_component>(id))
+    {
+        auto& am = engine::context().get_cached<asset_manager>();
+        comp->set_clip_override(am.try_get_asset<animation_clip>(clip), am.try_get_asset<animation_clip>(replacement));
+    }
+}
+
+auto internal_m2n_animation_get_clip_override(entt::entity id, hpp::uuid clip) -> hpp::uuid
+{
+    auto comp = safe_get_component<animation_component>(id);
+    if(comp == nullptr)
+    {
+        return {};
+    }
+    auto& am = engine::context().get_cached<asset_manager>();
+    const hpp::uuid played = comp->get_played_clip(am.try_get_asset<animation_clip>(clip)).uid();
+    return played != clip ? played : hpp::uuid{};
+}
+
+void internal_m2n_animation_clear_clip_overrides(entt::entity id)
+{
+    if(auto comp = safe_get_component<animation_component>(id))
+    {
+        comp->set_clip_overrides({});
+    }
+}
+
 void register_animation_component_script_bindings()
 {
     APPLOG_TRACE("{}", __func__);
@@ -430,6 +460,12 @@ void register_animation_component_script_bindings()
                           script_internal_call(internal_m2n_animation_get_controller));
     reg.add_internal_call("internal_m2n_animation_set_controller",
                           script_internal_call(internal_m2n_animation_set_controller));
+    reg.add_internal_call("internal_m2n_animation_set_clip_override",
+                          script_internal_call(internal_m2n_animation_set_clip_override));
+    reg.add_internal_call("internal_m2n_animation_get_clip_override",
+                          script_internal_call(internal_m2n_animation_get_clip_override));
+    reg.add_internal_call("internal_m2n_animation_clear_clip_overrides",
+                          script_internal_call(internal_m2n_animation_clear_clip_overrides));
     reg.add_internal_call("internal_m2n_animation_set_float", script_internal_call(internal_m2n_animation_set_float));
     reg.add_internal_call("internal_m2n_animation_get_float", script_internal_call(internal_m2n_animation_get_float));
     reg.add_internal_call("internal_m2n_animation_set_int", script_internal_call(internal_m2n_animation_set_int));

@@ -472,6 +472,7 @@ auto apply_array_edit(entt::meta_sequence_container& view, const array_edit& edi
 /// </summary>
 //-----------------------------------------------------------------------------
 auto inspect_array_element(rtti::context& ctx,
+                           const void* array,
                            entt::meta_sequence_container& view,
                            std::size_t index,
                            const meta_any_proxy& var_proxy,
@@ -487,6 +488,8 @@ auto inspect_array_element(rtti::context& ctx,
     auto item_info = info;
     item_info.read_only |= element_index < state.readonly_count;
     const bool is_structure_editable = !item_info.read_only && state.is_resizeable;
+    const std::string element_row = get_list_element_row(index);
+    const current_row_scope element_scope(array, element_row, value.base().data());
 
     ImGui::PushID(element_index);
     // The body's frame is the first element's top edge.
@@ -497,8 +500,7 @@ auto inspect_array_element(rtti::context& ctx,
 
     // Track array index in property path
     auto& override_ctx = ctx.get_cached<prefab_override_context>();
-    const std::string array_index_segment = "[" + std::to_string(index) + "]";
-    override_ctx.push_segment(array_index_segment, array_index_segment);
+    override_ctx.push_segment(element_row, element_row);
 
     const meta_any_proxy value_proxy = make_array_element_proxy(var_proxy, value, index);
     array_element_row row{};
@@ -644,7 +646,8 @@ auto inspect_array(rtti::context& ctx,
             array_edit edit{};
             for(std::size_t i = 0; i < size; ++i)
             {
-                result |= inspect_array_element(ctx, view, i, var_proxy, info, custom, state, pairing, edit);
+                const void* array = var.base().data();
+                result |= inspect_array_element(ctx, array, view, i, var_proxy, info, custom, state, pairing, edit);
             }
 
             if(apply_array_edit(view, edit))

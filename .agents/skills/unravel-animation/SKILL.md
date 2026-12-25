@@ -78,6 +78,13 @@ spring bones.
   rebuilds by name and keeps the player's motion; a trigger fires one transition per layer
   that tests it and resets after every layer evaluated; exit time with a zero fraction (1.0,
   2.0) on a loop fires only on crossing k + exit.
+- States entered and left are noted by `animation_controller_instance` only while a script listens
+  (`hear_state_events`, from the marks in `engine/engine/animation/ecs/components/animation_listeners.h`): a state is
+  in from the start of its transition to the end of the crossfade away from it. The system notes on the pool and
+  `script_system` tells the scripts afterwards on the script thread.
+- Clip overrides (`animation_component::set_clip_overrides`) are resolved where a state's motion is made
+  (`resolve_motion`), blend points included. A change swaps the motion of the states in play at the same phase and
+  is no state event. Editor code that asks what a character plays goes through `get_played_clip`.
 - `animation_system` runs each group on the thread pool: the controller update, the pose and
   the root-motion move of every entity in it (a group writes only inside its own hierarchy).
   Bindings and the retarget skeleton key on `animation_system::get_skeleton_version`.
@@ -114,6 +121,7 @@ spring bones.
 | Humanoid roles | `engine/engine/animation/animation_humanoid.h` |
 | Systems | `engine/engine/animation/ecs/systems/animation_system.h`, `engine/engine/animation/ecs/systems/rig_system.h` |
 | Component | `engine/engine/animation/ecs/components/animation_component.h` |
+| State events and root motion to scripts | `engine/engine/scripting/ecs/systems/script_system.cpp` (`send_animation_news`) |
 | Clip import, root node | `editor/core/asset_compiler/importers/mesh/mesh_import_animation.cpp` |
 | Controller editor | `editor/editor/hub/panels/animation_panel/animation_panel.h` |
 | Clip timeline (events, curves) | `editor/editor/hub/panels/inspector_panel/inspectors/animation_clip_timeline.cpp` |
