@@ -24,6 +24,8 @@ SAMPLER2D(s_cloudNoise2D, 1);
 #define CLOUD_SHADOW_STEPS              12
 #define CLOUD_SHADOW_MIN_SUN_ELEVATION  0.05
 #define CLOUD_SHADOW_MAX_MARCH_THICKNESS 6.0
+// Optical depth past which the transmittance rounds to 0 in the 8-bit map: ln(2 * 255).
+#define CLOUD_SHADOW_OPAQUE_DEPTH       6.24
 
 void main()
 {
@@ -43,15 +45,20 @@ void main()
         {
             float march = min(u_cloud_thickness / light_dir.y, u_cloud_thickness * CLOUD_SHADOW_MAX_MARCH_THICKNESS);
             float step_size = march / float(CLOUD_SHADOW_STEPS);
+            float step_extinction = CLOUD_BASE_EXTINCTION * u_cloud_density * step_size;
             for(int i = 0; i < CLOUD_SHADOW_STEPS; i++)
             {
-                vec3 sp;
                 vec3 sample_pos = entry + light_dir * ((float(i) + 0.5) * step_size);
                 // Flat projection: the map is a plane at the layer base, so the height is flat.
                 float h = cloud_height_fraction(sample_pos);
-                optical_depth += cloud_sample_shape(s_cloudNoise, s_cloudNoise2D, sample_pos, h, sp) * step_size;
+                // The eroded density the view march draws: the base shape alone reaches far past the visible
+                // cloud, and the ground would be dark under a clear sun.
+                optical_depth += cloud_sample_density(s_cloudNoise, s_cloudNoise2D, sample_pos, h) * step_extinction;
+                if(optical_depth > CLOUD_SHADOW_OPAQUE_DEPTH)
+                {
+                    break;
+                }
             }
-            optical_depth *= CLOUD_BASE_EXTINCTION * u_cloud_density;
         }
         else
         {

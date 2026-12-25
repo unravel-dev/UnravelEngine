@@ -398,8 +398,8 @@ float cloud_erode(float density, float detail, float erode_strength, float heigh
 
 // Volumetric base shape (no detail) at a WORLD position with a given height fraction (radial
 // for the volumetric march, flat for the shadow map): the height profile, the weather
-// modulated threshold and the base noise. Used by the far light-march samples, the shadow
-// map, and as the first stage of the full sample.
+// modulated threshold and the base noise. Used by the far light-march samples and as the first
+// stage of the full sample.
 float cloud_sample_shape(sampler3D noise3d, sampler2D noise2d, vec3 world_pos, float height_fraction, out vec3 o_sp)
 {
     o_sp = vec3_splat(0.0);
@@ -422,7 +422,8 @@ float cloud_sample_shape(sampler3D noise3d, sampler2D noise2d, vec3 world_pos, f
     return cloud_shape_mask(base_noise, threshold, u_cloud_softness) * h_grad;
 }
 
-// Full normalized volumetric density [0,1]: shape eroded by the Worley detail octaves.
+// Full normalized volumetric density [0,1]: shape eroded by the Worley detail octaves. The view
+// march and the shadow map both read it, so a shadow has the outline of the cloud that casts it.
 float cloud_sample_density(sampler3D noise3d, sampler2D noise2d, vec3 world_pos, float height_fraction)
 {
     vec3 sp;
