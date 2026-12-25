@@ -68,6 +68,10 @@ bool enable_logging = false;
 constexpr float pose_write_epsilon = 0.009f;
 /// The same for a character: a slow walk or a slow platform would show anything larger, and one at rest moves by less.
 constexpr float character_write_epsilon = 1e-6f;
+/// Meters per second, and radians in a step, past which a kinematic body is placed at its new pose instead of moved
+/// there. Box3D moves its kinematic bodies no faster.
+constexpr float max_kinematic_speed = 400.0f;
+constexpr float max_kinematic_turn = 0.25f * SIMD_PI;
 /// Continuous collision starts once a step moves a body further than this share of its smallest extent.
 constexpr float ccd_threshold_share_of_extent = 0.5f;
 /// Meters: the smallest continuous collision threshold, so a sliver of a body still gets one.
@@ -1047,6 +1051,9 @@ struct rigidbody
     int collision_filter_group{};
     int collision_filter_mask{};
     unravel::contact_links links{};
+    /// Whether a sync has put the body where its transform says since it was made, changed kind or was enabled again.
+    /// Until one has, the pose the body holds is no place it moved from, so a kinematic body is placed at once.
+    bool placed{false};
 };
 
 struct character_controller
@@ -1090,6 +1097,68 @@ inline auto find_contact_links(entt::handle entity) -> unravel::contact_links*
     return nullptr;
 }
 
+#ifdef BULLET_MT
+using dynamics_world_base = btDiscreteDynamicsWorldMt;
+#else
+using dynamics_world_base = btDiscreteDynamicsWorld;
+#endif
+
+/**
+ * @brief A world that moves its kinematic bodies in the step, together with the dynamic ones.
+ *
+ * Contacts are solved where the step begins, at the speed that takes a kinematic body to its target. Solved at the
+ * target, they would count the way there twice: a lift would push its load ahead of itself.
+ */
+class dynamics_world_t final : public dynamics_world_base
+{
+public:
+    using dynamics_world_base::dynamics_world_base;
+
+    /// Has the next step move a kinematic body to a pose. Until then the body stands there already, which is where the
+    /// characters look for it.
+    void move_kinematic(btRigidBody& body, const btTransform& target)
+    {
+        moves_.push_back({&body, body.getWorldTransform(), target});
+        body.setInterpolationWorldTransform(body.getWorldTransform());
+        body.setWorldTransform(target);
+    }
+
+    void drop_kinematic_moves()
+    {
+        moves_.clear();
+    }
+
+protected:
+    /// Takes the speeds of the kinematic bodies, each from its interpolation pose to its world pose.
+    void saveKinematicState(btScalar time_step) override
+    {
+        dynamics_world_base::saveKinematicState(time_step);
+        for(const auto& move : moves_)
+        {
+            move.body->setWorldTransform(move.start);
+        }
+    }
+
+    void integrateTransforms(btScalar time_step) override
+    {
+        dynamics_world_base::integrateTransforms(time_step);
+        for(const auto& move : moves_)
+        {
+            move.body->setWorldTransform(move.target);
+            updateSingleAabb(move.body);
+        }
+    }
+
+private:
+    struct kinematic_move
+    {
+        btRigidBody* body{};
+        btTransform start;
+        btTransform target;
+    };
+    std::vector<kinematic_move> moves_;
+};
+
 struct world
 {
     // Declared before dynamics_world so it outlives the world (pair cache holds a raw ptr).
@@ -1099,7 +1168,7 @@ struct world
     std::shared_ptr<btConstraintSolver> solver;
     std::shared_ptr<btConstraintSolverPoolMt> solver_pool;
     std::shared_ptr<btDefaultCollisionConfiguration> collision_config;
-    std::shared_ptr<btDiscreteDynamicsWorld> dynamics_world;
+    std::shared_ptr<dynamics_world_t> dynamics_world;
 
     using contact_store = unravel::contact_graph<contact_manifold>;
     using contact_slot = contact_store::slot;
@@ -1810,20 +1879,20 @@ auto create_dynamics_world() -> bullet::world
     auto dispatcher = std::make_shared<btCollisionDispatcherMt>(collision_config.get());
     auto solver_pool = std::make_shared<btConstraintSolverPoolMt>(unravel::get_physics_worker_count());
     auto solver = std::make_shared<btSequentialImpulseConstraintSolverMt>();
-    world.dynamics_world = std::make_shared<btDiscreteDynamicsWorldMt>(dispatcher.get(),
-                                                                       broadphase.get(),
-                                                                       solver_pool.get(),
-                                                                       solver.get(),
-                                                                       collision_config.get());
+    world.dynamics_world = std::make_shared<dynamics_world_t>(dispatcher.get(),
+                                                              broadphase.get(),
+                                                              solver_pool.get(),
+                                                              solver.get(),
+                                                              collision_config.get());
     world.solver_pool = solver_pool;
 #else
 
     auto dispatcher = std::make_shared<btCollisionDispatcher>(collision_config.get());
     auto solver = std::make_shared<btSequentialImpulseConstraintSolver>();
-    world.dynamics_world = std::make_shared<btDiscreteDynamicsWorld>(dispatcher.get(),
-                                                                     broadphase.get(),
-                                                                     solver.get(),
-                                                                     collision_config.get());
+    world.dynamics_world = std::make_shared<dynamics_world_t>(dispatcher.get(),
+                                                              broadphase.get(),
+                                                              solver.get(),
+                                                              collision_config.get());
 #endif
     world.collision_config = collision_config;
     world.dispatcher = dispatcher;
@@ -2478,6 +2547,8 @@ void set_rigidbody_active(bullet::world& world, bullet::rigidbody& body, bool en
 {
     if(enabled)
     {
+        // A pooled entity is moved while it is out of the world: it comes back at its new place, not across.
+        body.placed = false;
         world.add_rigidbody(body);
     }
     else
@@ -2699,24 +2770,13 @@ void apply_shape_scale_if_needed(bullet::world& world,
     }
 }
 
-auto compute_angular_velocity(const btQuaternion& from, const btQuaternion& to, float dt) -> btVector3
+/// Whether one step moves a kinematic body between two poses. A longer way is no motion: what stands at its end would
+/// be struck at the speed it takes.
+auto step_carries(const btTransform& from, const btTransform& to, float step_dt) -> bool
 {
-    if(dt <= 0.0f)
-    {
-        return btVector3(0, 0, 0);
-    }
-    btQuaternion delta = to * from.inverse();
-    btScalar angle = delta.getAngle();
-    if(angle > SIMD_PI)
-    {
-        angle -= SIMD_2_PI;
-    }
-    if(btFuzzyZero(angle))
-    {
-        return btVector3(0, 0, 0);
-    }
-    btVector3 axis = delta.getAxis();
-    return axis * (angle / dt);
+    const btScalar distance = from.getOrigin().distance(to.getOrigin());
+    const btScalar turn = from.getRotation().angleShortestPath(to.getRotation());
+    return distance <= max_kinematic_speed * step_dt && turn <= max_kinematic_turn;
 }
 
 void set_static_transform(bullet::world& world,
@@ -2733,28 +2793,29 @@ void set_static_transform(bullet::world& world,
     world.dynamics_world->updateSingleAabb(body.internal.get());
 }
 
+/**
+ * @brief Moves a kinematic body to the ECS pose in the step about to run, which pushes and carries what it touches.
+ *
+ * A body that is not moved again stands still in the next step. One not placed yet, or a move one step cannot carry,
+ * is placed at the pose at once.
+ */
 void move_kinematic_transform(bullet::world& world,
                               bullet::rigidbody& body,
                               physics_component& comp,
                               const transform_component& transform,
                               float step_dt)
 {
-    const btTransform bt_trans = make_bt_transform(transform);
-    const btTransform& current = body.internal->getWorldTransform();
-    if(step_dt > 0.0f)
+    const btTransform target = make_bt_transform(transform);
+    if(body.placed && step_carries(body.internal->getWorldTransform(), target, step_dt))
     {
-        const btVector3 lin_vel = (bt_trans.getOrigin() - current.getOrigin()) / step_dt;
-        const btVector3 ang_vel = compute_angular_velocity(current.getRotation(), bt_trans.getRotation(), step_dt);
-        body.internal->setLinearVelocity(lin_vel);
-        body.internal->setAngularVelocity(ang_vel);
+        world.dynamics_world->move_kinematic(*body.internal, target);
     }
     else
     {
-        body.internal->setLinearVelocity(btVector3(0, 0, 0));
-        body.internal->setAngularVelocity(btVector3(0, 0, 0));
+        body.internal->setWorldTransform(target);
+        body.internal->setInterpolationWorldTransform(target);
     }
-    body.internal->setWorldTransform(bt_trans);
-    body.internal->setInterpolationWorldTransform(bt_trans);
+    body.placed = true;
     apply_shape_scale_if_needed(world, body, comp, transform);
     world.dynamics_world->updateSingleAabb(body.internal.get());
 }
@@ -2865,6 +2926,7 @@ auto to_physics(bullet::world& world,
         return sync_transforms_to_physics(world, comp, transform, step_dt);
     }
 
+    comp.get_owner().get<bullet::rigidbody>().placed = true;
     return false;
 }
 
@@ -4826,6 +4888,7 @@ void bullet_backend::sync_to_physics(rtti::context& ctx, delta_t step_dt)
     auto& world = registry.ctx().get<bullet::world>();
     const float dt = step_dt.count();
 
+    world.dynamics_world->drop_kinematic_moves();
     registry.view<transform_component, physics_component, active_component>().each(
         [&](auto e, auto&& transform, auto&& rigidbody, auto&& active_comp)
         {

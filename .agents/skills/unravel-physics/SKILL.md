@@ -49,7 +49,9 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 - Box3D moves a kinematic body to its transform by velocity, which it caps per step.
   `move_kinematic_transform` places the body at once instead when one step cannot carry the move
   (`step_carries`), which would stop short for good, and when the body is not `placed` yet: made,
-  changed kind, or enabled again.
+  changed kind, or enabled again. Bullet has the same rule and limits. Its `dynamics_world_t` moves the
+  body inside the step: contacts are solved at the old pose with the speed to the new one, since at the
+  new pose a lift would push its load ahead of itself.
 - Box3D kinematic bodies never sleep. A body a moving kinematic body touches gets its sleep
   count restarted (`restart_sleep_count`), as `set_body_awake(true)` (C# `WakeUp`) does;
   without that, a crate a platform lets go of falls asleep in the air.

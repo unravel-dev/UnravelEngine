@@ -3143,6 +3143,185 @@ void test_a_platform_lifts_heavy_bodies(rtti::context& ctx, physics_backend_type
                name + "a 1000 kg crate rides a platform up");
 }
 
+/// A crate on a kinematic platform that moves by whole steps.
+struct crate_scene
+{
+    crate_scene(rtti::context& ctx, physics_backend_type backend, float mass = 1.0f)
+        : fx(ctx, backend)
+        , platform(fx.spawn_box("platform", platform_start, {8.0f, 1.0f, 8.0f}, rigidbody_type::kinematic))
+        , crate(fx.spawn_box("crate", {2.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic, mass))
+    {
+        fx.begin();
+        fx.step(30);
+    }
+
+    void run(const platform_path& path, float seconds)
+    {
+        const float end = time + seconds;
+        const math::vec3 start = get_place();
+        while(time < end)
+        {
+            time += step_seconds;
+            path(platform.get<transform_component>(), time);
+            fx.step();
+            slip = std::max(slip, math::distance(get_place(), start));
+        }
+    }
+
+    /// Where the crate is on the platform.
+    auto get_place() const -> math::vec3
+    {
+        return math::vec3(platform.get<transform_component>().get_transform_global().inverse_transform_coord(
+            crate.get<transform_component>().get_position_global()));
+    }
+
+    auto get_crate_speed() const -> float
+    {
+        return math::length(crate.get<physics_component>().get_velocity());
+    }
+
+    sim_fixture fx;
+    entt::handle platform;
+    entt::handle crate;
+    float time{};
+    /// How far the crate got from its place on the platform.
+    float slip{};
+};
+
+/// How far something has got that gathers speed at 2 m/s2 up to @p speed: gently enough for friction to hold a crate.
+auto ease_in(float time, float speed) -> float
+{
+    constexpr float acceleration = 2.0f;
+    const float eased = std::min(time, speed / acceleration);
+    return 0.5f * acceleration * eased * eased + speed * (time - eased);
+}
+
+/// Friction takes a crate along with a platform, whatever it weighs.
+void test_a_platform_takes_crates_along(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_platform_takes_crates_along\n");
+    const auto slide = [](const math::vec3& direction, float speed) -> platform_path
+    {
+        return [=](transform_component& platform, float time)
+        {
+            platform.set_position_global(platform_start + direction * ease_in(time, speed));
+        };
+    };
+    const auto swing = [](transform_component& platform, float time)
+    {
+        platform.set_position_global(platform_start + math::vec3{2.0f - 2.0f * std::cos(time), 0.0f, 0.0f});
+    };
+    const auto turn = [](transform_component& platform, float time)
+    {
+        platform.set_rotation_global(math::angleAxis(0.5f * ease_in(time, 2.0f), math::vec3{0.0f, 1.0f, 0.0f}));
+    };
+    std::vector<platform_case> cases{{"sideways", slide({1.0f, 0.0f, 0.0f}, 3.0f)},
+                                     {"to and fro", swing},
+                                     {"up", slide({0.0f, 1.0f, 0.0f}, 2.0f)},
+                                     {"down", slide({0.0f, -1.0f, 0.0f}, 2.0f)}};
+    // Box3D keeps a contact as it was until its bodies have turned by some degrees, and friction there leads a crate
+    // outward.
+    if(backend == physics_backend_type::bullet)
+    {
+        cases.push_back({"around", turn});
+    }
+    // A crate goes straight on in a step, which takes it outward by about 7 cm on the platform that turns.
+    constexpr float tolerance = 0.08f;
+    for(const auto& ride : cases)
+    {
+        for(const float mass : {1.0f, 1000.0f})
+        {
+            crate_scene scene(ctx, backend, mass);
+            scene.run(ride.path, 4.0f);
+            check(scene.slip < tolerance,
+                  backend_name(backend) + ": a " + std::to_string(int(mass)) + " kg crate goes along with a platform " +
+                      ride.name + " (" + std::to_string(scene.slip) + " m)");
+        }
+    }
+}
+
+/// A platform that stops does not go on driving the crate: it slides on by its own speed and comes to rest.
+void test_a_platform_that_stops_lets_a_crate_rest(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_platform_that_stops_lets_a_crate_rest\n");
+    crate_scene scene(ctx, backend);
+    scene.run(
+        [](transform_component& platform, float time)
+        {
+            platform.set_position_global(platform_start + math::vec3{ease_in(time, 2.0f), 0.0f, 0.0f});
+        },
+        2.0f);
+    const math::vec3 stopped_at = scene.get_place();
+    scene.run(stay, 2.0f);
+    const float slid = scene.get_place().x - stopped_at.x;
+    check(slid > 0.1f && slid < 1.0f, backend_name(backend) + ": a crate slides on when its platform stops");
+    check(scene.get_crate_speed() < 0.05f, backend_name(backend) + ": and comes to rest");
+}
+
+/// A wall that moves drives a crate at its speed. One that is put against the crate was never on its way there: it does
+/// not strike the crate at the speed that would have taken.
+void test_a_placed_wall_strikes_nothing(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_placed_wall_strikes_nothing\n");
+    const math::vec3 size{1.0f, 1.0f, 1.0f};
+    const math::vec3 against_the_crate{-1.0f, 0.5f, 0.0f};
+    const auto place = [](entt::handle wall, const math::vec3& position)
+    {
+        wall.get<transform_component>().set_position_global(position);
+    };
+    /// How fast the crate gets once a wall was brought against it.
+    const auto strike = [&](const math::vec3& from, const auto& bring)
+    {
+        sim_fixture fx(ctx, backend);
+        fx.spawn_ground();
+        auto crate = fx.spawn_box("crate", {0.0f, 0.5f, 0.0f}, size, rigidbody_type::dynamic);
+        fx.begin();
+        fx.step(30);
+        auto wall = fx.spawn_box("wall", from, size, rigidbody_type::kinematic);
+        bring(fx, wall);
+        float fastest = 0.0f;
+        for(int i = 0; i < 10; ++i)
+        {
+            fx.step();
+            fastest = std::max(fastest, math::length(crate.get<physics_component>().get_velocity()));
+        }
+        return fastest;
+    };
+    const float moved = strike({-1.55f, 0.5f, 0.0f},
+                               [&](sim_fixture& fx, entt::handle wall)
+                               {
+                                   for(int i = 0; i < 20; ++i)
+                                   {
+                                       fx.step();
+                                       place(wall, {-1.55f + 0.05f * float(i), 0.5f, 0.0f});
+                                   }
+                               });
+    const float made = strike({-3.0f, 0.5f, 0.0f},
+                              [&](sim_fixture& /*fx*/, entt::handle wall)
+                              {
+                                  place(wall, against_the_crate);
+                              });
+    const float teleported = strike({-30.0f, 0.5f, 0.0f},
+                                    [&](sim_fixture& fx, entt::handle wall)
+                                    {
+                                        fx.step(5);
+                                        place(wall, against_the_crate);
+                                    });
+    const float pooled = strike({-3.0f, 0.5f, 0.0f},
+                                [&](sim_fixture& fx, entt::handle wall)
+                                {
+                                    fx.step(5);
+                                    wall.remove<active_component>();
+                                    place(wall, against_the_crate);
+                                    wall.emplace<active_component>();
+                                });
+    const std::string name = backend_name(backend) + ": ";
+    check_near(moved, 3.0f, 0.3f, name + "a wall drives a crate at its speed");
+    check(made < 0.5f, name + "a wall made elsewhere and put against a crate does not strike it");
+    check(teleported < 0.5f, name + "nor does a teleported one");
+    check(pooled < 0.5f, name + "nor does one moved while it was inactive");
+}
+
 /// A stack holds up when every box is heavy, and when the heavy one lies on a lighter one.
 void test_heavy_stacks_stand(rtti::context& ctx, physics_backend_type backend)
 {
@@ -3395,6 +3574,9 @@ void run_backend_parity_tests(rtti::context& ctx, physics_backend_type backend)
 {
     test_heavy_bodies_rest_on_the_ground(ctx, backend);
     test_a_platform_lifts_heavy_bodies(ctx, backend);
+    test_a_platform_takes_crates_along(ctx, backend);
+    test_a_platform_that_stops_lets_a_crate_rest(ctx, backend);
+    test_a_placed_wall_strikes_nothing(ctx, backend);
     test_heavy_stacks_stand(ctx, backend);
     test_damping_is_exponential(ctx, backend);
     test_sphere_cast_reports_the_contact(ctx, backend);
