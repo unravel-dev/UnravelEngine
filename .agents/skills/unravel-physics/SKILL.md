@@ -67,6 +67,10 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 - Box3D kinematic bodies never sleep. A body a moving kinematic body touches gets its sleep
   count restarted (`restart_sleep_count`), as `set_body_awake(true)` (C# `WakeUp`) does;
   without that, a crate a platform lets go of falls asleep in the air.
+- `b3Body_SetTransform` wakes nothing: a crate asleep on a body moved with it hangs in the air. Static bodies, anchored
+  destructibles and plants move through `place_static_body`, which wakes what they collide with where they leave and
+  where they arrive. A body that a move leaves in the air is woken with `restart_sleep_count`: `b3Body_SetAwake` alone
+  leaves an awake body its count, and one about to sleep freezes in the air under weak gravity.
 - Casts and overlaps go through `physics_system`: `make_cast_query` makes the direction unit
   length, cuts the length to `MAX_QUERY_DISTANCE` (where C#'s default `Mathf.Infinity` lands)
   and drops NaN or zero input. Box3D asserts on a non-finite translation, so no caller runs a

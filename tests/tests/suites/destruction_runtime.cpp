@@ -763,6 +763,39 @@ void test_an_unanchored_object_falls_as_one(rtti::context& ctx)
     check_near(e.get<transform_component>().get_position_global().y, 0.5f, 0.05f, "it falls and rests on the ground");
 }
 
+/// A crate asleep on an anchored slab falls once a script moves the slab from under it. Bullet lets it sleep on in the
+/// air.
+void test_a_crate_asleep_on_a_slab_falls_without_it(rtti::context& ctx)
+{
+    destruction_fixture fx(ctx);
+    const auto cut = fx.make_asset({-2.0f, -1.0f, -2.0f}, {2.0f, 0.0f, 2.0f}, 12);
+    auto slab = fx.spawn_destructible("slab", {0.0f, 0.0f, 0.0f}, cut, destructible_anchors::bottom);
+    auto crate = fx.spawn_box("crate", {0.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+    fx.begin();
+    fx.step(180);
+    require(crate.get<physics_component>().is_sleeping(), "the crate has fallen asleep on the slab");
+    slab.get<transform_component>().set_position_global({50.0f, 0.0f, 0.0f});
+    fx.step(60);
+    check(crate.get<transform_component>().get_position_global().y < -1.0f,
+          "a crate asleep on an anchored slab falls when the slab is moved away");
+}
+
+/// A whole object that sleeps falls from where a script puts it.
+void test_a_sleeping_object_falls_from_where_it_is_put(rtti::context& ctx)
+{
+    destruction_fixture fx(ctx);
+    fx.spawn_ground();
+    const auto cut = fx.make_asset({-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, 12);
+    auto e = fx.spawn_destructible("crate", {0.0f, 0.6f, 0.0f}, cut, destructible_anchors::none);
+    fx.begin();
+    fx.step(300);
+    require(fx.backend->get_world_stats().awake_body_count == 0, "the object has fallen asleep on the ground");
+    e.get<transform_component>().set_position_global({5.0f, 3.0f, 0.0f});
+    fx.step(120);
+    check_near(e.get<transform_component>().get_position_global().y, 0.5f, 0.05f,
+               "a sleeping object put in the air falls to the ground");
+}
+
 void test_a_chunked_crate_falls_whole_and_shatters(rtti::context& ctx)
 {
     destruction_fixture fx(ctx);
@@ -1624,6 +1657,8 @@ void run_destruction_runtime_suite(rtti::context& ctx)
     RUN_CASE(test_a_destructible_hears_what_hits_it(ctx, physics_backend_type::bullet));
     RUN_CASE(test_parts_knocked_out_of_a_wall_leave_through_its_back(ctx));
     RUN_CASE(test_an_unanchored_object_falls_as_one(ctx));
+    RUN_CASE(test_a_crate_asleep_on_a_slab_falls_without_it(ctx));
+    RUN_CASE(test_a_sleeping_object_falls_from_where_it_is_put(ctx));
     RUN_CASE(test_shatter_breaks_every_bond(ctx));
     RUN_CASE(test_a_chunked_crate_falls_whole_and_shatters(ctx));
     RUN_CASE(test_debris_clears_away(ctx));

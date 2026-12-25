@@ -21,6 +21,7 @@
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/scene.h>
 #include <engine/events.h>
+#include <engine/ecs/components/layer_component.h>
 #include <engine/layers/layer_mask.h>
 #include <engine/physics/backend/physics_backend.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
@@ -3848,6 +3849,171 @@ void test_sleep_takes_the_island(rtti::context& ctx, physics_backend_type backen
     check(!top.get<physics_component>().is_sleeping(), backend_name(backend) + ": waking a body wakes it");
 }
 
+/// A crate asleep on a plate falls once the plate no longer holds it, whatever became of the plate. Bullet lets it
+/// sleep on in the air.
+void test_a_crate_asleep_on_a_plate_falls_without_it(rtti::context& ctx)
+{
+    std::printf("test_a_crate_asleep_on_a_plate_falls_without_it\n");
+    struct plate_change
+    {
+        const char* words;
+        std::function<void(sim_fixture&, entt::handle)> apply;
+    };
+    const auto move_to = [](const math::vec3& position)
+    {
+        return [position](sim_fixture&, entt::handle plate)
+        {
+            plate.get<transform_component>().set_position_global(position);
+        };
+    };
+    const plate_change changes[] = {
+        {"destroyed",
+         [](sim_fixture& fx, entt::handle plate)
+         {
+             fx.forget(plate);
+             scene::destroy_entity(plate);
+         }},
+        {"disabled",
+         [](sim_fixture&, entt::handle plate)
+         {
+             plate.remove<active_component>();
+         }},
+        {"left without its Physics",
+         [](sim_fixture& fx, entt::handle plate)
+         {
+             fx.backend->on_destroy_component(fx.registry, plate.entity());
+             plate.remove<physics_component>();
+         }},
+        {"moved away", move_to({50.0f, -0.5f, 0.0f})},
+        {"lowered a little", move_to({0.0f, -0.6f, 0.0f})},
+        {"tilted",
+         [](sim_fixture&, entt::handle plate)
+         {
+             plate.get<transform_component>().set_rotation_global(
+                 math::angleAxis(math::radians(60.0f), math::vec3{0.0f, 0.0f, 1.0f}));
+         }},
+        {"made thinner",
+         [](sim_fixture&, entt::handle plate)
+         {
+             plate.get<transform_component>().set_scale_global({1.0f, 0.5f, 1.0f});
+         }}};
+    for(const auto& change : changes)
+    {
+        sim_fixture fx(ctx);
+        auto plate = fx.spawn_box("plate", {0.0f, -0.5f, 0.0f}, {4.0f, 1.0f, 4.0f}, rigidbody_type::static_body);
+        auto crate = fx.spawn_box("crate", {0.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+        auto bystander = fx.spawn_box("bystander", {20.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+        fx.spawn_box("own ground", {20.0f, -0.5f, 0.0f}, {4.0f, 1.0f, 4.0f}, rigidbody_type::static_body);
+        fx.begin();
+        fx.step(settle_steps);
+        require(crate.get<physics_component>().is_sleeping(), "the crate has fallen asleep on the plate");
+        require(bystander.get<physics_component>().is_sleeping(), "and so has the one beside it");
+        const float rest = fx.position_of(crate).y;
+        change.apply(fx, plate);
+        fx.step(1);
+        check(bystander.get<physics_component>().is_sleeping(),
+              std::string("a crate on other ground sleeps on when a plate is ") + change.words);
+        fx.step(60);
+        check(fx.position_of(crate).y < rest - 0.05f,
+              std::string("a crate asleep on a plate falls when the plate is ") + change.words);
+    }
+}
+
+/// The plate goes, or the crate is lifted, at any time around the moment the crate falls asleep. A crate that lay still
+/// for almost long enough to sleep must not be put to sleep in the air, also where gravity is so weak that its first
+/// step is a slow one.
+void test_a_crate_about_to_sleep_falls_without_its_plate(rtti::context& ctx)
+{
+    std::printf("test_a_crate_about_to_sleep_falls_without_its_plate\n");
+    /// Steps until the crate sleeps, at most @p steps, then lifts it or moves the plate away. Returns how many steps
+    /// ran and how far the crate falls in the two seconds after.
+    const auto run = [&](float gravity_scale, int steps, bool is_lifted)
+    {
+        sim_fixture fx(ctx);
+        auto plate = fx.spawn_box("plate", {0.0f, -0.5f, 0.0f}, {4.0f, 1.0f, 4.0f}, rigidbody_type::static_body);
+        auto crate = fx.spawn_box("crate", {0.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+        crate.get<physics_component>().set_gravity_scale(gravity_scale);
+        fx.begin();
+        int count = 0;
+        while(count < steps && !crate.get<physics_component>().is_sleeping())
+        {
+            fx.step(1);
+            ++count;
+        }
+        const float height = is_lifted ? 5.0f : fx.position_of(crate).y;
+        if(is_lifted)
+        {
+            crate.get<transform_component>().set_position_global({0.0f, height, 0.0f});
+        }
+        else
+        {
+            plate.get<transform_component>().set_position_global({50.0f, -0.5f, 0.0f});
+        }
+        fx.step(120);
+        return std::make_pair(count, height - fx.position_of(crate).y);
+    };
+    for(const float gravity_scale : {1.0f, 0.1f})
+    {
+        const int steps_to_sleep = run(gravity_scale, settle_steps, false).first;
+        require(steps_to_sleep > 4 && steps_to_sleep < settle_steps, "the crate falls asleep");
+        for(int early = 0; early < 4; ++early)
+        {
+            const std::string when = std::to_string(early) + " steps before it sleeps, with " +
+                                     std::to_string(gravity_scale) + " of gravity";
+            check(run(gravity_scale, steps_to_sleep - early, false).second > 1.0f,
+                  "a crate falls when its plate goes " + when);
+            check(run(gravity_scale, steps_to_sleep - early, true).second > 1.0f,
+                  "a crate falls when it is lifted " + when);
+        }
+    }
+}
+
+/// A trigger, or a wall on a layer the crate does not collide with, passes a sleeping crate without waking it.
+void test_what_a_crate_does_not_touch_lets_it_sleep(rtti::context& ctx)
+{
+    std::printf("test_what_a_crate_does_not_touch_lets_it_sleep\n");
+    constexpr int other_layer = 1 << 9;
+    sim_fixture fx(ctx);
+    fx.spawn_ground();
+    auto crate = fx.spawn_box("crate", {0.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+    auto& crate_body = crate.get<physics_component>();
+    layer_mask passes;
+    passes.mask = other_layer;
+    crate_body.set_collision_exclude_mask(passes);
+    auto trigger = fx.spawn_box("trigger", {-10.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::static_body);
+    trigger.get<physics_component>().set_is_sensor(true);
+    auto ghost = fx.spawn_box("ghost", {-10.0f, 0.5f, 5.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::static_body);
+    ghost.get_or_emplace<layer_component>().layers.mask = other_layer;
+    fx.begin();
+    fx.step(settle_steps);
+    require(crate_body.is_sleeping(), "the crate has fallen asleep on the ground");
+    for(auto passing : {trigger, ghost})
+    {
+        passing.get<transform_component>().set_position_global({-0.8f, 0.5f, 0.0f});
+        fx.step(1);
+        check(crate_body.is_sleeping(), "a crate sleeps on when what it does not collide with is placed into it");
+        passing.get<transform_component>().set_position_global({-10.0f, 0.5f, 0.0f});
+        fx.step(1);
+        check(crate_body.is_sleeping(), "and when that leaves");
+    }
+}
+
+/// A wall placed into a sleeping crate wakes it, and the crate is pushed out of the wall.
+void test_a_wall_placed_into_a_sleeping_crate_pushes_it_out(rtti::context& ctx)
+{
+    std::printf("test_a_wall_placed_into_a_sleeping_crate_pushes_it_out\n");
+    sim_fixture fx(ctx);
+    fx.spawn_ground();
+    auto crate = fx.spawn_box("crate", {0.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+    auto wall = fx.spawn_box("wall", {-10.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::static_body);
+    fx.begin();
+    fx.step(settle_steps);
+    require(crate.get<physics_component>().is_sleeping(), "the crate has fallen asleep on the ground");
+    wall.get<transform_component>().set_position_global({-0.8f, 0.5f, 0.0f});
+    fx.step(60);
+    check(fx.position_of(crate).x > 0.15f, "a crate asleep where a wall is placed is pushed out of it");
+}
+
 /**
  * A prefab instance is made at the prefab's own pose and placed after it, in the same frame. Its kinematic body stands
  * at the place after the next step without passing through what lies between, and so does one moved further or turned
@@ -4386,6 +4552,10 @@ void run_box3d_suite(rtti::context& ctx)
     std::printf("contacts: Bullet\n");
     run_contact_tests(ctx, physics_backend_type::bullet);
     RUN_CASE(test_surface_material_of_bodies(ctx));
+    RUN_CASE(test_a_crate_asleep_on_a_plate_falls_without_it(ctx));
+    RUN_CASE(test_a_crate_about_to_sleep_falls_without_its_plate(ctx));
+    RUN_CASE(test_what_a_crate_does_not_touch_lets_it_sleep(ctx));
+    RUN_CASE(test_a_wall_placed_into_a_sleeping_crate_pushes_it_out(ctx));
     RUN_CASE(test_bullet_sleepless_body_stays_awake(ctx));
     RUN_CASE(test_bullet_world_stats(ctx));
 }

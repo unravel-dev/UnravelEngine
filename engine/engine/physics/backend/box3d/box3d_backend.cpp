@@ -1780,6 +1780,68 @@ auto make_world_transform(const body_pose& pose) -> b3WorldTransform
     return result;
 }
 
+/**
+ * @brief Starts a dynamic body's count towards sleep again, and wakes it.
+ *
+ * An awake body keeps counting from where it was. A body that lay still for almost long enough to sleep, or rested
+ * against a moving kinematic body (the kinematic body kept the island awake), would be put to sleep where it hangs once
+ * its support goes, before it has gathered speed. A body with sleep off has its count zeroed by the step; restore_sleep
+ * turns sleep back on after it.
+ */
+void restart_sleep_count(world& w, b3BodyId body)
+{
+    b3Body_SetAwake(body, true);
+    if(!b3Body_IsSleepEnabled(body))
+    {
+        return;
+    }
+    b3Body_EnableSleep(body, false);
+    w.sleep_restores.push_back(body);
+}
+
+/// Wakes the dynamic bodies whose boxes meet @p body's and that collide with it; its shapes share one filter. A sensor
+/// holds nothing and wakes nothing.
+void wake_bodies_around(world& w, b3BodyId body)
+{
+    b3ShapeId shape;
+    if(b3Body_GetShapes(body, &shape, 1) == 0 || b3Shape_IsSensor(shape))
+    {
+        return;
+    }
+    const auto wake = [](b3ShapeId other, void* context) -> bool
+    {
+        const b3BodyId other_body = b3Shape_GetBody(other);
+        if(b3Body_GetType(other_body) == b3_dynamicBody)
+        {
+            restart_sleep_count(*static_cast<box3d::world*>(context), other_body);
+        }
+        return true;
+    };
+    const b3Filter collides = b3Shape_GetFilter(shape);
+    const b3QueryFilter filter = box3d::make_query_filter(collides.categoryBits, collides.maskBits);
+    b3World_OverlapAABB(w.id, b3Body_ComputeAABB(body), filter, wake, &w);
+}
+
+auto is_at(b3BodyId body, const b3WorldTransform& pose) -> bool
+{
+    const b3WorldTransform at = b3Body_GetTransform(body);
+    return at.p.x == pose.p.x && at.p.y == pose.p.y && at.p.z == pose.p.z && at.q.v.x == pose.q.v.x &&
+           at.q.v.y == pose.q.v.y && at.q.v.z == pose.q.v.z && at.q.s == pose.q.s;
+}
+
+/// Places a static body, waking the bodies it leaves and the ones it comes into: Box3D lets a sleeping body hang where
+/// its support was, or stand in what was placed into it.
+void place_static_body(world& w, b3BodyId body, const b3WorldTransform& target)
+{
+    if(is_at(body, target))
+    {
+        return;
+    }
+    wake_bodies_around(w, body);
+    b3Body_SetTransform(body, target.p, target.q);
+    wake_bodies_around(w, body);
+}
+
 /// Scale lives inside the shapes, so a scale change is a shape rebuild. Only paid when
 /// the entity actually changed scale.
 void apply_shape_scale_if_needed(box3d::world& world,
@@ -1804,27 +1866,8 @@ void set_static_transform(box3d::world& world,
                           physics_component& comp,
                           const transform_component& transform)
 {
-    const b3WorldTransform target = make_world_transform(comp.get_stepped_pose());
-    b3Body_SetTransform(body.body, target.p, target.q);
+    place_static_body(world, body.body, make_world_transform(comp.get_stepped_pose()));
     apply_shape_scale_if_needed(world, body, comp, transform);
-}
-
-/**
- * @brief Starts a dynamic body's count towards sleep again, and wakes it.
- *
- * An awake body keeps counting from where it was. A body that rested against a moving kinematic body (the kinematic
- * body kept the island awake) has counted long enough to sleep, so the step after the kinematic body lets it go would
- * put it to sleep where it hangs, before it has gathered speed. A body with sleep off has its count zeroed by the step;
- * restore_sleep turns sleep back on after it.
- */
-void restart_sleep_count(world& w, b3BodyId body)
-{
-    if(!b3Body_IsSleepEnabled(body))
-    {
-        return;
-    }
-    b3Body_EnableSleep(body, false);
-    w.sleep_restores.push_back(body);
 }
 
 /// Turns sleep back on for the bodies restart_sleep_count turned it off for, unless their component says not to sleep.
@@ -1947,7 +1990,7 @@ void teleport_dynamic_transform(box3d::world& world,
     const b3WorldTransform target = make_world_transform(comp.get_stepped_pose());
     b3Body_SetTransform(body.body, target.p, target.q);
     apply_shape_scale_if_needed(world, body, comp, transform);
-    wake_up(body);
+    restart_sleep_count(world, body.body);
 }
 
 auto sync_transforms_to_physics(box3d::world& world,
@@ -5189,7 +5232,7 @@ void sync_destructible_islands(world& w, entt::handle owner, destructible_compon
 }
 
 /// Moves the bodies that stand with the object to where its entity was moved, as for any static body.
-void place_anchored_destructible(destructible_component& comp, entt::handle owner, destructible& parts)
+void place_anchored_destructible(world& w, destructible_component& comp, entt::handle owner, destructible& parts)
 {
     math::vec3 position;
     math::quat rotation;
@@ -5216,7 +5259,7 @@ void place_anchored_destructible(destructible_component& comp, entt::handle owne
         {
             continue;
         }
-        b3Body_SetTransform(body, target.p, target.q);
+        place_static_body(w, body, target);
         // Drawn with the entity, which its bodies may trail.
         if(runtime && i < runtime->islands.size())
         {
@@ -5226,7 +5269,7 @@ void place_anchored_destructible(destructible_component& comp, entt::handle owne
 }
 
 /// A whole object that falls as one body follows its entity when a script moves it.
-void place_whole_destructible(destructible_component& comp, entt::handle owner, destructible& parts)
+void place_whole_destructible(world& w, destructible_component& comp, entt::handle owner, destructible& parts)
 {
     const auto& runtime = comp.get_runtime();
     if(!runtime || runtime->islands.empty() || parts.bodies.empty() || !runtime->graph.is_intact())
@@ -5252,6 +5295,7 @@ void place_whole_destructible(destructible_component& comp, entt::handle owner, 
         return;
     }
     b3Body_SetTransform(body, box3d::to_b3_pos(position), box3d::to_b3(rotation));
+    restart_sleep_count(w, body);
     state.place(position, rotation);
     runtime->shown_position = position;
     runtime->shown_rotation = rotation;
@@ -5331,8 +5375,8 @@ void sync_destructible_component(world& w, destructible_component& comp)
     {
         refresh_destructible_shapes(w, comp, owner, *parts);
     }
-    place_anchored_destructible(comp, owner, *parts);
-    place_whole_destructible(comp, owner, *parts);
+    place_anchored_destructible(w, comp, owner, *parts);
+    place_whole_destructible(w, comp, owner, *parts);
     const bool is_changed = runtime && (runtime->version != runtime->built_version ||
                                         parts->bodies.size() < runtime->islands.size());
     if(is_changed || (needs_refresh && B3_IS_NULL(parts->compound_shape)))
@@ -5985,22 +6029,6 @@ auto get_foliage_hull_data(box3d::world& world, const asset_handle<mesh>& mesh) 
     return entry.hull;
 }
 
-/// Wakes the dynamic bodies whose boxes meet @p plant's: a plant made or moved into a sleeping body, or moved from under
-/// one.
-void wake_foliage_neighbours(b3WorldId world, b3BodyId plant)
-{
-    const auto wake = [](b3ShapeId shape, void* /*context*/) -> bool
-    {
-        const b3BodyId body = b3Shape_GetBody(shape);
-        if(b3Body_GetType(body) == b3_dynamicBody)
-        {
-            b3Body_SetAwake(body, true);
-        }
-        return true;
-    };
-    b3World_OverlapAABB(world, b3Body_ComputeAABB(plant), b3DefaultQueryFilter(), wake, nullptr);
-}
-
 /// Adds the shape of @p collider to @p body: its mesh's hull @p hull at its scale, or without one its trunk's capsule.
 void add_foliage_shape(b3BodyId body, const b3ShapeDef& def, const physical_foliage_collider& collider, const b3HullData* hull)
 {
@@ -6049,12 +6077,13 @@ void destroy_foliage_bodies(std::unordered_map<uint32_t, b3BodyId>& bodies, cons
     }
 }
 
-/// Moves the plant body @p body where @p collider now stands, waking the bodies it leaves and the ones it comes into.
-void move_foliage_body(b3WorldId world, b3BodyId body, const physical_foliage_collider& collider)
+/// Moves the plant body @p body where @p collider now stands.
+void move_foliage_body(box3d::world& world, b3BodyId body, const physical_foliage_collider& collider)
 {
-    wake_foliage_neighbours(world, body);
-    b3Body_SetTransform(body, box3d::to_b3_pos(collider.position), box3d::to_b3(collider.rotation));
-    wake_foliage_neighbours(world, body);
+    b3WorldTransform target;
+    target.p = box3d::to_b3_pos(collider.position);
+    target.q = box3d::to_b3(collider.rotation);
+    box3d::place_static_body(world, body, target);
 }
 
 /// The static body of @p collider of @p entity's plants in @p world, in category @p category, with the default surface,
@@ -6087,7 +6116,8 @@ auto create_foliage_body(box3d::world& world, entt::handle entity, const physica
     shape.enableHitEvents = false;
     shape.updateBodyMass = false;
     add_foliage_shape(body, shape, collider, hull);
-    wake_foliage_neighbours(world.id, body);
+    // A plant can be made into a sleeping body.
+    box3d::wake_bodies_around(world, body);
     return body;
 }
 } // namespace
@@ -6108,7 +6138,7 @@ void box3d_backend::update_foliage_colliders(entt::handle entity,
     {
         if(const auto held = bodies.find(collider.id); held != bodies.end())
         {
-            move_foliage_body(world->id, held->second, collider);
+            move_foliage_body(*world, held->second, collider);
         }
         else if(const auto made = create_foliage_body(*world, entity, collider, category))
         {
