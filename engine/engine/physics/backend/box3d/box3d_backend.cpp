@@ -37,6 +37,12 @@ namespace
 {
 // --- tuning -----------------------------------------------------------------------
 
+/// How many times a body's own inertia it has around the world axes it may not turn about.
+constexpr float frozen_turn_stiffness = 1000.0f;
+/// How far, in radians, those axes may turn in the body before that inertia is made for them again: what they carry
+/// over to the free axes grows with the square of it.
+constexpr float frozen_turn_tolerance = 0.001f;
+
 /// Solver sub-steps per b3World_Step. physics_system already advances the world one
 /// fixed step at a time, so the backend never catches up on its own; Box3D sub-steps
 /// only subdivide the solver inside that one step (collision runs once per call).
@@ -48,6 +54,8 @@ constexpr int max_sub_step_count = 16;
 constexpr int cylinder_hull_sides = 16;
 /// Box3D asserts on degenerate half widths; a collapsed axis is clamped to this.
 constexpr float min_half_extent = 0.005f;
+/// Box3D makes no hull thinner than a thousandth of its longest side: a cylinder keeps this much of it.
+constexpr float least_cylinder_thinness = 0.0012f;
 /// A box has eight corners.
 constexpr int box_corner_count = 8;
 /// Below this the entity scale is considered unchanged and shapes are not rebuilt.
@@ -67,6 +75,11 @@ constexpr int mover_max_iterations = 4;
 constexpr float mover_tolerance = 1e-3f;
 /// How far below a character the ground that stopped it may lie: a cast stops a contact slop short of a surface.
 constexpr float mover_ground_reach = 0.02f;
+/// How much smaller than drawn a destructible's loose part collides, in meters on each side. A part is as large as the
+/// hole it leaves by: at its full size it catches on the edges it slides past.
+constexpr float loose_part_gap = 0.0005f;
+/// The least of its size a loose part keeps along an axis: a splinter is not much wider than its gaps.
+constexpr float loose_part_min_size = 0.9f;
 /// Ragdoll limbs grip like skin and cloth, and roll to a stop instead of spinning on.
 constexpr float ragdoll_friction = 0.7f;
 constexpr float ragdoll_rolling_resistance = 0.05f;
@@ -350,6 +363,27 @@ struct rigidbody
     bool placed{false};
 };
 
+/// Holds the center of mass of a dynamic body where it is on its frozen position axes. On the body's entity while one
+/// is frozen.
+struct position_lock
+{
+    b3JointId joint{};
+};
+
+/// Holds a dynamic body that may turn about some world axes only. On the body's entity while one or two are frozen: a
+/// whole rotation Box3D holds itself (b3Body_SetFixedRotation).
+struct turn_lock
+{
+    math::bvec3 frozen{false};
+    /// The body's mass without what stiffen_frozen_turn adds around those axes.
+    b3MassData mass{};
+    /// The axis that is alone in being frozen or free, in the body, as the added inertia was last made for. Zero
+    /// before that.
+    b3Vec3 stiff_axis{};
+    /// The rotation the step began with.
+    b3Quat rotation{};
+};
+
 /// One surface the mover touched in its last step. Feeds collision events for the
 /// character, which the proxy body cannot supply against static or kinematic geometry.
 struct mover_contact
@@ -486,7 +520,7 @@ struct world
     /// A Foliage component's plant colliders (update_foliage_colliders): a static body a plant, by its id.
     std::unordered_map<entt::entity, std::unordered_map<uint32_t, b3BodyId>> foliage;
     /// The convex hull of a mesh plants collide by, and the loaded mesh it was built from: a mesh loaded again is
-    /// built again. A null hull for a mesh whose points enclose no volume.
+    /// built again. A null hull for a mesh too flat to collide.
     struct foliage_hull
     {
         std::weak_ptr<unravel::mesh> source;
@@ -958,6 +992,30 @@ auto get_layer_bits(entt::handle entity) -> uint64_t
     return box3d::to_filter_bits(layer_reserved::default_layer);
 }
 
+/// Whether the speed @p entity meets others at is used: its collisions are heard, or it is a destructible that impacts
+/// damage. Box3D measures it only where one of the two shapes has hit events on.
+auto needs_contact_speed(entt::handle entity, bool is_heard) -> bool
+{
+    const auto* breaks = entity.try_get<destructible_component>();
+    return is_heard || (breaks != nullptr && breaks->get_impact_damage());
+}
+
+/// What every shape of @p entity is made with, whatever body it goes on.
+auto make_shape_def(entt::handle entity, const b3Filter& filter) -> b3ShapeDef
+{
+    b3ShapeDef def = b3DefaultShapeDef();
+    def.userData = box3d::encode_entity(entity.entity());
+    def.filter = filter;
+    // Needed on sensors so they scan, and on everything else so sensors can see it.
+    def.enableSensorEvents = true;
+    // Contacts are folded from the touching set each step; the event buffers are unused.
+    def.enableContactEvents = false;
+    def.enableHitEvents = needs_contact_speed(entity, entity.all_of<unravel::hears_collisions>());
+    // The backend applies the mass itself once a body has its shapes.
+    def.updateBodyMass = false;
+    return def;
+}
+
 void wake_up(box3d::rigidbody& body)
 {
     if(b3Body_IsValid(body.body))
@@ -1047,31 +1105,18 @@ auto get_box_corner(const math::vec3& half, int index) -> math::vec3
 }
 
 /**
- * @brief Adds the hull of @p points (in the shape's frame), placed by @p local and then scaled in the body's space.
+ * @brief Adds @p hull, which lies placed in the body's space, stretched by the body's scale.
  *
- * Box3D scales a box and a transformed hull along the shape's own axes, before turning it, which keeps a box a box.
- * The entity's scale applies after the shape's turn, so a turned shape on a body scaled differently along its axes is
- * sheared; this hull is, too, and matches what the transform shows.
+ * Box3D scales a hull along the shape's own axes, before turning it. The entity's scale applies after the shape's turn,
+ * so a turned shape on a body scaled differently along its axes is sheared: the hull is placed first and stretched
+ * after, which matches what the transform shows.
  */
-void add_hull_in_body_space(shape_build_context& ctx, const b3Vec3* points, int count, const b3Transform& local)
+void add_placed_hull(shape_build_context& ctx, const b3HullData* hull)
 {
-    const math::quat rotation = box3d::from_b3(local.q);
-    const math::vec3 offset = box3d::from_b3(local.p);
-    std::vector<b3Vec3> placed(static_cast<size_t>(count));
-    std::transform(points,
-                   points + count,
-                   placed.begin(),
-                   [&](const b3Vec3& point)
-                   {
-                       return box3d::to_b3((rotation * box3d::from_b3(point) + offset) * ctx.scale);
-                   });
-    b3HullData* hull = create_hull_within_limits(placed.data(), count);
-    if(hull == nullptr)
-    {
-        return;
-    }
-    add_shape(ctx, b3CreateHullShape(ctx.body.body, &ctx.def, hull));
-    b3DestroyHull(hull);
+    // The stretched hull is a copy in the world's hull database.
+    const b3Vec3 scale = box3d::to_b3(ctx.scale);
+    add_shape(ctx,
+              b3CreateTransformedHullShape(ctx.body.body, &ctx.def, hull, box3d::identity_transform(), scale));
 }
 
 /// A turned shape on a body scaled differently along its axes is sheared in the body's space, as it is drawn.
@@ -1094,12 +1139,8 @@ void create_box_shape(shape_build_context& ctx, const physics_box_shape& shape)
         add_shape(ctx, b3CreateHullShape(ctx.body.body, &ctx.def, &hull.base));
         return;
     }
-    std::array<b3Vec3, box_corner_count> corners{};
-    for(int i = 0; i < box_corner_count; ++i)
-    {
-        corners[size_t(i)] = box3d::to_b3(get_box_corner(half_widths, i));
-    }
-    add_hull_in_body_space(ctx, corners.data(), box_corner_count, local);
+    const b3BoxHull placed = b3MakeTransformedBoxHull(half_widths.x, half_widths.y, half_widths.z, local);
+    add_placed_hull(ctx, &placed.base);
 }
 
 void create_sphere_shape(shape_build_context& ctx, const physics_sphere_shape& shape)
@@ -1144,8 +1185,10 @@ void create_capsule_shape(shape_build_context& ctx, const physics_capsule_shape&
 
 void create_cylinder_shape(shape_build_context& ctx, const physics_cylinder_shape& shape)
 {
-    const float length = std::max(shape.length, 2.0f * box3d::min_half_extent);
-    const float radius = std::max(shape.radius, box3d::min_half_extent);
+    const float longest_side = std::max(shape.length, 2.0f * shape.radius);
+    const float least_side = std::max(2.0f * box3d::min_half_extent, longest_side * box3d::least_cylinder_thinness);
+    const float length = std::max(shape.length, least_side);
+    const float radius = std::max(shape.radius, 0.5f * least_side);
     b3HullData* hull = b3CreateCylinder(length, radius, -length * 0.5f, box3d::cylinder_hull_sides);
     if(hull == nullptr)
     {
@@ -1154,15 +1197,9 @@ void create_cylinder_shape(shape_build_context& ctx, const physics_cylinder_shap
     b3Transform local = box3d::identity_transform();
     local.p = box3d::to_b3(shape.center);
     local.q = box3d::to_b3(unravel::make_shape_rotation(shape.rotation));
-    if(is_sheared_by(shape.rotation, ctx.scale))
-    {
-        add_hull_in_body_space(ctx, b3GetHullPoints(hull), hull->vertexCount, local);
-    }
-    else
-    {
-        // The transformed hull is cloned into the world hull database; the source is ours.
-        add_shape(ctx, b3CreateTransformedHullShape(ctx.body.body, &ctx.def, hull, local, box3d::to_b3(ctx.scale)));
-    }
+    b3HullData* placed = b3CloneAndTransformHull(hull, local, b3Vec3_one);
+    add_placed_hull(ctx, placed);
+    b3DestroyHull(placed);
     b3DestroyHull(hull);
 }
 
@@ -1175,8 +1212,8 @@ void create_convex_mesh_shapes(shape_build_context& ctx, const physics_mesh_shap
                                   b3HullData* hull = create_hull_within_limits(geometry.points.data(), point_count);
                                   if(hull == nullptr)
                                   {
-                                      APPLOG_WARNING("A convex mesh shape of {} was left out: its points enclose no "
-                                                     "volume. Give the body a box shape, or a concave mesh shape on a "
+                                      APPLOG_WARNING("A convex mesh shape of {} was left out: it is too flat to "
+                                                     "collide. Give the body a box shape, or a concave mesh shape on a "
                                                      "static body.",
                                                      shape.mesh_asset.id());
                                       return;
@@ -1307,6 +1344,165 @@ void apply_body_mass(b3BodyId body, float mass)
     b3Body_SetMassData(body, data);
 }
 
+/// @p v without what lies along the frozen world axes.
+auto without_frozen_axes(const b3Vec3& v, const math::bvec3& frozen) -> b3Vec3
+{
+    return {frozen.x ? 0.0f : v.x, frozen.y ? 0.0f : v.y, frozen.z ? 0.0f : v.z};
+}
+
+void stop_frozen_turning(b3BodyId body, const math::bvec3& frozen)
+{
+    b3Body_SetAngularVelocity(body, without_frozen_axes(b3Body_GetAngularVelocity(body), frozen));
+}
+
+/// Has a position lock hold the body where it did, by a center of mass that moved in the body.
+void follow_center_of_mass(const box3d::position_lock& lock, b3BodyId body)
+{
+    b3Transform held = b3Joint_GetLocalFrameA(lock.joint);
+    b3Transform in_body = b3Joint_GetLocalFrameB(lock.joint);
+    const b3Vec3 center = b3Body_GetLocalCenter(body);
+    held.p = b3Add(held.p, b3RotateVector(b3Body_GetRotation(body), b3Sub(center, in_body.p)));
+    in_body.p = center;
+    b3Joint_SetLocalFrameA(lock.joint, held);
+    b3Joint_SetLocalFrameB(lock.joint, in_body);
+}
+
+/// The world axis that is alone among the three in being frozen, or in being free.
+auto get_lone_axis(const math::bvec3& frozen) -> b3Vec3
+{
+    const bool is_frozen = int(frozen.x) + int(frozen.y) + int(frozen.z) == 1;
+    return {frozen.x == is_frozen ? 1.0f : 0.0f,
+            frozen.y == is_frozen ? 1.0f : 0.0f,
+            frozen.z == is_frozen ? 1.0f : 0.0f};
+}
+
+/// Makes a body too heavy to turn about its frozen axes, for the rotation it has now. What presses on it then meets a
+/// body that does not give way there: were its turning only taken back after a step, the solver would count on it, and
+/// the body would sink into what holds it.
+void stiffen_frozen_turn(box3d::turn_lock& lock, b3BodyId body)
+{
+    const b3Quat rotation = b3Body_GetRotation(body);
+    const b3Vec3 lone_axis = b3InvRotateVector(rotation, get_lone_axis(lock.frozen));
+    // The inertia around a body's one free axis stays as it was made: the body turns about that axis alone.
+    if(b3DistanceSquared(lone_axis, lock.stiff_axis) < frozen_turn_tolerance * frozen_turn_tolerance)
+    {
+        return;
+    }
+    lock.stiff_axis = lone_axis;
+    b3MassData mass = lock.mass;
+    const float added = frozen_turn_stiffness * (mass.inertia.cx.x + mass.inertia.cy.y + mass.inertia.cz.z);
+    const b3Matrix3 added_in_world = {{lock.frozen.x ? added : 0.0f, 0.0f, 0.0f},
+                                      {0.0f, lock.frozen.y ? added : 0.0f, 0.0f},
+                                      {0.0f, 0.0f, lock.frozen.z ? added : 0.0f}};
+    const b3Matrix3 to_world = b3MakeMatrixFromQuat(rotation);
+    mass.inertia = b3AddMM(mass.inertia, b3MulMM(b3Transpose(to_world), b3MulMM(added_in_world, to_world)));
+    b3Body_SetMassData(body, mass);
+}
+
+void release_position_lock(entt::handle owner)
+{
+    if(const auto* lock = owner.try_get<box3d::position_lock>())
+    {
+        if(b3Joint_IsValid(lock->joint))
+        {
+            b3DestroyJoint(lock->joint, false);
+        }
+        owner.remove<box3d::position_lock>();
+    }
+}
+
+/// Gives a body that still stands its own mass back.
+void release_turn_lock(entt::handle owner, b3BodyId body)
+{
+    if(const auto* lock = owner.try_get<box3d::turn_lock>())
+    {
+        if(b3Body_IsValid(body))
+        {
+            b3Body_SetMassData(body, lock->mass);
+        }
+        owner.remove<box3d::turn_lock>();
+    }
+}
+
+/// Holds the center of mass of a dynamic body on the @p frozen axes: on one frozen from now on where it is, on the
+/// others where it was held already. Held from where it is, it would take over what it gives way under a load.
+void hold_frozen_position(box3d::world& world, entt::handle owner, b3BodyId body, const math::bvec3& frozen)
+{
+    if(!math::any(frozen))
+    {
+        release_position_lock(owner);
+        return;
+    }
+    auto& lock = owner.get_or_emplace<box3d::position_lock>();
+    if(B3_IS_NULL(lock.joint))
+    {
+        b3MotionLockJointDef def = b3DefaultMotionLockJointDef();
+        def.base.bodyIdA = world.ground;
+        def.base.bodyIdB = body;
+        def.base.localFrameB = {b3Body_GetLocalCenter(body), box3d::identity_quat()};
+        lock.joint = b3CreateMotionLockJoint(world.id, &def);
+    }
+    // The ground body lies at the origin: a place in its space is that place in the world.
+    math::vec3 held = box3d::from_b3(b3Joint_GetLocalFrameA(lock.joint).p);
+    const math::vec3 center = box3d::from_b3_pos(b3Body_GetWorldCenter(body));
+    for(int axis = 0; axis < 3; ++axis)
+    {
+        if(frozen[axis] && !b3MotionLockJoint_IsLinearLockEnabled(lock.joint, axis))
+        {
+            held[axis] = center[axis];
+        }
+        b3MotionLockJoint_EnableLinearLock(lock.joint, axis, frozen[axis]);
+    }
+    b3Joint_SetLocalFrameA(lock.joint, {box3d::to_b3(held), box3d::identity_quat()});
+}
+
+/// Holds a dynamic body that may turn about some axes only from turning about the @p frozen ones.
+void hold_frozen_turn(entt::handle owner, b3BodyId body, const math::bvec3& frozen)
+{
+    release_turn_lock(owner, body);
+    if(!math::any(frozen) || math::all(frozen))
+    {
+        return;
+    }
+    auto& lock = owner.emplace<box3d::turn_lock>();
+    lock.frozen = frozen;
+    lock.mass = b3Body_GetMassData(body);
+    stiffen_frozen_turn(lock, body);
+}
+
+/// Fits what holds an entity's body on its frozen axes to a mass or a center of mass that changed.
+void refresh_frozen_axes(entt::handle owner, b3BodyId body)
+{
+    if(auto* lock = owner.try_get<box3d::turn_lock>())
+    {
+        lock->mass = b3Body_GetMassData(body);
+        lock->stiff_axis = b3Vec3_zero;
+        stiffen_frozen_turn(*lock, body);
+    }
+    if(const auto* lock = owner.try_get<box3d::position_lock>())
+    {
+        follow_center_of_mass(*lock, body);
+    }
+}
+
+/// Places a dynamic body. What holds it on its frozen axes moves as far as the body does: made again from where the
+/// body is, it would take over what the body gives way under a load each time any of its transform is written.
+void place_dynamic_body(entt::handle owner, b3BodyId body, const b3WorldTransform& target)
+{
+    const b3Pos former_center = b3Body_GetWorldCenter(body);
+    b3Body_SetTransform(body, target.p, target.q);
+    if(auto* lock = owner.try_get<box3d::turn_lock>())
+    {
+        stiffen_frozen_turn(*lock, body);
+    }
+    if(const auto* lock = owner.try_get<box3d::position_lock>())
+    {
+        b3Transform held = b3Joint_GetLocalFrameA(lock->joint);
+        held.p = b3Add(held.p, b3SubPos(b3Body_GetWorldCenter(body), former_center));
+        b3Joint_SetLocalFrameA(lock->joint, held);
+    }
+}
+
 void update_rigidbody_mass_and_inertia(box3d::rigidbody& body, physics_component& comp)
 {
     if(!b3Body_IsValid(body.body))
@@ -1316,9 +1512,12 @@ void update_rigidbody_mass_and_inertia(box3d::rigidbody& body, physics_component
     if(comp.get_body_type() == rigidbody_type::dynamic)
     {
         apply_body_mass(body.body, comp.get_mass());
-        return;
     }
-    b3Body_ApplyMassFromShapes(body.body);
+    else
+    {
+        b3Body_ApplyMassFromShapes(body.body);
+    }
+    refresh_frozen_axes(comp.get_owner(), body.body);
 }
 
 /**
@@ -1369,17 +1568,10 @@ void rebuild_shapes(box3d::world& world, box3d::rigidbody& body, physics_compone
     body.applied_surface_velocity = comp.get_surface_velocity();
     body.applied_material_id = surface.userMaterialId;
 
-    shape_build_context ctx{world, body, b3DefaultShapeDef(), body.shape_scale};
-    ctx.def.userData = box3d::encode_entity(owner.entity());
+    const b3Filter filter = box3d::make_filter(body.category_bits, body.mask_bits);
+    shape_build_context ctx{world, body, make_shape_def(owner, filter), body.shape_scale};
     ctx.def.baseMaterial = surface;
-    ctx.def.filter = box3d::make_filter(body.category_bits, body.mask_bits);
     ctx.def.isSensor = comp.is_sensor();
-    // Needed on sensors so they scan, and on everything else so sensors can see it.
-    ctx.def.enableSensorEvents = true;
-    // Contacts are folded from the touching set each step; the event buffers are unused.
-    ctx.def.enableContactEvents = false;
-    ctx.def.enableHitEvents = false;
-    ctx.def.updateBodyMass = false;
 
     for(const auto& s : comp.get_shapes())
     {
@@ -1410,6 +1602,9 @@ void update_rigidbody_kind(box3d::rigidbody& body, physics_component& comp)
     const b3BodyType type = box3d::to_b3_type(comp.get_body_type());
     if(b3Body_GetType(body.body) != type)
     {
+        // Only a dynamic body is held on its frozen axes.
+        release_position_lock(comp.get_owner());
+        release_turn_lock(comp.get_owner(), body.body);
         // Resets the mass properties; callers re-apply them afterwards.
         b3Body_SetType(body.body, type);
         // A body made kinematic where it stands (an arrow that sticks) is placed, not moved, by the pose it is given.
@@ -1432,7 +1627,7 @@ void update_rigidbody_kind(box3d::rigidbody& body, physics_component& comp)
     }
 }
 
-void update_rigidbody_constraints(box3d::rigidbody& body, physics_component& comp)
+void update_rigidbody_constraints(box3d::world& world, box3d::rigidbody& body, physics_component& comp)
 {
     if(!b3Body_IsValid(body.body))
     {
@@ -1440,31 +1635,17 @@ void update_rigidbody_constraints(box3d::rigidbody& body, physics_component& com
     }
     const auto freeze_position = comp.get_freeze_position();
     const auto freeze_rotation = comp.get_freeze_rotation();
-    b3MotionLocks locks{};
-    locks.linearX = freeze_position.x;
-    locks.linearY = freeze_position.y;
-    locks.linearZ = freeze_position.z;
-    locks.angularX = freeze_rotation.x;
-    locks.angularY = freeze_rotation.y;
-    locks.angularZ = freeze_rotation.z;
-    b3Body_SetMotionLocks(body.body, locks);
-    // Box3D recomputes the mass from the shape densities whenever the locks turn a fixed
-    // rotation on or off, which drops the authored mass: a 1 kg capsule with its rotation
-    // frozen would weigh two tons, and an impulse would barely move it.
-    update_rigidbody_mass_and_inertia(body, comp);
-
-    // Adjust velocities to respect the locks.
-    b3Vec3 linear = b3Body_GetLinearVelocity(body.body);
-    linear.x = freeze_position.x ? 0.0f : linear.x;
-    linear.y = freeze_position.y ? 0.0f : linear.y;
-    linear.z = freeze_position.z ? 0.0f : linear.z;
-    b3Body_SetLinearVelocity(body.body, linear);
-
-    b3Vec3 angular = b3Body_GetAngularVelocity(body.body);
-    angular.x = freeze_rotation.x ? 0.0f : angular.x;
-    angular.y = freeze_rotation.y ? 0.0f : angular.y;
-    angular.z = freeze_rotation.z ? 0.0f : angular.z;
-    b3Body_SetAngularVelocity(body.body, angular);
+    // Only the simulation is held: a static or kinematic body goes where its transform says.
+    const bool is_simulated = comp.get_body_type() == rigidbody_type::dynamic;
+    b3Body_SetFixedRotation(body.body, is_simulated && math::all(freeze_rotation));
+    if(is_simulated)
+    {
+        hold_frozen_position(world, comp.get_owner(), body.body, freeze_position);
+        hold_frozen_turn(comp.get_owner(), body.body, freeze_rotation);
+        b3Body_SetLinearVelocity(body.body,
+                                 without_frozen_axes(b3Body_GetLinearVelocity(body.body), freeze_position));
+        stop_frozen_turning(body.body, freeze_rotation);
+    }
 
     wake_up(body);
 }
@@ -1605,7 +1786,7 @@ void update_rigidbody_full(box3d::world& world, box3d::rigidbody& body, physics_
     update_rigidbody_kind(body, comp);
     // Rebuilding the shapes applies material, layer and mass.
     rebuild_shapes(world, body, comp);
-    update_rigidbody_constraints(body, comp);
+    update_rigidbody_constraints(world, body, comp);
     update_rigidbody_gravity(body, comp);
     update_rigidbody_damping(body, comp);
     update_rigidbody_motion(body, comp);
@@ -1682,6 +1863,8 @@ void destroy_physics_body(box3d::world& world, entt::handle entity, bool from_ph
         world.contacts.release(entity, unravel::contact_end_reason::other_disabled, notify);
 
         release_rigidbody(*body);
+        release_position_lock(entity);
+        release_turn_lock(entity, b3_nullBodyId);
     }
 
     if(from_physics_component)
@@ -1729,7 +1912,7 @@ void sync_physics_body(box3d::world& world, physics_component& comp, bool force 
 
             if(comp.is_property_dirty(physics_property::constraints))
             {
-                update_rigidbody_constraints(body, comp);
+                update_rigidbody_constraints(world, body, comp);
             }
             if(comp.is_property_dirty(physics_property::gravity))
             {
@@ -1984,8 +2167,7 @@ void teleport_dynamic_transform(box3d::world& world,
                                 physics_component& comp,
                                 const transform_component& transform)
 {
-    const b3WorldTransform target = make_world_transform(comp.get_stepped_pose());
-    b3Body_SetTransform(body.body, target.p, target.q);
+    place_dynamic_body(comp.get_owner(), body.body, make_world_transform(comp.get_stepped_pose()));
     apply_shape_scale_if_needed(world, body, comp, transform);
     restart_sleep_count(world, body.body);
 }
@@ -2098,6 +2280,49 @@ auto from_physics(transform_component& transform, physics_component& comp) -> bo
     transform.set_dirty(system_id, false);
     comp.set_dirty(system_id, false);
     return result;
+}
+
+// --- frozen turning ---------------------------------------------------------------------
+
+/// Notes the rotation the bodies that may turn about some axes only begin the step with, and stops what turned them
+/// about the others since the last one.
+void begin_frozen_turns(entt::registry& registry)
+{
+    registry.view<turn_lock, rigidbody>().each(
+        [](turn_lock& lock, const rigidbody& body)
+        {
+            if(!b3Body_IsValid(body.body))
+            {
+                return;
+            }
+            // Of a sleeping body as well: the step may wake it.
+            lock.rotation = b3Body_GetRotation(body.body);
+            if(b3Body_IsAwake(body.body))
+            {
+                stop_frozen_turning(body.body, lock.frozen);
+            }
+        });
+}
+
+/// Takes back the little the step still turned bodies about their frozen axes, so that it never adds up.
+void take_back_frozen_turns(entt::registry& registry)
+{
+    registry.view<turn_lock, rigidbody>().each(
+        [](turn_lock& lock, const rigidbody& body)
+        {
+            if(!b3Body_IsValid(body.body) || !b3Body_IsAwake(body.body))
+            {
+                return;
+            }
+            // The vector part of a turn lies along the axis it goes about.
+            b3Quat turn = b3MulQuat(b3Body_GetRotation(body.body), b3Conjugate(lock.rotation));
+            turn.v = without_frozen_axes(turn.v, lock.frozen);
+            const b3Quat rotation = b3NormalizeQuat(b3MulQuat(b3NormalizeQuat(turn), lock.rotation));
+            const b3Vec3 center = b3RotateVector(rotation, b3Body_GetLocalCenter(body.body));
+            b3Body_SetTransform(body.body, b3OffsetPos(b3Body_GetWorldCenter(body.body), b3Neg(center)), rotation);
+            stop_frozen_turning(body.body, lock.frozen);
+            stiffen_frozen_turn(lock, body.body);
+        });
 }
 
 // --- character controller ---------------------------------------------------------------
@@ -2895,13 +3120,10 @@ void make_character_controller_body(box3d::world& world, entt::handle entity, ch
         return;
     }
 
-    b3ShapeDef shape_def = b3DefaultShapeDef();
-    shape_def.userData = box3d::encode_entity(entity.entity());
-    shape_def.filter = box3d::make_filter(cc.category_bits, cc.mask_bits);
-    shape_def.enableSensorEvents = true;
-    shape_def.enableContactEvents = false;
-    shape_def.enableHitEvents = false;
+    b3ShapeDef shape_def = make_shape_def(entity, box3d::make_filter(cc.category_bits, cc.mask_bits));
     shape_def.baseMaterial.userMaterialId = box3d::character_material;
+    // Nothing else gives this body its mass.
+    shape_def.updateBodyMass = true;
 
     if(2.0f * cc.half_segment < B3_MIN_CAPSULE_LENGTH)
     {
@@ -3781,13 +4003,9 @@ void create_ragdoll_part(box3d::world& world,
         return;
     }
     part.body.shape_scale = math::abs(bone_transform.get_scale_global());
-    shape_build_context ctx{world, part.body, b3DefaultShapeDef(), part.body.shape_scale};
+    const b3ShapeDef shape_def = make_shape_def(owner, make_ragdoll_filter(comp, ragdoll, owner));
+    shape_build_context ctx{world, part.body, shape_def, part.body.shape_scale};
     ctx.def.userData = box3d::encode_entity(runtime.bone.entity());
-    ctx.def.filter = make_ragdoll_filter(comp, ragdoll, owner);
-    ctx.def.enableSensorEvents = true;
-    ctx.def.enableContactEvents = false;
-    ctx.def.enableHitEvents = false;
-    ctx.def.updateBodyMass = false;
     ctx.def.baseMaterial.friction = ragdoll_friction;
     ctx.def.baseMaterial.rollingResistance = ragdoll_rolling_resistance;
     add_convex_shape(ctx, definition.shape);
@@ -4516,8 +4734,8 @@ struct destructible
     /// Per chunk, the one hull shape that stands in for its pieces on the island that holds them all, and that island.
     std::vector<b3ShapeId> chunk_shapes;
     std::vector<uint32_t> chunk_owners;
-    /// Per piece, its hull at the object's scale in a compound made already (find_scaled_piece_hulls): a shape takes it
-    /// as it is. Empty at scale 1, where the asset's own hulls fit, and where only a stretched copy fits.
+    /// Per piece, its hull at the object's scale in a compound made already (find_scaled_piece_hulls): what stands
+    /// takes it as it is. Empty at scale 1, where the asset's own hulls fit, and where only a stretched copy fits.
     std::vector<const b3HullData*> piece_hulls;
     bool has_looked_for_piece_hulls{false};
     /// The scale the shapes were built at.
@@ -4552,13 +4770,7 @@ auto make_destructible_filter(const destructible_component& comp, entt::handle o
 auto make_destructible_shape_def(const destructible_component& comp, entt::handle owner, bool is_small, int group)
     -> b3ShapeDef
 {
-    b3ShapeDef def = b3DefaultShapeDef();
-    def.userData = box3d::encode_entity(owner.entity());
-    def.filter = make_destructible_filter(comp, owner, is_small, group);
-    def.enableSensorEvents = true;
-    def.enableContactEvents = false;
-    def.enableHitEvents = comp.get_impact_damage();
-    def.updateBodyMass = false;
+    b3ShapeDef def = make_shape_def(owner, make_destructible_filter(comp, owner, is_small, group));
     def.baseMaterial = get_destructible_surface(comp);
     return def;
 }
@@ -4650,11 +4862,11 @@ auto make_destructible_compound(const std::shared_ptr<const unravel::destructibl
     {
         return nullptr;
     }
-    made->data = b3ConvertBytesToCompound(made->bytes.data(), static_cast<int>(made->bytes.size()));
-    if(made->data == nullptr)
+    if(b3ValidateCompound(made->bytes.data(), static_cast<int>(made->bytes.size())) == nullptr)
     {
         return nullptr;
     }
+    made->data = reinterpret_cast<b3CompoundData*>(made->bytes.data());
     write_compound_surface(*made, surface);
     return made;
 }
@@ -4779,16 +4991,25 @@ void find_scaled_piece_hulls(destructible& parts)
     }
 }
 
-/// A shape of @p hull stretched by @p scale: the hull as it is at scale 1, a stretched copy at any other.
-auto create_scaled_hull_shape(b3BodyId body, const b3ShapeDef& def, const uint8_t* hull, const math::vec3& scale)
+/// A shape of a destructible's @p hull stretched by @p scale. A loose part's is smaller by its gap; what still stands
+/// keeps the size it is drawn at, so that no ray passes between two pieces.
+auto create_part_shape(b3BodyId body, const b3ShapeDef& def, const b3HullData* hull, const math::vec3& scale)
     -> b3ShapeId
 {
-    const auto* data = reinterpret_cast<const b3HullData*>(hull);
+    if(b3Body_GetType(body) == b3_dynamicBody)
+    {
+        const math::vec3 center = box3d::from_b3(b3AABB_Center(hull->aabb)) * scale;
+        const math::vec3 half_size = box3d::from_b3(b3AABB_Extents(hull->aabb)) * math::abs(scale);
+        const math::vec3 kept = math::max(1.0f - loose_part_gap / half_size, math::vec3(loose_part_min_size));
+        b3Transform placed = box3d::identity_transform();
+        placed.p = box3d::to_b3(center * (1.0f - kept));
+        return b3CreateTransformedHullShape(body, &def, hull, placed, box3d::to_b3(scale * kept));
+    }
     if(scale == math::vec3(1.0f))
     {
-        return b3CreateHullShape(body, &def, data);
+        return b3CreateHullShape(body, &def, hull);
     }
-    return b3CreateTransformedHullShape(body, &def, data, box3d::identity_transform(), box3d::to_b3(scale));
+    return b3CreateTransformedHullShape(body, &def, hull, box3d::identity_transform(), box3d::to_b3(scale));
 }
 
 /// Gives @p piece a hull shape on @p body, at the object's scale.
@@ -4802,9 +5023,9 @@ auto add_destructible_piece_shape(const destructible& parts, b3BodyId body, b3Sh
     def.baseMaterial.userMaterialId = encode_destructible_piece(def.baseMaterial.userMaterialId, piece);
     if(piece < parts.piece_hulls.size() && parts.piece_hulls[piece] != nullptr)
     {
-        return b3CreateHullShape(body, &def, parts.piece_hulls[piece]);
+        return create_part_shape(body, def, parts.piece_hulls[piece], math::vec3(1.0f));
     }
-    return create_scaled_hull_shape(body, def, bytes, parts.scale);
+    return create_part_shape(body, def, reinterpret_cast<const b3HullData*>(bytes), parts.scale);
 }
 
 /**
@@ -4969,7 +5190,8 @@ void add_chunk_shapes(const destructible_runtime& runtime,
         }
         // The chunk's hull names no piece: a hit on it lands on the piece nearest the point.
         const b3ShapeDef& def = defs.get(runtime.islands[island].is_small);
-        parts.chunk_shapes[c] = create_scaled_hull_shape(parts.bodies[island], def, bytes, parts.scale);
+        const auto* hull = reinterpret_cast<const b3HullData*>(bytes);
+        parts.chunk_shapes[c] = create_part_shape(parts.bodies[island], def, hull, parts.scale);
         parts.chunk_owners[c] = island;
         std::fill(first, first + item.piece_count, island);
         touched[island] = 1;
@@ -5136,8 +5358,8 @@ void make_new_island_bodies(world& w, entt::handle owner, destructible_runtime& 
     }
 }
 
-/// Makes the body of each simulated island static while the island is held and dynamic once nothing holds it: the
-/// whole object's static body falls when its last hold breaks.
+/// Makes the body of each simulated island static where the island is held and dynamic where nothing holds it: an
+/// object without a hold still has the whole object's static body when it starts to fall.
 void set_island_body_types(destructible_runtime& runtime, destructible& parts)
 {
     const auto& islands = runtime.graph.get_islands();
@@ -5425,6 +5647,8 @@ struct destructible_hit_side
     uint64_t material{0};
     /// Kilograms, 0 for a static or kinematic body.
     float mass{0.0f};
+    /// The destructible the body is a part of. Null for any other body.
+    entt::entity destructible{entt::null};
 };
 
 /// A hit of a step between two bodies, one of them a destructible's.
@@ -5439,13 +5663,18 @@ struct destructible_hit
 };
 
 /// One body of @p shape's hit, with its user material @p material.
-auto make_hit_side(b3ShapeId shape, uint64_t material) -> destructible_hit_side
+auto make_hit_side(const entt::registry& registry, b3ShapeId shape, uint64_t material) -> destructible_hit_side
 {
     destructible_hit_side side;
     side.body = b3Shape_GetBody(shape);
     side.shape = shape;
     side.material = material;
     side.mass = b3Body_GetType(side.body) == b3_dynamicBody ? b3Body_GetMass(side.body) : 0.0f;
+    const entt::entity entity = decode_entity(b3Body_GetUserData(side.body));
+    if(entity != entt::null && registry.valid(entity) && registry.all_of<destructible>(entity))
+    {
+        side.destructible = entity;
+    }
     return side;
 }
 
@@ -5471,14 +5700,13 @@ void damage_destructible_by_hit(entt::registry& registry,
                                 const destructible_hit& hit,
                                 const math::vec3& push_direction)
 {
-    const entt::entity entity = decode_entity(b3Body_GetUserData(target.body));
-    if(entity == entt::null || !registry.valid(entity))
+    if(target.destructible == entt::null)
     {
         return;
     }
-    auto* parts = registry.try_get<destructible>(entity);
-    auto* comp = registry.try_get<destructible_component>(entity);
-    if(parts == nullptr || comp == nullptr || !comp->get_impact_damage())
+    const auto& parts = registry.get<destructible>(target.destructible);
+    auto* comp = registry.try_get<destructible_component>(target.destructible);
+    if(comp == nullptr || !comp->get_impact_damage())
     {
         return;
     }
@@ -5486,7 +5714,7 @@ void damage_destructible_by_hit(entt::registry& registry,
     destructible_damage_request request;
     request.point = hit.point;
     request.amount = hit.impulse;
-    request.radius = parts->impact_radius + other_radius;
+    request.radius = parts.impact_radius + other_radius;
     request.full_radius = other_radius;
     // A body that moves took the hit's momentum in the contact already.
     if(b3Body_GetType(target.body) != b3_dynamicBody)
@@ -5530,9 +5758,14 @@ void collect_destructible_hits(world& w, entt::registry& registry)
             continue;
         }
         destructible_hit hit;
-        hit.a = make_hit_side(event.shapeIdA, event.userMaterialIdA);
-        hit.b = make_hit_side(event.shapeIdB, event.userMaterialIdB);
+        hit.a = make_hit_side(registry, event.shapeIdA, event.userMaterialIdA);
+        hit.b = make_hit_side(registry, event.shapeIdB, event.userMaterialIdB);
         if(hit.a.mass <= 0.0f && hit.b.mass <= 0.0f)
+        {
+            continue;
+        }
+        // The bodies of an entity that hears its collisions report their hits too.
+        if(hit.a.destructible == entt::null && hit.b.destructible == entt::null)
         {
             continue;
         }
@@ -5617,7 +5850,7 @@ void add_contact_points(const b3ContactData& contact, b3BodyId self, std::vector
             point.normal_on_b = -normal;
             point.distance = touched.separation;
             point.impulse = touched.totalNormalImpulse;
-            // Negative while the two come at each other.
+            // Negative while the two come at each other. Measured for shapes with hit events (needs_contact_speed).
             point.speed = std::max(-touched.normalVelocity, 0.0f);
         }
     }
@@ -5746,52 +5979,94 @@ void note_sensor_visitors(world& w, unravel::scene& scn, entt::handle self)
     }
 }
 
-/// Notes what the scenery colliders of @p self touch: a terrain's tiles, plants, the parts of a destructible.
-void note_scenery_contacts(world& w, unravel::scene& scn, entt::handle self)
+/// Calls @p visit with each body of an entity, whatever it belongs to, but a character's: its own, a ragdoll's limbs, a
+/// terrain's tiles, plants, the parts of a destructible.
+template<typename Visit>
+void each_body_of(const world& w, entt::handle self, Visit&& visit)
 {
+    if(const auto* body = self.try_get<rigidbody>())
+    {
+        visit(body->body);
+    }
+    if(const auto* limbs = self.try_get<ragdoll>())
+    {
+        for(const auto& limb : limbs->parts)
+        {
+            visit(limb.body.body);
+        }
+    }
     if(const auto terrain = w.terrains.find(self.entity()); terrain != w.terrains.end())
     {
         for(const b3BodyId tile : terrain->second.bodies)
         {
-            note_body_contacts(w, scn, self, tile);
+            visit(tile);
         }
     }
     if(const auto plants = w.foliage.find(self.entity()); plants != w.foliage.end())
     {
         for(const auto& plant : plants->second)
         {
-            note_body_contacts(w, scn, self, plant.second);
+            visit(plant.second);
         }
     }
     if(const auto* parts = self.try_get<destructible>())
     {
         for(const b3BodyId part : parts->bodies)
         {
-            note_body_contacts(w, scn, self, part);
+            visit(part);
         }
     }
 }
 
-/// Notes what the bodies of an entity that hears its collisions touch, whatever they belong to. One side is enough: the
-/// other hears of the same pair.
+/// Notes what the bodies of an entity that hears its collisions touch. One side is enough: the other hears of the same
+/// pair.
 void note_collisions_of(world& w, unravel::scene& scn, entt::handle self)
 {
-    if(const auto* body = self.try_get<rigidbody>())
-    {
-        note_body_contacts(w, scn, self, body->body);
-    }
-    if(const auto* limbs = self.try_get<ragdoll>())
-    {
-        for(const auto& limb : limbs->parts)
-        {
-            note_body_contacts(w, scn, self, limb.body.body);
-        }
-    }
+    each_body_of(w,
+                 self,
+                 [&](b3BodyId body)
+                 {
+                     note_body_contacts(w, scn, self, body);
+                 });
     if(const auto* character = self.try_get<character_controller>())
     {
         note_hits_on_character(w, scn, self, *character);
     }
-    note_scenery_contacts(w, scn, self);
+}
+
+/// Has Box3D measure the speed the bodies of an entity meet others at, or stop, once its collisions are heard or no
+/// longer. The shapes made later take it from make_shape_def.
+void measure_contact_speed(entt::registry& registry, entt::entity entity, bool is_heard)
+{
+    const auto* w = registry.ctx().find<world>();
+    if(w == nullptr || !w->is_valid())
+    {
+        return;
+    }
+    const entt::handle self(registry, entity);
+    const bool has_hit_events = needs_contact_speed(self, is_heard);
+    const auto apply = [&](b3BodyId body)
+    {
+        if(b3Body_IsValid(body))
+        {
+            b3Body_EnableHitEvents(body, has_hit_events);
+        }
+    };
+    each_body_of(*w, self, apply);
+    if(const auto* character = self.try_get<character_controller>())
+    {
+        apply(character->body);
+    }
+}
+
+void on_create_hears_collisions(entt::registry& registry, entt::entity entity)
+{
+    measure_contact_speed(registry, entity, true);
+}
+
+void on_destroy_hears_collisions(entt::registry& registry, entt::entity entity)
+{
+    measure_contact_speed(registry, entity, false);
 }
 
 /// Notes what a character touched in its last step.
@@ -5946,16 +6221,10 @@ void box3d_backend::set_terrain_colliders(entt::handle entity, const physical_te
             def.position = box3d::to_b3_pos(corner);
             def.rotation = box3d::identity_quat();
             const b3BodyId body = b3CreateBody(world->id, &def);
-            b3ShapeDef shape = b3DefaultShapeDef();
-            shape.userData = box3d::encode_entity(entity.entity());
+            b3ShapeDef shape = box3d::make_shape_def(entity, box3d::make_filter(category, UINT64_MAX));
             shape.baseMaterial = layer_surfaces.empty() ? surface : layer_surfaces.front();
             shape.materials = layer_surfaces.empty() ? nullptr : layer_surfaces.data();
             shape.materialCount = int(layer_surfaces.size());
-            shape.filter = box3d::make_filter(category, UINT64_MAX);
-            shape.enableSensorEvents = true;
-            shape.enableContactEvents = false;
-            shape.enableHitEvents = false;
-            shape.updateBodyMass = false;
             b3CreateHeightFieldShape(body, &shape, height_field);
             colliders.bodies.push_back(body);
         }
@@ -5987,7 +6256,7 @@ void box3d_backend::remove_terrain_colliders(entt::handle entity)
 namespace
 {
 /// The convex hull of @p mesh, made from the hull points its compile found (mesh::get_hull_points) the first time a
-/// plant asks, and again once the mesh loads again; null for a mesh whose points enclose no volume.
+/// plant asks, and again once the mesh loads again; null for a mesh too flat to collide.
 auto get_foliage_hull_data(box3d::world& world, const asset_handle<mesh>& mesh) -> const b3HullData*
 {
     const auto source = mesh.try_get();
@@ -6015,7 +6284,7 @@ auto get_foliage_hull_data(box3d::world& world, const asset_handle<mesh>& mesh) 
     entry.hull = points.size() >= 4 ? box3d::create_hull_within_limits(points.data(), int(points.size())) : nullptr;
     if(entry.hull == nullptr)
     {
-        APPLOG_WARNING("The plants of {} have no convex collider: its points enclose no volume.", mesh.id());
+        APPLOG_WARNING("The plants of {} have no convex collider: the mesh is too flat to collide.", mesh.id());
     }
     return entry.hull;
 }
@@ -6078,7 +6347,7 @@ void move_foliage_body(box3d::world& world, b3BodyId body, const physical_foliag
 }
 
 /// The static body of @p collider of @p entity's plants in @p world, in category @p category, with the default surface,
-/// as a body without a material has; none for a plant without a shape, or whose mesh's hull points enclose no volume.
+/// as a body without a material has; none for a plant without a shape, or whose mesh is too flat to collide.
 auto create_foliage_body(box3d::world& world, entt::handle entity, const physical_foliage_collider& collider, uint64_t category)
     -> hpp::optional<b3BodyId>
 {
@@ -6097,15 +6366,10 @@ auto create_foliage_body(box3d::world& world, entt::handle entity, const physica
     def.position = box3d::to_b3_pos(collider.position);
     def.rotation = box3d::to_b3(collider.rotation);
     const b3BodyId body = b3CreateBody(world.id, &def);
-    b3ShapeDef shape = b3DefaultShapeDef();
-    shape.userData = box3d::encode_entity(entity.entity());
+    b3ShapeDef shape = box3d::make_shape_def(entity, box3d::make_filter(category, UINT64_MAX));
     shape.baseMaterial = box3d::make_surface_material(physics_material{});
-    shape.filter = box3d::make_filter(category, UINT64_MAX);
     // Plants exist only near moving bodies: sensors would see them come and go with those, not with themselves.
     shape.enableSensorEvents = false;
-    shape.enableContactEvents = false;
-    shape.enableHitEvents = false;
-    shape.updateBodyMass = false;
     add_foliage_shape(body, shape, collider, hull);
     // A plant can be made into a sleeping body.
     box3d::wake_bodies_around(world, body);
@@ -6691,7 +6955,9 @@ auto box3d_backend::get_world_stats() const -> world_stats
     stats.awake_body_count = b3World_GetAwakeBodyCount(world->id);
     stats.shape_count = counters.shapeCount;
     stats.contact_count = counters.contactCount;
-    stats.joint_count = counters.jointCount;
+    auto& registry = *engine::context().get_cached<ecs>().get_scene().registry;
+    // The joints that hold bodies on their frozen axes are the backend's own, none of the scene's.
+    stats.joint_count = counters.jointCount - int(registry.storage<box3d::position_lock>().size());
     stats.island_count = counters.islandCount;
     stats.step_ms = b3World_GetProfile(world->id).step;
     return stats;
@@ -6716,7 +6982,11 @@ void box3d_backend::apply_torque(physics_component& comp, const math::vec3& torq
         return;
     }
 
-    if(!box3d::add_torque(body->body, box3d::to_b3(torque), mode))
+    // About a frozen axis the body is heavy, which an angular acceleration would make up for.
+    const auto* lock = comp.get_owner().try_get<box3d::turn_lock>();
+    const math::bvec3 frozen = lock != nullptr ? lock->frozen : math::bvec3{false};
+    const b3Vec3 free_torque = box3d::without_frozen_axes(box3d::to_b3(torque), frozen);
+    if(!box3d::add_torque(body->body, free_torque, mode))
     {
         return;
     }
@@ -6830,6 +7100,8 @@ void box3d_backend::on_play_begin(rtti::context& ctx)
     registry.on_destroy<box3d::destructible>().connect<&on_destroy_box3d_destructible_component>();
     registry.on_construct<active_component>().connect<&on_create_active_component>();
     registry.on_destroy<active_component>().connect<&on_destroy_active_component>();
+    registry.on_construct<hears_collisions>().connect<&box3d::on_create_hears_collisions>();
+    registry.on_destroy<hears_collisions>().connect<&box3d::on_destroy_hears_collisions>();
 
     registry.view<physics_component>().each(
         [&](auto e, auto&& comp)
@@ -6907,6 +7179,8 @@ void box3d_backend::on_play_end(rtti::context& ctx)
     registry.on_destroy<box3d::destructible>().disconnect<&on_destroy_box3d_destructible_component>();
     registry.on_construct<active_component>().disconnect<&on_create_active_component>();
     registry.on_destroy<active_component>().disconnect<&on_destroy_active_component>();
+    registry.on_construct<hears_collisions>().disconnect<&box3d::on_create_hears_collisions>();
+    registry.on_destroy<hears_collisions>().disconnect<&box3d::on_destroy_hears_collisions>();
     registry.on_destroy<box3d::character_controller>().disconnect<&on_destroy_box3d_cc_component>();
     registry.on_destroy<box3d::rigidbody>().disconnect<&on_destroy_box3d_rigidbody_component>();
 
@@ -7005,9 +7279,11 @@ void box3d_backend::simulate(delta_t step_dt)
     }
 
     // Exactly one time step per call.
+    box3d::begin_frozen_turns(registry);
     world.in_simulate = true;
     b3World_Step(world.id, dt, sub_steps);
     world.in_simulate = false;
+    box3d::take_back_frozen_turns(registry);
     box3d::restore_sleep(world, registry);
     registry.view<character_controller_component, box3d::character_controller, active_component>().each(
         [&](auto /*e*/, auto&& comp, auto&& cc, auto&& /*active*/)

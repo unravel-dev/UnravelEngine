@@ -136,7 +136,7 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Axes the body may not move along or turn about.
+        /// World axes the simulation may not move the body along or turn it about. Only dynamic bodies are held.
         /// </summary>
         public RigidbodyConstraints constraints
         {

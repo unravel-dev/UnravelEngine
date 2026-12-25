@@ -517,6 +517,11 @@ auto match_terrain_contents(const std::shared_ptr<const terrain_data>& data, con
     return copy;
 }
 
+auto get_terrain_format_version() -> uint32_t
+{
+    return terrain_data::FORMAT_VERSION ^ static_cast<uint32_t>(B3_HEIGHT_FIELD_VERSION);
+}
+
 auto save_terrain_data(const fs::path& path, const terrain_data& data) -> bool
 {
     fs::error_code ec;
@@ -530,7 +535,7 @@ auto save_terrain_data(const fs::path& path, const terrain_data& data) -> bool
             saved = serialization::write_binary(stream,
                                                 [&](ser20::oarchive_binary_t& ar)
                                                 {
-                                                    const uint32_t version = terrain_data::FORMAT_VERSION;
+                                                    const uint32_t version = get_terrain_format_version();
                                                     return try_save(ar, ser20::make_nvp("version", version)) &&
                                                            try_save(ar, ser20::make_nvp("terrain", data));
                                                 });
@@ -558,7 +563,7 @@ auto load_terrain_data(const fs::path& path) -> std::shared_ptr<terrain_data>
                                                    [&](ser20::iarchive_binary_t& ar)
                                                    {
                                                        try_load(ar, ser20::make_nvp("version", version));
-                                                       if(version != terrain_data::FORMAT_VERSION)
+                                                       if(version != get_terrain_format_version())
                                                        {
                                                            return false;
                                                        }

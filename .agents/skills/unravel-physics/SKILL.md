@@ -24,19 +24,32 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 - Forces and torques reach dynamic bodies only (`apply_force` returns early
   otherwise). A kinematic body moves through its transform; a velocity written to it is
   discarded by the next sync.
-- Box3D's `b3Body_SetType` and `b3Body_SetMotionLocks` (when a fixed rotation turns on or off)
-  recompute the mass from the shape densities and drop the authored mass: call
-  `update_rigidbody_mass_and_inertia` after either. Symptom: an impulse barely moves a
-  rotation-frozen body while acceleration and velocity-change modes still work. Read
-  `b3Body_GetMass` first when a Box3D body ignores impulses.
+- Box3D's `b3Body_SetType` recomputes the mass from the shape densities and drops the authored mass:
+  call `update_rigidbody_mass_and_inertia` after it. Symptom: an impulse barely moves a body while
+  acceleration and velocity-change modes still work. Read `b3Body_GetMass` first when a Box3D body
+  ignores impulses.
+- Frozen axes hold dynamic bodies only. Box3D stops the whole rotation itself
+  (`b3Body_SetFixedRotation`). A frozen position is a joint at the center of mass (`position_lock`
+  on the entity), which gives by millimeters under a load many times the body's weight. One or two
+  frozen rotation axes (`turn_lock`, the only entities a step visits): the body is too heavy to turn
+  there for the rotation it has (`stiffen_frozen_turn`), and what it still turned is taken back after
+  the step, so `b3Body_GetMassData` of such a body reads the added inertia. Code that places a dynamic
+  body goes through `place_dynamic_body`, and code that sets its mass through
+  `update_rigidbody_mass_and_inertia`, or the locks hold what the body was.
+- Every Box3D shape starts from `make_shape_def`, which decides its events. Box3D measures the speed two
+  shapes meet at (`manifold_point::speed`) only where one has hit events on: entities that hear their
+  collisions and destructibles that impacts damage (`needs_contact_speed`).
 - Box3D bakes entity scale into shapes (a scale change rebuilds them) and gives concave meshes
   contacts on static bodies only. It solves with `settings.physics.sub_steps` (4, clamped to 1..16)
   per fixed step.
 - Box3D takes hulls of at most 128 faces and 128 edges. Every Box3D hull goes through
   `create_hull_within_limits` (`box3d_hull.cpp`), which tries fewer vertices until one fits and
   keeps the farthest points, so a detailed mesh's convex shape keeps its size. The refused
-  attempts are not logged. Points that enclose no volume (a flat mesh) make no shape and a warning
-  that says so.
+  attempts are not logged. Box3D refuses a hull thinner than a thousandth of its longest side, or
+  than 5 mm at any size: a small one (a coin, a model in small units) is made enlarged and scaled
+  back, so its shape alone decides, down to 0.05 mm. A mesh too flat makes no shape and a warning
+  that says so; a cylinder is thickened to what Box3D takes (`create_cylinder_shape`), because
+  `b3CreateCylinder` crashes on a refused hull.
 - Box3D moves a kinematic body to its transform by velocity, which it caps per step.
   `move_kinematic_transform` places the body at once instead when one step cannot carry the move
   (`step_carries`), which would stop short for good, and when the body is not `placed` yet: made,
@@ -178,7 +191,7 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 - A ragdoll looks wrong: compare its drawn bones with its bodies before tuning
   ([joints-and-ragdolls.md](joints-and-ragdolls.md), "Reading a ragdoll").
 - A body ignores forces: check its type (dynamic only), then on Box3D its mass
-  (`b3Body_GetMass` against the authored mass), then its motion locks.
+  (`b3Body_GetMass` against the authored mass), then its frozen axes.
 - A stutter: compare the mover's `interpolate` flag, then whether something writes its
   transform every frame (a write restarts the motion), then the camera's update order.
 

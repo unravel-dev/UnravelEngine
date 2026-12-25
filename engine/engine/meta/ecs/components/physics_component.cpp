@@ -523,13 +523,17 @@ REFLECT(physics_component)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "freeze_position"},
             entt::attribute{"pretty_name", "Freeze Position"},
-            entt::attribute{"tooltip", "Freeze."},
+            entt::attribute{"tooltip",
+                            "The simulation does not move the body along the checked world axes. Only dynamic bodies "
+                            "are held."},
         })
         .data<&physics_component::set_freeze_rotation, &physics_component::get_freeze_rotation>("freeze_rotation"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "freeze_rotation"},
             entt::attribute{"pretty_name", "Freeze Rotation"},
-            entt::attribute{"tooltip", "Freeze."},
+            entt::attribute{"tooltip",
+                            "The simulation does not turn the body about the checked world axes. Only dynamic bodies "
+                            "are held."},
         })
         .data<&physics_component::set_material, &physics_component::get_material>("material"_hs)
         .custom<entt::attributes>(entt::attributes{

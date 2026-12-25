@@ -1063,7 +1063,7 @@ auto compute_terrain_bake_key(const terrain_bake_input& input) -> uint64_t
 {
     const terrain_layout& layout = input.layout;
     uint64_t key = XXH3_64bits("terrain", 7);
-    key = hash_bake_value(key, terrain_data::FORMAT_VERSION);
+    key = hash_bake_value(key, get_terrain_format_version());
     key = hash_bake_value(key, layout.sample_spacing);
     key = hash_bake_value(key, layout.tile_quads);
     key = hash_bake_value(key, layout.tiles_x);

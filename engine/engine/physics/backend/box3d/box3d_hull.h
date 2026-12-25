@@ -14,7 +14,8 @@ namespace box3d
  * It keeps as many vertices as Box3D takes. A hull that would be too large for that (a detailed mesh: the built-in
  * sphere's has hundreds of faces) is made again with fewer, down to the count that always fits. Box3D adds the
  * farthest point left at each step, so a smaller hull keeps the points that reach farthest and the shape keeps its
- * size. Null for points that enclose no volume. The caller destroys the hull with b3DestroyHull. Any thread.
+ * size. Null for points that lie flat: thinner than a thousandth of their longest side, or than 0.05 mm. The caller
+ * destroys the hull with b3DestroyHull. Any thread.
  */
 auto create_hull_within_limits(const b3Vec3* points, int count) -> b3HullData*;
 
@@ -40,7 +41,7 @@ auto make_piece_compound_bytes(const b3HullData* const* hulls, std::uint32_t cou
 /**
  * @brief The hull of each of @p piece_count pieces inside @p bytes, the bytes of a compound make_piece_compound_bytes
  * made: entry k is piece k's hull at the compound's scale, null for a piece the compound leaves out. The hulls are read
- * where they are, by their offsets, so the bytes need no conversion and must outlive the result. Empty when the bytes
+ * where they are, by their offsets, so the bytes must outlive the result. Empty when the bytes
  * hold no compound this Box3D reads. Any thread.
  */
 auto find_compound_piece_hulls(const std::uint8_t* bytes, std::size_t size, std::uint32_t piece_count)

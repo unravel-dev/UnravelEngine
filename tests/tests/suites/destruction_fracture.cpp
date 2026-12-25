@@ -621,8 +621,7 @@ void test_compiled_destructible()
     }
     check_eq(asset->hull_points.size(), piece_corners, "the hull corners are the pieces' alone");
 
-    auto compound_copy = asset->compound_bytes;
-    const auto* compound = b3ConvertBytesToCompound(compound_copy.data(), int(compound_copy.size()));
+    const auto* compound = b3ValidateCompound(asset->compound_bytes.data(), int(asset->compound_bytes.size()));
     require(compound != nullptr, "the compound loads back in Box3D");
     check_eq(compound->hullCount, int(asset->pieces.size()), "the compound holds every piece hull");
 

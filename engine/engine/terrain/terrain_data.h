@@ -127,7 +127,7 @@ public:
     terrain_data(const terrain_data&) = delete;
     auto operator=(const terrain_data&) -> terrain_data& = delete;
 
-    /// The version of the file format and of what a bake writes: files of another version are baked again.
+    /// The version of the file format and of what a bake writes: see get_terrain_format_version.
     static constexpr uint32_t FORMAT_VERSION = 6;
 
     terrain_layout layout;
@@ -227,7 +227,11 @@ auto match_terrain_contents(const std::shared_ptr<const terrain_data>& data, con
 /// Writes @p data to the file at @p path as a binary document. False when it could not be written.
 auto save_terrain_data(const fs::path& path, const terrain_data& data) -> bool;
 
-/// Reads the terrain at @p path; null when there is none, it is of another FORMAT_VERSION or it is not complete.
+/// The version a terrain file is written with: terrain_data::FORMAT_VERSION and that of the Box3D height fields it
+/// holds. Files of another version are baked again.
+auto get_terrain_format_version() -> uint32_t;
+
+/// Reads the terrain at @p path; null when there is none, it is of another format version or it is not complete.
 auto load_terrain_data(const fs::path& path) -> std::shared_ptr<terrain_data>;
 
 } // namespace unravel

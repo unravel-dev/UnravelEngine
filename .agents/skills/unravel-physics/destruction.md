@@ -95,6 +95,9 @@ Code: the asset `engine/engine/physics/destruction/destructible.h`, the cutter
 - The body that pushed parts off a held island goes on with them (`request.pusher`, the backend's
   own body handle): `end_step` calls `physics_backend::carry_on_pusher`, because the solver
   stopped the body against the static wall in that step.
+- A loose part collides half a millimeter smaller on each side than it is drawn (`create_part_shape`):
+  a part exactly as large as its hole catches on the edges it slides past, by rounding alone. What
+  still stands keeps its full size, so no ray passes between two pieces.
 - Anchors: Bottom holds pieces within `anchor_height` of the lowest point; Static Contact
   holds pieces that overlap static colliders when the run-time state is made (needs
   `physics_system` in the context, so suites skip it); None makes the whole object one dynamic

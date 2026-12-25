@@ -217,6 +217,20 @@ struct destruction_fixture
         return e;
     }
 
+    /// The piece of @p made whose mass centre is nearest to @p point, in the object's space.
+    static auto find_piece_at(const test_asset& made, const math::vec3& point) -> std::uint32_t
+    {
+        const auto& pieces = made.asset->pieces;
+        const auto nearest = std::min_element(pieces.begin(),
+                                              pieces.end(),
+                                              [&](const auto& a, const auto& b)
+                                              {
+                                                  return math::distance(a.center_of_mass, point) <
+                                                         math::distance(b.center_of_mass, point);
+                                              });
+        return std::uint32_t(nearest - pieces.begin());
+    }
+
     static auto island_count(entt::handle e) -> std::size_t
     {
         const auto& runtime = e.get<destructible_component>().get_runtime();
@@ -514,6 +528,40 @@ void test_the_standing_part_collides_on_its_chunks(rtti::context& ctx)
     block.get<physics_component>().set_velocity({0.0f, 0.0f, -20.0f});
     fx.step(30);
     check(fx.island_count(e) > before, "a block thrown at a chunk of the standing part breaks more off it");
+}
+
+/// What stood and then comes loose collides as any loose part does: smaller than the hole it leaves by.
+void test_the_standing_part_comes_loose_with_room_to_move(rtti::context& ctx)
+{
+    destruction_fixture fx(ctx);
+    const auto wall = fx.make_asset({-1.0f, 0.0f, -0.15f}, {1.0f, 2.0f, 0.15f}, 120, 12);
+    auto e = fx.spawn_destructible("wall", {0.0f, 0.0f, 0.0f}, wall, destructible_anchors::bottom);
+    auto& comp = e.get<destructible_component>();
+    comp.set_material(fx.make_material(200.0f));
+    const auto find_front = [&]()
+    {
+        const auto hit = fx.backend->ray_cast({0.0f, 1.1f, 2.0f}, {0.0f, 0.0f, -1.0f}, 5.0f, everything, false);
+        require(hit.has_value(), "a ray hits the middle of the wall");
+        return hit->point.z;
+    };
+    fx.begin();
+    fx.step(2);
+    comp.apply_damage({0.8f, 1.9f, 0.0f}, 2000.0f, 0.4f, {0.0f, 20.0f, -20.0f});
+    fx.step(1);
+    require(fx.island_count(e) > 1, "a blow breaks a corner off");
+    const auto& runtime = *comp.get_runtime();
+    const std::uint32_t middle = fx.find_piece_at(wall, {0.0f, 1.1f, 0.0f});
+    require(runtime.graph.get_islands()[runtime.get_island_of(middle)].anchored, "the rest still stands");
+    check_near(find_front(), 0.15f, 1e-4f, "what stands is as large as it is drawn");
+
+    for(int i = 0; i < 9; ++i)
+    {
+        comp.apply_damage({-1.0f + 0.25f * float(i), 0.1f, 0.0f}, 5000.0f, 0.4f, math::vec3(0.0f));
+    }
+    fx.step(1);
+    require(!runtime.graph.get_islands()[runtime.get_island_of(middle)].anchored,
+            "cut off at its foot, the rest comes loose");
+    check_near(find_front(), 0.1495f, 2e-4f, "come loose, it has room to move");
 }
 
 void test_a_broken_object_at_rest_keeps_its_pieces_placed(rtti::context& ctx)
@@ -1624,6 +1672,7 @@ void run_destruction_runtime_suite(rtti::context& ctx)
     RUN_CASE(test_a_blow_on_a_moving_wall_breaks_what_it_hits(ctx));
     RUN_CASE(test_damage_breaks_off_parts_that_fall(ctx));
     RUN_CASE(test_the_standing_part_collides_on_its_chunks(ctx));
+    RUN_CASE(test_the_standing_part_comes_loose_with_room_to_move(ctx));
     RUN_CASE(test_weak_damage_breaks_nothing(ctx));
     RUN_CASE(test_a_blow_without_reach_hits_the_nearest_piece(ctx));
     RUN_CASE(test_the_parts_pushed_through_a_thick_wall_leave_together(ctx));

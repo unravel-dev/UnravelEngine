@@ -396,9 +396,10 @@ turbulence_strength 0.3, scale growing 1 -> 2.6, gray fading alpha); sparks
 - For meshes, set center/extends from the model AABB (assets_get_mesh_info's detail_bounds), or
   use a mesh shape. A convex mesh shape of a detailed mesh keeps its outermost
   points (at most 128 hull faces): close to the mesh,
-  not exact, so a primitive is better where one fits. A flat mesh makes no
-  convex shape (the log says so).
-- freeze_position / freeze_rotation are [x,y,z] booleans; include_layers /
+  not exact, so a primitive is better where one fits. A mesh thinner than a
+  thousandth of its length makes no convex shape (the log says so).
+- freeze_position / freeze_rotation are [x,y,z] booleans for the world axes
+  and hold dynamic bodies only; include_layers /
   exclude_layers take layer names, indices or "everything" / "nothing".
 - Nothing simulates in edit mode; test with play mode (verification skill).
 - Domino-style chains: spacing must be less than tilt reach - a 1.4m tall

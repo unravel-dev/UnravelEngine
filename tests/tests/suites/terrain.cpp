@@ -217,11 +217,13 @@ auto make_shaped_input() -> terrain_bake_input
     return input;
 }
 
-/// A flat terrain at @p height over the small layout, with @p modifiers after it.
-auto bake_flat_with(float height, std::vector<std::shared_ptr<terrain_modifier_op>> modifiers) -> std::shared_ptr<terrain_data>
+/// A flat terrain at @p height over @p layout, with @p modifiers after it.
+auto bake_flat_with(float height,
+                    std::vector<std::shared_ptr<terrain_modifier_op>> modifiers,
+                    const terrain_layout& layout = make_small_layout()) -> std::shared_ptr<terrain_data>
 {
     terrain_bake_input input;
-    input.layout = make_small_layout();
+    input.layout = layout;
     terrain_area all;
     all.min = math::vec2(0.0f);
     all.max = input.layout.get_size();
@@ -1305,6 +1307,19 @@ void test_modifiers_go_to_the_terrain_under_them()
     scn.unload();
 }
 
+/// Steps the physics the way physics_system does.
+void step_physics(rtti::context& ctx, physics_backend& backend, int count)
+{
+    const delta_t dt(1.0f / 60.0f);
+    for(int i = 0; i < count; ++i)
+    {
+        backend.sync_to_physics(ctx, dt);
+        backend.simulate(dt);
+        backend.sync_from_physics(ctx);
+        backend.dispatch_contacts(ctx);
+    }
+}
+
 /// Drops spheres on a baked terrain, the way physics_system steps it: one over a plateau comes to rest on the surface
 /// the queries give; one over a hole falls through it.
 void test_colliders_hold_a_sphere(rtti::context& ctx)
@@ -1372,16 +1387,9 @@ void test_colliders_hold_a_sphere(rtti::context& ctx)
     terrain.data = data;
     terrain.origin = origin;
     backend->set_terrain_colliders(terrain_entity, terrain);
-    const delta_t dt(1.0f / 60.0f);
     const auto step = [&](int count)
     {
-        for(int i = 0; i < count; ++i)
-        {
-            backend->sync_to_physics(ctx, dt);
-            backend->simulate(dt);
-            backend->sync_from_physics(ctx);
-            backend->dispatch_contacts(ctx);
-        }
+        step_physics(ctx, *backend, count);
     };
     step(600);
     const math::vec3 rest = resting.get<transform_component>().get_position_global();
@@ -1434,6 +1442,49 @@ void test_colliders_hold_a_sphere(rtti::context& ctx)
     scene::destroy_entity(resting);
     scene::destroy_entity(falling);
     scene::destroy_entity(terrain_entity);
+    backend->deinit();
+}
+
+/// A body that spans hundreds of the ground's triangles lies on all of them.
+void test_a_long_body_lies_on_fine_ground(rtti::context& ctx)
+{
+    std::printf("test_a_long_body_lies_on_fine_ground\n");
+    terrain_layout layout = make_small_layout();
+    layout.sample_spacing = 0.2f;
+    const auto data = bake_flat_with(5.0f, {}, layout);
+    require(data != nullptr, "the terrain bakes");
+
+    auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
+    auto backend = create_physics_backend();
+    backend->init();
+    auto ground = scene::create_entity(registry, "ground");
+    (void)ground.get_or_emplace<active_component>();
+    auto log = scene::create_entity(registry, "log");
+    const math::quat along_a_diagonal = math::angleAxis(math::radians(45.0f), math::vec3(0.0f, 1.0f, 0.0f)) *
+                                        math::angleAxis(math::radians(90.0f), math::vec3(0.0f, 0.0f, 1.0f));
+    log.get<transform_component>().set_position_global(math::vec3(6.0f, 7.0f, 6.0f));
+    log.get<transform_component>().set_rotation_global(along_a_diagonal);
+    (void)log.get_or_emplace<active_component>();
+    auto& body = log.emplace<physics_component>();
+    body.set_body_type(rigidbody_type::dynamic);
+    body.set_is_using_gravity(true);
+    physics_compound_shape compound;
+    physics_capsule_shape capsule;
+    capsule.radius = 0.5f;
+    capsule.length = 5.0f;
+    compound.shape = capsule;
+    body.set_shapes({compound});
+
+    backend->on_play_begin(ctx);
+    physical_terrain terrain;
+    terrain.data = data;
+    backend->set_terrain_colliders(ground, terrain);
+    step_physics(ctx, *backend, 180);
+    check_near(log.get<transform_component>().get_position_global().y, 5.5f, 0.05f,
+               "a log of 5 m lies on ground of 0.2 m quads");
+    backend->on_play_end(ctx);
+    scene::destroy_entity(log);
+    scene::destroy_entity(ground);
     backend->deinit();
 }
 
@@ -2513,6 +2564,7 @@ void run_terrain_suite(rtti::context& ctx)
     RUN_CASE(test_modifiers_go_to_the_terrain_under_them());
     RUN_CASE(test_surface_material_follows_the_paint(ctx));
     RUN_CASE(test_colliders_hold_a_sphere(ctx));
+    RUN_CASE(test_a_long_body_lies_on_fine_ground(ctx));
 }
 
 } // namespace

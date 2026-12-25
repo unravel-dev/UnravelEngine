@@ -2,6 +2,8 @@
 
 #include <box3d/constants.h>
 
+#include <algorithm>
+
 namespace box3d
 {
 namespace
@@ -14,14 +16,20 @@ static_assert(2 * hull_vertices_within_limits - 4 <= B3_MAX_HULL_FACES, "a hull 
 /// Fewer vertices than Box3D's most, tried before hull_vertices_within_limits: most detailed meshes fit with these.
 constexpr int hull_vertices_reduced = 64;
 
+/// Box3D finds a hull too thin under a thousandth of its longest side, and under its slop (5 mm) at any size. From this
+/// longest side on, the first of the two decides.
+const float hull_judged_by_shape = 1000.0f * B3_LINEAR_SLOP;
+/// The most a small hull is enlarged to be made: Box3D scales it back by no less than its least scale.
+constexpr float hull_most_enlarged = 1.0f / B3_MIN_SCALE;
+
 /// The bit the piece of a destructible's surface id starts at, above the combine modes.
 constexpr std::uint64_t destructible_piece_shift = 32;
 
 /// Set while a hull is tried with more vertices than Box3D's limits may allow.
 thread_local int hull_attempts_in_progress = 0;
-} // namespace
 
-auto create_hull_within_limits(const b3Vec3* points, int count) -> b3HullData*
+/// The hull of @p points with as many vertices as Box3D takes for its shape. Null for one Box3D finds too thin.
+auto create_hull_of_most_vertices(const b3Vec3* points, int count) -> b3HullData*
 {
     for(const int max_vertices : {int(B3_MAX_HULL_VERTICES), hull_vertices_reduced})
     {
@@ -34,6 +42,45 @@ auto create_hull_within_limits(const b3Vec3* points, int count) -> b3HullData*
         }
     }
     return b3CreateHull(points, count, hull_vertices_within_limits);
+}
+
+/// The hull of @p points made @p enlarged times as large and brought back to their size.
+auto create_enlarged_hull(const b3Vec3* points, int count, float enlarged) -> b3HullData*
+{
+    std::vector<b3Vec3> enlarged_points(points, points + count);
+    for(b3Vec3& point : enlarged_points)
+    {
+        point = b3MulSV(enlarged, point);
+    }
+    b3HullData* enlarged_hull = create_hull_of_most_vertices(enlarged_points.data(), count);
+    if(enlarged_hull == nullptr)
+    {
+        return nullptr;
+    }
+    const float back = 1.0f / enlarged;
+    b3HullData* hull = b3CloneAndTransformHull(enlarged_hull, b3Transform_identity, {back, back, back});
+    b3DestroyHull(enlarged_hull);
+    return hull;
+}
+} // namespace
+
+auto create_hull_within_limits(const b3Vec3* points, int count) -> b3HullData*
+{
+    if(count <= 0)
+    {
+        return nullptr;
+    }
+    const b3Vec3 size = b3MulSV(2.0f, b3AABB_Extents(b3MakeAABB(points, count, 0.0f)));
+    const float longest_side = std::max({size.x, size.y, size.z});
+    const bool is_small = longest_side > 0.0f && longest_side < hull_judged_by_shape;
+    const bool is_under_slop = std::min({size.x, size.y, size.z}) < B3_LINEAR_SLOP;
+    b3HullData* hull = is_small && is_under_slop ? nullptr : create_hull_of_most_vertices(points, count);
+    if(hull == nullptr && is_small)
+    {
+        // A coin, a pane of glass, a model in small units: enlarged, its shape decides and not its size.
+        hull = create_enlarged_hull(points, count, std::min(hull_judged_by_shape / longest_side, hull_most_enlarged));
+    }
+    return hull;
 }
 
 auto is_trying_hull_within_limits() -> bool
@@ -91,9 +138,8 @@ auto make_piece_compound_bytes(const b3HullData* const* hulls, std::uint32_t cou
         def.hullCount = static_cast<int>(children.size());
         if(b3CompoundData* compound = b3CreateCompound(&def))
         {
-            const int byte_count = compound->byteCount;
-            const std::uint8_t* data = b3ConvertCompoundToBytes(compound);
-            bytes.assign(data, data + byte_count);
+            const auto* data = reinterpret_cast<const std::uint8_t*>(compound);
+            bytes.assign(data, data + compound->byteCount);
             b3DestroyCompound(compound);
         }
     }
@@ -108,13 +154,8 @@ auto find_compound_piece_hulls(const std::uint8_t* bytes, std::size_t size, std:
     -> std::vector<const b3HullData*>
 {
     std::vector<const b3HullData*> hulls;
-    if(bytes == nullptr || size < sizeof(b3CompoundData))
-    {
-        return hulls;
-    }
-    const auto* compound = reinterpret_cast<const b3CompoundData*>(bytes);
-    if(compound->version != B3_COMPOUND_VERSION || compound->byteCount != static_cast<int>(size) ||
-       compound->hullOffset <= 0)
+    const b3CompoundData* compound = b3ValidateCompound(bytes, static_cast<int>(size));
+    if(compound == nullptr || compound->hullOffset <= 0)
     {
         return hulls;
     }

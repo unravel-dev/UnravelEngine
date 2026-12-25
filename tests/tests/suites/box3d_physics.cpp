@@ -38,6 +38,7 @@
 #include <logging/logging.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -323,6 +324,90 @@ void test_convex_mesh_shapes(rtti::context& ctx)
     check(hit && hit->entity == ball.entity(), "a ray down hits the sphere's hull");
     check_near(fx.position_of(block).y, 0.5f, settle_tolerance, "a hull within the limits keeps every point");
     check(fx.position_of(sheet).y < -2.0f, "points that enclose no volume make no shape");
+}
+
+/// A thin convex mesh collides however small it is, and one far too thin for its length is refused at once.
+void test_thin_convex_meshes(rtti::context& ctx)
+{
+    std::printf("test_thin_convex_meshes\n");
+    struct plate
+    {
+        const char* name;
+        float side;
+        float thickness;
+        float scale;
+        bool collides;
+    };
+    const plate plates[] = {
+        {"a coin", 0.03f, 0.002f, 1.0f, true},
+        {"a pane of glass", 1.0f, 0.003f, 1.0f, true},
+        {"a crate in small units", 0.01f, 0.004f, 100.0f, true},
+        {"a thin floor", 10.0f, 0.02f, 1.0f, true},
+        {"a sheet of 10 m", 10.0f, 0.00007f, 1.0f, false},
+    };
+    const auto& layout = gfx::mesh_vertex::get_layout();
+    sim_fixture fx(ctx);
+    fx.spawn_box("ground", {0.0f, -0.5f, 0.0f}, {200.0f, 1.0f, 40.0f}, rigidbody_type::static_body);
+    std::vector<entt::handle> bodies;
+    for(size_t i = 0; i < std::size(plates); ++i)
+    {
+        const plate& p = plates[i];
+        physics_mesh_shape shape;
+        shape.mesh_asset = make_test_mesh("plate" + std::to_string(i),
+                                          [&](mesh& m)
+                                          {
+                                              // The cube's depth lies along y.
+                                              return m.create_cube(layout, p.side, p.side, p.thickness, 1, 1, 1, false);
+                                          });
+        shape.collision_type = mesh_collision_type::convex;
+        require(bool(shape.mesh_asset), "the plate's mesh is made");
+        auto body = fx.spawn(p.name, {float(i) * 15.0f, 1.0f, 0.0f});
+        body.get<transform_component>().set_scale_global(math::vec3{p.scale});
+        // An interpolated body's transform follows every move, however small.
+        fx.add_body(body, rigidbody_type::dynamic, shape).set_interpolate(true);
+        bodies.push_back(body);
+    }
+    fx.begin();
+    fx.step(settle_steps);
+    for(size_t i = 0; i < bodies.size(); ++i)
+    {
+        const plate& p = plates[i];
+        const float height = fx.position_of(bodies[i]).y;
+        if(p.collides)
+        {
+            check_near(height, p.thickness * p.scale * 0.5f, 0.002f, std::string(p.name) + " rests on the ground");
+        }
+        else
+        {
+            check(height < -2.0f, std::string(p.name) + " is too flat to collide");
+        }
+    }
+}
+
+/// A cylinder far thinner than it is long or wide keeps a thickness the physics can hold.
+void test_thin_cylinders(rtti::context& ctx)
+{
+    std::printf("test_thin_cylinders\n");
+    sim_fixture fx(ctx);
+    fx.spawn_ground();
+    physics_cylinder_shape wire;
+    wire.radius = 0.001f;
+    wire.length = 20.0f;
+    wire.rotation = {90.0f, 0.0f, 0.0f};
+    physics_cylinder_shape disc;
+    disc.radius = 8.0f;
+    disc.length = 0.001f;
+    std::vector<entt::handle> bodies;
+    for(const auto& shape : {wire, disc})
+    {
+        auto body = fx.spawn("thin", {-10.0f + float(bodies.size()) * 20.0f, 0.5f, 0.0f});
+        fx.add_body(body, rigidbody_type::dynamic, shape).set_interpolate(true);
+        bodies.push_back(body);
+    }
+    fx.begin();
+    fx.step(settle_steps);
+    check_near(fx.position_of(bodies[0]).y, 0.012f, 0.008f, "a wire of 20 m lies on the ground");
+    check_near(fx.position_of(bodies[1]).y, 0.010f, 0.008f, "and so does a disc of 16 m");
 }
 
 void test_sensors_have_no_response(rtti::context& ctx)
@@ -3153,9 +3238,8 @@ void run_character_step_tests(rtti::context& ctx)
 }
 
 /**
- * Box3D recomputes the mass from the shape densities when the motion locks turn a fixed
- * rotation on or off. A character-like body (light capsule, rotation frozen) then weighed
- * two tons, and a dash impulse changed its velocity by millimeters per second.
+ * A body keeps the mass it was given while its rotation is frozen and released: a dash impulse on a character-like body
+ * (a light capsule whose rotation is frozen) changes its velocity by the impulse over that mass.
  */
 void test_frozen_rotation_keeps_the_authored_mass(rtti::context& ctx)
 {
@@ -3202,6 +3286,171 @@ void test_frozen_rotation_keeps_the_authored_mass(rtti::context& ctx)
                impulse / 2.0f,
                0.01f,
                "releasing the rotation during play keeps the authored mass");
+}
+
+/// How far the up axis of a body leans from the world's, in degrees.
+auto get_lean(entt::handle e) -> float
+{
+    const math::vec3 up = e.get<transform_component>().get_rotation_global() * math::vec3{0.0f, 1.0f, 0.0f};
+    return math::degrees(std::acos(std::min(up.y, 1.0f)));
+}
+
+/// A body holds where it is on a frozen axis whatever rests on it, moves along the others, holds where it is put and
+/// falls once released. What holds it is no joint of the scene's.
+void test_frozen_position_holds(rtti::context& ctx)
+{
+    std::printf("test_frozen_position_holds\n");
+    sim_fixture fx(ctx);
+    fx.spawn_ground();
+    auto shelf = fx.spawn_box("shelf", {0.0f, 3.0f, 0.0f}, {2.0f, 0.5f, 2.0f}, rigidbody_type::dynamic);
+    auto& shelf_comp = shelf.get<physics_component>();
+    shelf_comp.set_freeze_position({false, true, false});
+    shelf_comp.set_freeze_rotation({true, true, true});
+    // An interpolated body's transform follows every move, however small.
+    shelf_comp.set_interpolate(true);
+    auto load = fx.spawn_box("load", {0.0f, 3.8f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic, 10.0f);
+    // Its center of mass, which its turning goes about, lies away from its origin.
+    auto off_center = fx.spawn("off_center", {8.0f, 3.0f, 0.0f});
+    physics_box_shape box;
+    box.center = {0.5f, 0.0f, 0.0f};
+    auto& off_center_comp = fx.add_body(off_center, rigidbody_type::dynamic, box);
+    off_center_comp.set_freeze_position({true, true, true});
+    off_center_comp.set_interpolate(true);
+    fx.begin();
+    fx.step(settle_steps);
+    check_near(fx.position_of(shelf).y, 3.0f, 0.005f, "a frozen height holds under ten times the weight");
+    check_near(fx.position_of(load).y, 3.75f, 0.02f, "and the load rests on it");
+    check_eq(fx.backend->get_world_stats().joint_count, 0, "what holds a body is no joint of the scene's");
+    check(math::length(fx.position_of(off_center) - math::vec3{8.0f, 3.0f, 0.0f}) < 0.005f,
+          "a body frozen in place stays there");
+
+    for(int i = 0; i < 120; ++i)
+    {
+        shelf_comp.set_freeze_position({i % 2 == 0, true, false});
+        fx.step(1);
+    }
+    check_near(fx.position_of(shelf).y, 3.0f, 0.005f, "freezing another axis does not let it creep down");
+
+    for(int i = 0; i < 120; ++i)
+    {
+        shelf_comp.set_mass(1.0f + 0.1f * float(i % 2));
+        off_center.get<transform_component>().set_scale_global(math::vec3{1.0f + 0.01f * float(i)});
+        fx.step(1);
+    }
+    check_near(fx.position_of(shelf).y, 3.0f, 0.005f, "a mass that keeps changing does not let it creep down");
+    check(math::length(fx.position_of(off_center) - math::vec3{8.0f, 3.0f, 0.0f}) < 0.005f,
+          "and a body that grows stays where it is frozen");
+
+    scene::destroy_entity(load);
+    fx.forget(load);
+    shelf_comp.set_velocity({2.0f, 0.0f, 0.0f});
+    fx.step(60);
+    check(fx.position_of(shelf).x > 1.5f, "it moves along an axis that is free");
+    check_near(fx.position_of(shelf).y, 3.0f, 0.005f, "at the same height");
+
+    shelf.get<transform_component>().set_position_global({0.0f, 6.0f, 5.0f});
+    fx.step(60);
+    check_near(fx.position_of(shelf).y, 6.0f, 0.005f, "put elsewhere, it holds there");
+
+    shelf_comp.set_freeze_position({false, false, false});
+    fx.step(settle_steps);
+    check_near(fx.position_of(shelf).y, 0.25f, settle_tolerance, "released, it falls");
+}
+
+/// A body turns about its free axes only, whatever pushes it: a board that may not turn about z lies held up at one end
+/// alone, and a post that may turn about y alone stands through a blow. Released, the board tips over.
+void test_some_frozen_rotation_axes(rtti::context& ctx)
+{
+    std::printf("test_some_frozen_rotation_axes\n");
+    sim_fixture fx(ctx);
+    fx.spawn_box("ledge", {1.6f, -0.5f, 0.0f}, {2.0f, 1.0f, 40.0f}, rigidbody_type::static_body);
+    auto board = fx.spawn_box("board", {0.0f, 0.1f, 0.0f}, {2.0f, 0.2f, 1.0f}, rigidbody_type::dynamic, 10.0f);
+    auto& board_comp = board.get<physics_component>();
+    board_comp.set_freeze_rotation({false, false, true});
+    board_comp.set_interpolate(true);
+
+    fx.spawn_box("floor", {20.0f, -0.5f, 0.0f}, {20.0f, 1.0f, 20.0f}, rigidbody_type::static_body);
+    auto post = fx.spawn_box("post", {20.0f, 1.0f, 0.0f}, {0.4f, 2.0f, 0.8f}, rigidbody_type::dynamic, 30.0f);
+    auto& post_comp = post.get<physics_component>();
+    post_comp.set_freeze_rotation({true, false, true});
+    post_comp.set_interpolate(true);
+    auto ball = fx.spawn("ball", {17.0f, 1.7f, 0.3f});
+    physics_sphere_shape sphere;
+    sphere.radius = 0.3f;
+    auto& ball_comp = fx.add_body(ball, rigidbody_type::dynamic, sphere, 100.0f);
+    ball_comp.set_is_using_gravity(false);
+    ball_comp.set_velocity({8.0f, 0.0f, 0.0f});
+
+    fx.begin();
+    float board_lean = 0.0f;
+    float post_lean = 0.0f;
+    float post_turn = 0.0f;
+    for(int i = 0; i < settle_steps; ++i)
+    {
+        fx.step(1);
+        board_lean = std::max(board_lean, get_lean(board));
+        post_lean = std::max(post_lean, get_lean(post));
+        post_turn = std::max(post_turn, std::abs(post_comp.get_angular_velocity().y));
+    }
+    check(board_lean < 0.3f, "a board that may not tip stays level, leaning " + std::to_string(board_lean));
+    check_near(fx.position_of(board).y, 0.1f, 0.01f, "and does not sink into what holds it");
+    check(post_lean < 0.3f, "a post that may only spin stays upright, leaning " + std::to_string(post_lean));
+    check(post_turn > 0.5f, "and spins when it is hit");
+    check(board_comp.get_angular_velocity().z == 0.0f, "nothing turns about a frozen axis");
+
+    board_comp.set_angular_velocity({0.0f, 2.0f, 5.0f});
+    fx.step(2);
+    check(std::abs(board_comp.get_angular_velocity().y) > 0.5f && board_comp.get_angular_velocity().z == 0.0f,
+          "a spin given to a body keeps what its free axes take");
+
+    board_comp.set_freeze_rotation({false, false, false});
+    fx.step(60);
+    check(get_lean(board) > 20.0f, "released, the board tips over the ledge");
+
+    // The axes stay those of the world, however the body has turned.
+    auto top = fx.spawn_box("top", {0.0f, 20.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic, 5.0f);
+    auto& top_comp = top.get<physics_component>();
+    top_comp.set_is_using_gravity(false);
+    top_comp.set_freeze_rotation({false, false, true});
+    top_comp.set_angular_velocity({0.0f, 3.0f, 0.0f});
+    fx.step(31);
+    top_comp.set_angular_velocity({0.0f, 0.0f, 0.0f});
+    fx.step(1);
+    fx.backend->apply_torque(top_comp, {60.0f, 0.0f, 60.0f}, force_mode::acceleration);
+    fx.step(1);
+    check_near(top_comp.get_angular_velocity().x, 1.0f, 0.05f, "a body turned a quarter takes the acceleration asked");
+    check(top_comp.get_angular_velocity().z == 0.0f, "about its free axes alone");
+}
+
+/// Freezing holds what the simulation would move: a kinematic body goes where its transform goes.
+void test_a_frozen_kinematic_body_follows_its_transform(rtti::context& ctx)
+{
+    std::printf("test_a_frozen_kinematic_body_follows_its_transform\n");
+    sim_fixture fx(ctx);
+    auto lift = fx.spawn_box("lift", {0.0f, 0.0f, 0.0f}, {2.0f, 0.5f, 2.0f}, rigidbody_type::kinematic);
+    lift.get<physics_component>().set_freeze_position({true, true, true});
+    lift.get<physics_component>().set_freeze_rotation({true, true, true});
+    fx.begin();
+    fx.step(1);
+    for(int i = 1; i <= 60; ++i)
+    {
+        lift.get<transform_component>().set_position_global({0.0f, float(i) * 0.05f, 0.0f});
+        fx.step(1);
+    }
+    const auto hit = fx.backend->ray_cast({0.0f, 6.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 10.0f, everything, false);
+    check(hit && std::abs(hit->point.y - 3.25f) < 0.05f, "a lift with frozen axes goes up with its transform");
+
+    auto& comp = lift.get<physics_component>();
+    comp.set_freeze_rotation({true, false, true});
+    comp.set_body_type(rigidbody_type::dynamic);
+    fx.step(60);
+    check_near(fx.position_of(lift).y, 3.0f, 0.01f, "made dynamic, it is held where it is");
+    comp.set_body_type(rigidbody_type::kinematic);
+    fx.step(1);
+    lift.get<transform_component>().set_position_global({0.0f, 1.0f, 0.0f});
+    fx.step(2);
+    const auto lowered = fx.backend->ray_cast({0.0f, 6.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 10.0f, everything, false);
+    check(lowered && std::abs(lowered->point.y - 1.25f) < 0.05f, "and kinematic again, nothing holds it back");
 }
 
 } // namespace
@@ -3801,6 +4050,32 @@ void test_scale_stretches_turned_shapes_in_the_body(rtti::context& ctx)
           "the turned box stretches along the entity's X");
     check(!fx.backend->ray_cast({0.0f, 5.0f, 0.9f}, down, 10.0f, everything, false).has_value(),
           "the turned box does not stretch along its own axes");
+
+    // Flat beside its size once scaled, as a floor made of a cube is.
+    physics_cylinder_shape cylinder;
+    cylinder.rotation = {0.0f, 90.0f, 0.0f};
+    physics_box_shape quarter_turn;
+    quarter_turn.rotation = {0.0f, 90.0f, 0.0f};
+    const std::array<physics_compound_shape::shape_t, 2> flat_shapes{quarter_turn, cylinder};
+    for(size_t i = 0; i < flat_shapes.size(); ++i)
+    {
+        const float x = 100.0f * float(i + 1);
+        auto floor = fx.spawn("floor", {x, 0.0f, 0.0f});
+        floor.get<transform_component>().set_scale_global({30.0f, 0.02f, 29.0f});
+        fx.add_body(floor, rigidbody_type::static_body, flat_shapes[i]);
+        fx.step(1);
+        const auto hit = fx.backend->ray_cast({x + 13.0f, 5.0f, 2.0f}, down, 10.0f, everything, false);
+        check(hit && std::abs(hit->point.y - 0.01f) < 0.001f, "a turned shape scaled flat still collides");
+    }
+
+    physics_cylinder_shape off_center;
+    off_center.center = {2.0f, 0.0f, 0.0f};
+    auto post = fx.spawn("post", {0.0f, 0.0f, 50.0f});
+    post.get<transform_component>().set_scale_global({3.0f, 3.0f, 3.0f});
+    fx.add_body(post, rigidbody_type::static_body, off_center);
+    fx.step(1);
+    check(fx.backend->ray_cast({7.2f, 5.0f, 50.0f}, down, 10.0f, everything, false).has_value(),
+          "a cylinder's center goes with the entity's scale");
 }
 
 void test_surface_velocity_carries_bodies(rtti::context& ctx)
@@ -4209,6 +4484,24 @@ void test_a_gentle_touch_has_no_speed(rtti::context& ctx)
     check(!touches.empty() && contact_recorder::get_speed(touches.front()) < 0.3f, "at no speed to speak of");
 }
 
+/// An entity that begins to listen during play is told how hard it is hit from then on.
+void test_a_late_listener_is_told_how_hard(rtti::context& ctx)
+{
+    std::printf("test_a_late_listener_is_told_how_hard\n");
+    contact_recorder heard;
+    sim_fixture fx(ctx);
+    fx.backend->set_contact_listener(heard);
+    auto ground = fx.spawn_ground();
+    auto crate = fx.spawn_box("crate", {0.0f, 2.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+    fx.begin();
+    fx.step(5);
+    heard.hear(crate);
+    fx.step(settle_steps);
+    const auto landings = heard.find(crate, ground, false);
+    check(!landings.empty() && contact_recorder::get_speed(landings.front()) > 5.0f,
+          "a crate whose script came in its fall is told how hard it lands");
+}
+
 /// A character meets what it lands on at its fall and what it walks into at its walk, whichever side hears of it.
 void test_a_character_tells_how_hard_it_hits(rtti::context& ctx, bool is_character_heard)
 {
@@ -4469,6 +4762,7 @@ void run_contact_tests(rtti::context& ctx)
     RUN_CASE(test_a_landing_is_reported(ctx, true));
     RUN_CASE(test_a_landing_is_reported(ctx, false));
     RUN_CASE(test_a_gentle_touch_has_no_speed(ctx));
+    RUN_CASE(test_a_late_listener_is_told_how_hard(ctx));
     RUN_CASE(test_a_character_tells_how_hard_it_hits(ctx, true));
     RUN_CASE(test_a_character_tells_how_hard_it_hits(ctx, false));
     RUN_CASE(test_a_character_is_told_how_hard_it_is_hit(ctx, true));
@@ -4485,10 +4779,15 @@ void run_box3d_suite(rtti::context& ctx)
     RUN_CASE(test_gravity_and_constraints(ctx));
     RUN_CASE(test_scale_is_baked_into_shapes(ctx));
     RUN_CASE(test_convex_mesh_shapes(ctx));
+    RUN_CASE(test_thin_convex_meshes(ctx));
+    RUN_CASE(test_thin_cylinders(ctx));
     RUN_CASE(test_sensors_have_no_response(ctx));
     RUN_CASE(test_queries(ctx));
     RUN_CASE(test_forces(ctx));
     RUN_CASE(test_frozen_rotation_keeps_the_authored_mass(ctx));
+    RUN_CASE(test_frozen_position_holds(ctx));
+    RUN_CASE(test_some_frozen_rotation_axes(ctx));
+    RUN_CASE(test_a_frozen_kinematic_body_follows_its_transform(ctx));
     RUN_CASE(test_kinematic_pushes_dynamic(ctx));
     RUN_CASE(test_bodies_come_and_go_during_play(ctx));
     RUN_CASE(test_character_controller(ctx));
