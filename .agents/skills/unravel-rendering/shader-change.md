@@ -88,11 +88,11 @@ vec3 v_normal = vec3(0.0, 0.0, 1.0)
 ## Edit loop
 
 1. Edit the `.eshader` / `.sh` under `engine_data/data/shaders/` (or `editor_data/data/shaders/`).
-2. Check offline: `unravel-tests --suite "eshader files"` compiles every shipped shader on every renderer of this
-   platform plus WGSL and GLSL ES, and fails on two variants of a file compiling to the same binary everywhere (a
-   mistyped define). An offline compile is a check only with the asset compiler's flags; use the suite rather
-   than a hand-run shaderc (fxc without `-O` is stricter: a signed `%` fails X3556, an early `return` in an `if`
-   trips X4026).
+2. Check offline: `unravel-tests --suite "eshader files"` compiles every shipped shader for the renderers this
+   system's shaderc builds (D3D11 on Windows alone, D3D12 there and on Linux) plus WGSL and GLSL ES, and fails
+   on two variants of a file compiling to the same binary everywhere (a mistyped define). An offline compile is a
+   check only with the asset compiler's flags; use the suite rather than a hand-run shaderc (fxc without `-O` is
+   stricter: a signed `%` fails X3556, an early `return` in an `if` trips X4026).
 3. Deploy. Editor stopped: `cmake --build build/<Config> --target engine_data` in every tree you launch from.
    Editor running: copy only the changed files into `<runtime dir>/data/engine/data/shaders/...` and set their
    write time to now, never the whole target (skill `unravel-build-verify`). The asset watcher recompiles a changed

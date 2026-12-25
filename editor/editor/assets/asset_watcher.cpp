@@ -147,7 +147,7 @@ auto needs_recompilation(const fs::path& source_file_path, const fs::path& compi
     {
         const auto& renderer = gfx::get_current_renderer_filename_extension();
         const auto shader_output = get_graph_material_shader_file(compiled_output_path.string(), renderer);
-        if(gfx::get_renderer_platform_supported_filename_extensions().contains(renderer) &&
+        if(asset_compiler::compiles_shaders_for_current_renderer() &&
            !asset_compiler::is_graph_material_shader_compiled(source_file_path, shader_output))
         {
             APPLOG_INFO("Shader for this renderer missing or out of date for {}, recompilation needed",

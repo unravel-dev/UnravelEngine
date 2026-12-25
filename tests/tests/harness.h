@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -131,6 +132,15 @@ auto use_tool(const std::string& name) -> bool;
 
 /// Ends the current case as skipped when use_tool(name) is false.
 void require_tool(const std::string& name);
+
+/**
+ * @brief The desktop renderers this system's shaderc builds code for, as the extensions of their compiled files
+ * (".spirv").
+ *
+ * Shader checks compile for these and never for the current renderer: the runner's own is bgfx's Noop one, which has
+ * no shaders. The web's renderers compile on every system and are not among them.
+ */
+auto get_shaderc_renderer_extensions() -> const std::set<std::string>&;
 
 /// Tells the watchdog that a long step is still moving, for work that runs a while between checks.
 void note_progress();

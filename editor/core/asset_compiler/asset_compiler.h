@@ -91,6 +91,10 @@ auto compile_graph_material_path_hit_shader(const material_graph& graph,
                                             const fs::path& output,
                                             std::vector<compiled_shader_variant>& variants) -> bool;
 
+/// Whether the editor compiles a graph material's shader for the current renderer beside the compiled material. bgfx's
+/// Noop renderer, which runs without a graphics device, has no shader format, so there is nothing to compile for it.
+auto compiles_shaders_for_current_renderer() -> bool;
+
 /// Whether `output` holds the shader the graph material at `key` generates now for `quality`, compiled for its renderer
 /// as compile_graph_material_shader would compile it.
 auto is_graph_material_shader_compiled(const fs::path& key,

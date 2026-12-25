@@ -1982,9 +1982,9 @@ void compile_graph_material_shaders(const fs::path& material_path, const fs::pat
     mat.set_shader_hash(source.code_hash);
     // The renderer the editor draws with, before the compiled material is written: its reload finds the shader there.
     // A deploy compiles the renderers it ships (deployment::cook_shader_variants).
-    const auto& renderer = gfx::get_current_renderer_filename_extension();
-    if(gfx::get_renderer_platform_supported_filename_extensions().contains(renderer))
+    if(compiles_shaders_for_current_renderer())
     {
+        const auto& renderer = gfx::get_current_renderer_filename_extension();
         compile_graph_material_shader_source(material_path, source, get_graph_material_shader_file(output.string(), renderer));
     }
 }
@@ -2086,6 +2086,12 @@ auto compile_graph_material_path_hit_shader(const material_graph& graph,
     }
     variants = std::move(compiled.variants);
     return !variants.empty();
+}
+
+auto compiles_shaders_for_current_renderer() -> bool
+{
+    return bgfx::getRendererType() != bgfx::RendererType::Noop &&
+           gfx::get_renderer_platform_supported_filename_extensions().contains(gfx::get_current_renderer_filename_extension());
 }
 
 auto is_graph_material_shader_compiled(const fs::path& key, const fs::path& output, material_graph_quality quality) -> bool

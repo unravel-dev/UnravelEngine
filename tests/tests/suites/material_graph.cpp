@@ -1852,11 +1852,10 @@ void test_blend_modes_and_shading_models()
           "Depth Fade reads the scene's depth" + describe(soft_result));
 }
 
-/// The renderers a graph shader must compile for: this platform's, and the web's, which deploys cook.
+/// The renderers a graph shader must compile for: the desktop's, and the web's, which deploys cook.
 auto get_tested_renderers() -> std::set<std::string>
 {
-    const auto& platform = gfx::get_renderer_platform_supported_filename_extensions();
-    std::set<std::string> renderers(platform.begin(), platform.end());
+    std::set<std::string> renderers = get_shaderc_renderer_extensions();
     renderers.insert(gfx::get_renderer_filename_extension(bgfx::RendererType::WebGPU));
     renderers.insert(gfx::get_renderer_filename_extension(bgfx::RendererType::OpenGLES));
     return renderers;
@@ -2992,9 +2991,7 @@ public:
                                      : is_path_hit ? PATH_HIT_VARIANT_COUNT
                                                    : (result.domain == material_domain::surface ? surface_variant_count : domain_variant_count);
         const std::string file_name = sanitize_material_graph_identifier(name) + ".eshader";
-        const auto& platform = gfx::get_renderer_platform_supported_filename_extensions();
-        const auto renderers =
-            is_preview || is_path_hit ? std::set<std::string>(platform.begin(), platform.end()) : get_tested_renderers();
+        const auto renderers = is_preview || is_path_hit ? get_shaderc_renderer_extensions() : get_tested_renderers();
         add_text(name, "fs_" + file_name, result.shader, variant_count, renderers);
         if(!result.vertex_shader.empty())
         {
@@ -4505,6 +4502,8 @@ void test_graph_material_asset(asset_manager& am, bool can_compile)
     register_material(am, path);
     const auto compiled = compile_material_file(am, path);
     check(compiled && !compiled->get_shader_hash().empty(), "the compiled material holds the hash of its code");
+    check(bgfx::getRendererType() != bgfx::RendererType::Noop || !ac::compiles_shaders_for_current_renderer(),
+          "and no shader is compiled for the renderer of a run without a graphics device");
     check(list_file_names(folder) == std::set<std::string>{"Glow.mat", "Glow.mat.meta"},
           "compiling writes nothing beside the material");
     auto valued = make_binding_graph();
@@ -4541,7 +4540,7 @@ void test_graph_material_asset(asset_manager& am, bool can_compile)
               "beside the compiled material, marked with its hash, every variant (" + renderer + ")");
         check(ac::is_graph_material_shader_compiled(path, output), "and reads as current (" + renderer + ")");
     }
-    const auto first = get_graph_material_shader_file(compiled_path, *gfx::get_renderer_platform_supported_filename_extensions().begin());
+    const auto first = get_graph_material_shader_file(compiled_path, *get_shaderc_renderer_extensions().begin());
     // In a folder of its own: the check above lists this one's files.
     const fs::path twin_folder = folder.parent_path() / "materials_twin";
     fs::create_directories(twin_folder, ec);

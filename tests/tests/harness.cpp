@@ -2,6 +2,7 @@
 
 #include <concurrency/parallel.h>
 #include <concurrency/threading_mode.h>
+#include <graphics/graphics.h>
 #include <process/process.h>
 #include <subprocess/subprocess.hpp>
 
@@ -664,6 +665,24 @@ void require_tool(const std::string& name)
     {
         throw runner::case_skipped{name, true};
     }
+}
+
+auto get_shaderc_renderer_extensions() -> const std::set<std::string>&
+{
+    static const std::set<std::string> extensions = {
+#if BX_PLATFORM_WINDOWS
+        // Direct3D 11's compiler is a part of Windows.
+        gfx::get_renderer_filename_extension(bgfx::RendererType::Direct3D11),
+#endif
+#if BX_PLATFORM_OSX
+        gfx::get_renderer_filename_extension(bgfx::RendererType::Metal),
+#else
+        // The bgfx build puts Direct3D 12's compiler library beside shaderc on Windows and Linux.
+        gfx::get_renderer_filename_extension(bgfx::RendererType::Direct3D12),
+#endif
+        gfx::get_renderer_filename_extension(bgfx::RendererType::OpenGL),
+        gfx::get_renderer_filename_extension(bgfx::RendererType::Vulkan)};
+    return extensions;
 }
 
 void note_progress()

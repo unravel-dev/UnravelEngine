@@ -19,10 +19,10 @@
  *   - a program's stages: a varying declared two ways is found;
  *   - dependencies: an include in the code counts, also one among the engine's shaders;
  *   - a compiled file reads back from a compressed pack, the way a deployed game finds it;
- *   - the compile: each variant's binary equals a file that defines the same in its code on every renderer of this
- *     platform, every declaration type compiles, a failed variant leaves the compiled file and its manifest as
- *     they were and no temp file behind;
- *   - every .eshader the engine and the editor ship compiles on every renderer of this platform, and no two of a file's
+ *   - the compile: each variant's binary equals a file that defines the same in its code on every renderer this
+ *     system's shaderc compiles for, every declaration type compiles, a failed variant leaves the compiled file and
+ *     its manifest as they were and no temp file behind;
+ *   - every .eshader the engine and the editor ship compiles on every such renderer, and no two of a file's
  *     variants are the same binary on all of them: a define that changes nothing is what a mistyped one looks like;
  *   - every engine shader compiles to WGSL within the limits every WebGPU device grants (invocations per workgroup
  *     and along each axis, storage textures per stage); the global illumination's, which runs only on devices with
@@ -588,7 +588,7 @@ void test_compile_matches_sc(unravel::asset_manager& am, const fs::path& root)
         const auto compiled = compile_variants(am, get_key(name + ".eshader"), output_folder, extension);
         return compiled.size() == 1 ? as_string(compiled.front()) : std::string{};
     };
-    for(const auto& extension : gfx::get_renderer_platform_supported_filename_extensions())
+    for(const auto& extension : get_shaderc_renderer_extensions())
     {
         const auto fragment = compile_variants(am, get_key("fs_merged.eshader"), output_folder, extension);
         check(fragment.size() == 2 && fragment[0].name == "default" && fragment[1].name == "tinted",
@@ -628,7 +628,7 @@ void test_every_type_compiles(unravel::asset_manager& am, const fs::path& root)
                "[inputs]\nfloat v_a\nvec2 v_b\nvec3 v_c\nvec4 v_d\nflat int v_e\nflat ivec2 v_f\nflat ivec3 v_g\nflat ivec4 v_h\n"
                "flat uint v_i\nflat uvec2 v_j\nflat uvec3 v_k\nflat uvec4 v_l\nsmooth vec2 v_m\nnoperspective vec2 v_n\ncentroid vec2 v_o\n\n"
                "[code]\n#include <bgfx_shader.sh>\nvoid main() { gl_FragColor = vec4(v_a, v_b, v_c.x); }\n");
-    for(const auto& extension : gfx::get_renderer_platform_supported_filename_extensions())
+    for(const auto& extension : get_shaderc_renderer_extensions())
     {
         check(compile_variants(am, get_key("vs_types.eshader"), root / "types", extension).size() == 1, "a vertex shader with every type compiles on " + extension);
         check(compile_variants(am, get_key("fs_types.eshader"), root / "types", extension).size() == 1, "a fragment shader with every type compiles on " + extension);
@@ -797,7 +797,7 @@ void test_failed_compile_keeps_output(unravel::asset_manager& am, const fs::path
     const std::string inputs = "[inputs]\nvec2 v_texcoord0\n\n";
     const std::string code = "[code]\n#include <bgfx_shader.sh>\nvoid main()\n{\n    gl_FragColor = vec4_splat(1.0);\n#if BROKEN\n    no_such_function();\n#endif\n}\n";
     const auto output_folder = root / "failing";
-    const std::string extension = *gfx::get_renderer_platform_supported_filename_extensions().begin();
+    const std::string extension = *get_shaderc_renderer_extensions().begin();
     const auto output = output_folder / ("fs_failing.eshader.asset" + extension);
     write_text(sources / "fs_failing.eshader", inputs + code);
     check(compile_variants(am, key, output_folder, extension).size() == 1, "the file compiles before the broken variant");
@@ -850,7 +850,7 @@ void test_mistyped_define_is_found(unravel::asset_manager& am, const fs::path& r
                "[variants]\ndefault\nskinned   SKINED\nred   RED\n\n[code]\n#include <bgfx_shader.sh>\nvoid main()\n{\n"
                "#if RED\n    gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);\n#else\n    gl_FragColor = vec4_splat(1.0);\n#endif\n}\n");
     std::vector<compiled_variants> per_renderer;
-    for(const auto& extension : gfx::get_renderer_platform_supported_filename_extensions())
+    for(const auto& extension : get_shaderc_renderer_extensions())
     {
         per_renderer.push_back(compile_variants(am, get_key("fs_typo.eshader"), root / "typo", extension));
     }
@@ -1280,8 +1280,16 @@ void test_shipped_shaders_compile(unravel::asset_manager& am, const fs::path& ro
         const auto found = find_engine_shaders(folder / "data/shaders");
         sources.insert(sources.end(), found.begin(), found.end());
     }
-    const auto& platform = gfx::get_renderer_platform_supported_filename_extensions();
-    const std::vector<std::string> extensions(platform.begin(), platform.end());
+    const auto& compiled_renderers = get_shaderc_renderer_extensions();
+    for(const auto renderer : COMMITTED_RENDERERS)
+    {
+        const auto& extension = gfx::get_renderer_filename_extension(renderer);
+        if(!compiled_renderers.contains(extension))
+        {
+            skipped("No shader is compiled for " + extension + ": this system's shaderc cannot.");
+        }
+    }
+    const std::vector<std::string> extensions(compiled_renderers.begin(), compiled_renderers.end());
     fs::error_code ec;
     fs::create_directories(output_folder, ec);
     // Every file on every renderer at once; each file compiles into a folder of its own, as two may share a name.
