@@ -285,26 +285,29 @@ namespace Unravel.Core
         /// <summary>
         /// Invokes <see cref="ScriptComponent.OnUpdate"/> for registered components in priority order.
         /// </summary>
-        public void InvokeUpdate() => InvokeInternal(updateAction, ScriptMethod.Update);
+        public void InvokeUpdate() => InvokeInternal(updateAction, ScriptMethod.Update, ScriptScopes.Update);
 
         /// <summary>
         /// Invokes <see cref="ScriptComponent.OnFixedUpdate"/> for registered components in priority order.
         /// </summary>
-        public void InvokeFixedUpdate() => InvokeInternal(fixedUpdateAction, ScriptMethod.FixedUpdate);
+        public void InvokeFixedUpdate() =>
+            InvokeInternal(fixedUpdateAction, ScriptMethod.FixedUpdate, ScriptScopes.FixedUpdate);
 
         /// <summary>
         /// Invokes <see cref="ScriptComponent.OnLateUpdate"/> for registered components in priority order.
         /// </summary>
-        public void InvokeLateUpdate() => InvokeInternal(lateUpdateAction, ScriptMethod.LateUpdate);
+        public void InvokeLateUpdate() =>
+            InvokeInternal(lateUpdateAction, ScriptMethod.LateUpdate, ScriptScopes.LateUpdate);
 
         /// <summary>
         /// Invokes <see cref="ScriptComponent.OnApplicationPause"/> for registered components in priority order.
         /// </summary>
         public void InvokeApplicationPause(bool paused) =>
-            InvokeInternal(paused ? pauseAction : resumeAction, ScriptMethod.ApplicationPause);
+            InvokeInternal(paused ? pauseAction : resumeAction, ScriptMethod.ApplicationPause,
+                           ScriptScopes.ApplicationPause);
 
         // The core logic for iteration in priority order, plus deferred add & remove cleanup
-        private void InvokeInternal(Action<ScriptComponent> action, ScriptMethod method)
+        private void InvokeInternal(Action<ScriptComponent> action, ScriptMethod method, string scopeName)
         {
             isInvoking = true;
             // Don't clear removedDuringInvoke - it's already empty or will be cleared at end
@@ -316,32 +319,12 @@ namespace Unravel.Core
                 {
                     var bucket = sortedBuckets[i];
 
-                    // Skip bucket if it doesn't override the method we're calling
-                    if (!bucket.overrides.Has(method)) continue;
+                    // Skip a bucket that has no components or doesn't override the method we're calling
+                    if (bucket.isEmpty || !bucket.overrides.Has(method)) continue;
 
-                    var slots = bucket.slots;
-
-                    // Iterate through slots (including nulls/gaps from removals)
-                    for (int j = 0; j < slots.Count; j++)
+                    using (ScriptScopes.Begin(scopeName, bucket.type))
                     {
-                        var comp = slots[j];
-                        // Fast path: skip HashSet lookup if no components were removed during invoke
-                        if (!ReferenceEquals(comp, null) && (removedDuringInvoke.Count == 0 || !removedDuringInvoke.Contains(comp)))
-                        {
-                            // One failing script must not cost the others their update, nor leave
-                            // the deferred adds and removes below unprocessed.
-                            try
-                            {
-                                using (ScriptComponent.Run(comp))
-                                {
-                                    action(comp);
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                Log.Exception(ex, comp.Describe());
-                            }
-                        }
+                        InvokeBucket(bucket, action);
                     }
                 }
             }
@@ -376,6 +359,34 @@ namespace Unravel.Core
             if (removedDuringInvoke.Count > 0)
             {
                 removedDuringInvoke.Clear();
+            }
+        }
+
+        // Calls every component of a type, including the slots between gaps from removals
+        private void InvokeBucket(TypeBucket bucket, Action<ScriptComponent> action)
+        {
+            var slots = bucket.slots;
+            for (int j = 0; j < slots.Count; j++)
+            {
+                var comp = slots[j];
+                // Fast path: skip HashSet lookup if no components were removed during invoke
+                if (!ReferenceEquals(comp, null) &&
+                    (removedDuringInvoke.Count == 0 || !removedDuringInvoke.Contains(comp)))
+                {
+                    // One failing script must not cost the others their update, nor leave
+                    // the deferred adds and removes unprocessed.
+                    try
+                    {
+                        using (ScriptComponent.Run(comp))
+                        {
+                            action(comp);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Exception(ex, comp.Describe());
+                    }
+                }
             }
         }
 
@@ -658,6 +669,8 @@ namespace Unravel.Core
             public MethodOverrides overrides; // Which methods this type overrides
             public List<ScriptComponent> slots = new List<ScriptComponent>(); // Contains nulls for removed components
             public List<int> freeSlots = new List<int>(); // Indices of null slots that can be reused
+
+            public bool isEmpty => slots.Count == freeSlots.Count;
         }
 
         /// <summary>
@@ -908,6 +921,32 @@ namespace Unravel.Core
         public static void internal_n2m_begin_frame(UpdateInfo info)
         {
             SetTime(info);
+        }
+
+        /// <summary>
+        /// Native-to-managed: the profiler starts or stops recording. From then on scripts measure their scopes, or
+        /// skip them.
+        /// </summary>
+        public static void internal_n2m_set_profiling(int isProfiling)
+        {
+            Profiler.SetRecording(isProfiling != 0);
+        }
+
+        /// <summary>
+        /// Native-to-managed, while the profiler records: the managed memory this thread allocated since it started.
+        /// </summary>
+        public static long internal_n2m_allocated_bytes()
+        {
+            return GC.GetAllocatedBytesForCurrentThread();
+        }
+
+        /// <summary>
+        /// Native-to-managed, while the profiler records: how often the garbage collector ran since the runtime
+        /// started.
+        /// </summary>
+        public static long internal_n2m_gc_collections()
+        {
+            return GC.CollectionCount(0);
         }
 
         private static void SetTime(in UpdateInfo info)

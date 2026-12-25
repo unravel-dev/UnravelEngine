@@ -240,9 +240,12 @@ namespace Unravel.Core
                 {
                     continue;
                 }
-                if (!Advance(coroutine))
+                using (ScriptScopes.Begin(ScriptScopes.Coroutine, coroutine.owner))
                 {
-                    coroutine.Stop();
+                    if (!Advance(coroutine))
+                    {
+                        coroutine.Stop();
+                    }
                 }
             }
             running_.RemoveAll(c => !c.isRunning);

@@ -24,6 +24,8 @@ namespace unravel
 {
 namespace
 {
+using profiler_statistics_utils::draw_number_cell;
+
 constexpr float profiler_scale = 3.0f;
 constexpr float profiler_max_width = 30.0f;
 constexpr float render_pass_table_max_height = 520.0f;
@@ -357,20 +359,6 @@ auto make_filtered_render_pass_groups(const std::vector<render_pass_entry>& entr
 auto pass_filter_width() -> float
 {
     return ImFloor(ImGui::GetFontSize() * pass_filter_width_units);
-}
-
-/// A number, right aligned in its cell and in the mono font so the digits line up down the column.
-void draw_number_cell(const std::string& text, const ImVec4& color)
-{
-    ImGui::PushFont(ImGui::Font::Mono);
-    const float text_width = ImGui::CalcTextSize(text.c_str()).x;
-    const float avail = ImGui::GetContentRegionAvail().x;
-    if(avail > text_width)
-    {
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - text_width));
-    }
-    ImGui::TextColored(color, "%s", text.c_str());
-    ImGui::PopFont();
 }
 
 constexpr float timing_bar_height_units = 0.35f;

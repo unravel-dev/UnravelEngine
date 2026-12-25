@@ -40,34 +40,82 @@ constexpr float frame_bar_height = 92.0f;
 /// Stacked rows for managed heap and GPU memory (aligned to frame index axis).
 constexpr float memory_hist_row_height = 72.0f;
 constexpr float memory_hist_top_pad = 10.0f;
-constexpr float megabyte_divisor = 1024.0f * 1024.0f;
-constexpr ImU32 cpu_heap_hist_color = IM_COL32(217, 156, 84, 220);
-constexpr ImU32 gpu_mem_hist_color = IM_COL32(97, 158, 242, 220);
-constexpr ImU32 process_rss_hist_color = IM_COL32(146, 204, 133, 220);
+constexpr float kibibyte = 1024.0f;
+constexpr float mebibyte = kibibyte * kibibyte;
+/// The least of a row's height a bar takes, so that a small amount beside large ones still shows.
+constexpr float memory_hist_min_bar = 0.02f;
 
-enum class memory_histogram_metric : uint8_t
+/// A row of the histogram under the frame times: an amount of memory in each frame.
+struct memory_row
 {
-    managed_heap_mb,
-    gpu_memory_mb,
-    process_rss_mb
+    const char* id{};
+    const char* label{};
+    const char* tooltip{};
+    ImU32 color{};
+    /// The least the row's full height stands for, in bytes.
+    float min_scale{};
+    int64_t frame_snapshot::*frame_bytes{};
+    /// The amount now, for the view before anything is recorded; null when only recorded frames have one.
+    auto (*read_now)() -> int64_t {};
 };
 
-auto memory_mb_from_snapshot(const frame_snapshot* snap, memory_histogram_metric metric) -> float
+auto read_managed_heap() -> int64_t
 {
-    if(snap == nullptr)
-    {
-        return 0.0f;
-    }
-    switch(metric)
-    {
-    case memory_histogram_metric::managed_heap_mb:
-        return static_cast<float>(snap->cpu_heap_used_bytes) / megabyte_divisor;
-    case memory_histogram_metric::gpu_memory_mb:
-        return static_cast<float>(snap->gpu_memory_used_bytes) / megabyte_divisor;
-    case memory_histogram_metric::process_rss_mb:
-        return static_cast<float>(snap->process_resident_bytes) / megabyte_divisor;
-    }
-    return 0.0f;
+    return dotnet::gc_get_used_size();
+}
+
+auto read_gpu_memory() -> int64_t
+{
+    const auto* stats = bgfx::getStats();
+    return stats != nullptr ? stats->gpuMemoryUsed : 0;
+}
+
+auto read_process_memory() -> int64_t
+{
+    return static_cast<int64_t>(platform::get_process_resident_set_bytes());
+}
+
+constexpr std::array memory_rows{
+    memory_row{"##script_allocations",
+               "Script Allocations",
+               "Shows the managed memory scripts allocated in each frame.",
+               IM_COL32(224, 122, 158, 220),
+               4.0f * kibibyte,
+               &frame_snapshot::script_allocated_bytes,
+               nullptr},
+    memory_row{"##managed_heap",
+               "Managed Heap",
+               "Shows the managed heap in use in each frame.",
+               IM_COL32(217, 156, 84, 220),
+               mebibyte,
+               &frame_snapshot::cpu_heap_used_bytes,
+               read_managed_heap},
+    memory_row{"##gpu_memory",
+               "GPU Memory",
+               "Shows the GPU memory in use in each frame.",
+               IM_COL32(97, 158, 242, 220),
+               mebibyte,
+               &frame_snapshot::gpu_memory_used_bytes,
+               read_gpu_memory},
+    memory_row{"##process_rss",
+               "Process RSS",
+               "Shows the resident memory of the process in each frame.",
+               IM_COL32(146, 204, 133, 220),
+               mebibyte,
+               &frame_snapshot::process_resident_bytes,
+               read_process_memory},
+};
+
+auto get_row_bytes(const frame_snapshot* snapshot, const memory_row& row) -> float
+{
+    return snapshot != nullptr ? static_cast<float>(snapshot->*row.frame_bytes) : 0.0f;
+}
+
+/// What a row's full height stands for, so that the largest amount leaves some room above it.
+auto get_row_scale(const memory_row& row, float largest_bytes) -> float
+{
+    constexpr float headroom = 1.1f;
+    return std::max(largest_bytes, row.min_scale) * headroom;
 }
 
 auto memory_hist_inner_height() -> float
@@ -523,33 +571,19 @@ void render_histogram_guides(ImDrawList* draw_list,
 void render_memory_histogram_guides(ImDrawList* draw_list,
                                     ImVec2 row_top_left,
                                     float bar_width,
-                                    float scale_max_mb)
+                                    float scale_max)
 {
-    if(scale_max_mb <= 0.001f)
-    {
-        return;
-    }
     const float inner_h = memory_hist_inner_height();
     const float bottom_y = row_top_left.y + memory_hist_row_height;
     constexpr ImU32 line_col = IM_COL32(130, 130, 155, 95);
     constexpr ImU32 text_col = IM_COL32(200, 200, 220, 175);
-
-    auto bytes_for_mb_frac = [](float mb, float frac) -> uint64_t
-    {
-        const double b = static_cast<double>(mb) * static_cast<double>(megabyte_divisor) * static_cast<double>(frac);
-        if(b <= 0.0)
-        {
-            return 0u;
-        }
-        return static_cast<uint64_t>(b);
-    };
 
     // Mid-scale reference (50% of current vertical max).
     {
         constexpr float frac = 0.5f;
         const float y = bottom_y - inner_h * frac;
         draw_list->AddLine(ImVec2(row_top_left.x, y), ImVec2(row_top_left.x + bar_width, y), line_col);
-        const auto pretty = format_bytes(bytes_for_mb_frac(scale_max_mb, frac), 0);
+        const auto pretty = format_bytes(static_cast<uint64_t>(scale_max * frac), 0);
         draw_list->AddText(ImVec2(row_top_left.x + 2.0f, y - 13.0f), text_col, pretty.c_str());
     }
 
@@ -557,7 +591,7 @@ void render_memory_histogram_guides(ImDrawList* draw_list,
     {
         const float y = bottom_y - inner_h;
         draw_list->AddLine(ImVec2(row_top_left.x, y), ImVec2(row_top_left.x + bar_width, y), line_col);
-        const auto pretty = format_bytes(bytes_for_mb_frac(scale_max_mb, 1.0f), 0);
+        const auto pretty = format_bytes(static_cast<uint64_t>(scale_max), 0);
         const std::string label = fmt::format("max {}", pretty);
         const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
         draw_list->AddText(ImVec2(row_top_left.x + bar_width - ts.x - 4.0f, y - 13.0f), text_col,
@@ -565,19 +599,41 @@ void render_memory_histogram_guides(ImDrawList* draw_list,
     }
 }
 
-void render_memory_mb_row(ImDrawList* draw_list,
-                          performance_profiler* profiler,
-                          int32_t first_frame,
-                          int32_t last_frame,
-                          ImVec2 row_top_left,
-                          float bar_width,
-                          float hist_start,
-                          float entry_w,
-                          float scale_max_mb,
-                          memory_histogram_metric metric,
-                          ImU32 fill_col)
+/// One bar of a memory row, from its bottom up. An amount of nothing has none.
+void draw_memory_column(ImDrawList* draw_list,
+                        float x0,
+                        float x1,
+                        float bottom_y,
+                        float bytes,
+                        float scale_max,
+                        ImU32 color,
+                        bool draw_outline)
 {
-    const float inner_h = memory_hist_inner_height();
+    if(bytes <= 0.0f)
+    {
+        return;
+    }
+    const float bar_h = memory_hist_inner_height() * std::clamp(bytes / scale_max, memory_hist_min_bar, 1.0f);
+    const float y_top = bottom_y - bar_h;
+    draw_list->AddRectFilled(ImVec2(x0, y_top), ImVec2(x1, bottom_y), color);
+    if(draw_outline && (x1 - x0) >= 2.0f)
+    {
+        draw_list->AddRect(ImVec2(x0 + 0.5f, y_top + 0.5f), ImVec2(x1 - 0.5f, bottom_y - 0.5f),
+                           IM_COL32(100, 100, 120, 100), 0.0f, 0, 1.0f);
+    }
+}
+
+void render_memory_row(ImDrawList* draw_list,
+                       performance_profiler* profiler,
+                       int32_t first_frame,
+                       int32_t last_frame,
+                       ImVec2 row_top_left,
+                       float bar_width,
+                       float hist_start,
+                       float entry_w,
+                       float scale_max,
+                       const memory_row& row)
+{
     const float bottom_y = row_top_left.y + memory_hist_row_height;
     draw_list->PushClipRect(row_top_left,
                             ImVec2(row_top_left.x + bar_width, row_top_left.y + memory_hist_row_height),
@@ -587,18 +643,9 @@ void render_memory_mb_row(ImDrawList* draw_list,
     const bool use_pixel_buckets = entry_w < min_column_px && entry_w > 0.0f;
     const bool draw_outline = entry_w >= 4.0f;
 
-    auto draw_mem_col = [&](float x0, float x1, float mb)
+    const auto draw_column = [&](float x0, float x1, float bytes)
     {
-        const float h_frac =
-            (scale_max_mb > 0.001f) ? std::clamp(mb / scale_max_mb, 0.02f, 1.0f) : 0.02f;
-        const float bar_h = inner_h * h_frac;
-        const float y_top = bottom_y - bar_h;
-        draw_list->AddRectFilled(ImVec2(x0, y_top), ImVec2(x1, bottom_y), fill_col);
-        if(draw_outline && (x1 - x0) >= 2.0f)
-        {
-            draw_list->AddRect(ImVec2(x0 + 0.5f, y_top + 0.5f), ImVec2(x1 - 0.5f, bottom_y - 0.5f),
-                               IM_COL32(100, 100, 120, 100), 0.0f, 0, 1.0f);
-        }
+        draw_memory_column(draw_list, x0, x1, bottom_y, bytes, scale_max, row.color, draw_outline);
     };
 
     if(use_pixel_buckets)
@@ -614,18 +661,12 @@ void render_memory_mb_row(ImDrawList* draw_list,
             {
                 continue;
             }
-            float peak_mb = 0.0f;
+            float peak = 0.0f;
             for(int32_t i = i0; i <= i1; ++i)
             {
-                const auto* snap = profiler->get_frame_snapshot(static_cast<uint32_t>(i));
-                if(snap != nullptr)
-                {
-                    peak_mb = std::max(peak_mb, memory_mb_from_snapshot(snap, metric));
-                }
+                peak = std::max(peak, get_row_bytes(profiler->get_frame_snapshot(static_cast<uint32_t>(i)), row));
             }
-            draw_mem_col(row_top_left.x + static_cast<float>(col),
-                         row_top_left.x + static_cast<float>(col + 1),
-                         peak_mb);
+            draw_column(row_top_left.x + static_cast<float>(col), row_top_left.x + static_cast<float>(col + 1), peak);
         }
     }
     else
@@ -639,11 +680,17 @@ void render_memory_mb_row(ImDrawList* draw_list,
             }
             const float x0 = row_top_left.x + (static_cast<float>(i) - hist_start) * entry_w;
             const float x1 = row_top_left.x + (static_cast<float>(i + 1) - hist_start) * entry_w;
-            draw_mem_col(x0, x1, memory_mb_from_snapshot(snap, metric));
+            draw_column(x0, x1, get_row_bytes(snap, row));
         }
     }
 
     draw_list->PopClipRect();
+}
+
+/// Drawn over the bars, which may fill the row.
+void draw_memory_row_label(ImDrawList* draw_list, ImVec2 row_top_left, const memory_row& row)
+{
+    draw_list->AddText(ImVec2(row_top_left.x + 4, row_top_left.y + 2), IM_COL32(180, 180, 200, 200), row.label);
 }
 
 void render_live_sample_row(ImDrawList* draw_list,
@@ -661,7 +708,6 @@ void render_live_sample_row(ImDrawList* draw_list,
         return;
     }
     const float entry_w = bar_width / static_cast<float>(n);
-    const float inner_h = is_frame_ms_row ? histogram_inner_height : memory_hist_inner_height();
     const float bottom_y = row_top_left.y + (is_frame_ms_row ? frame_bar_height : memory_hist_row_height);
 
     draw_list->PushClipRect(row_top_left,
@@ -720,10 +766,7 @@ void render_live_sample_row(ImDrawList* draw_list,
             }
             else
             {
-                const float h_frac = std::clamp(peak / scale_max, 0.02f, 1.0f);
-                const float bar_h = inner_h * h_frac;
-                const float y_top = bottom_y - bar_h;
-                draw_list->AddRectFilled(ImVec2(x0, y_top), ImVec2(x1, bottom_y), fill_col);
+                draw_memory_column(draw_list, x0, x1, bottom_y, peak, scale_max, fill_col, false);
             }
         }
     }
@@ -749,15 +792,7 @@ void render_live_sample_row(ImDrawList* draw_list,
             }
             else
             {
-                const float h_frac = std::clamp(v / scale_max, 0.02f, 1.0f);
-                const float bar_h = inner_h * h_frac;
-                const float y_top = bottom_y - bar_h;
-                draw_list->AddRectFilled(ImVec2(x0, y_top), ImVec2(x1, bottom_y), fill_col);
-                if(draw_outline)
-                {
-                    draw_list->AddRect(ImVec2(x0 + 0.5f, y_top + 0.5f), ImVec2(x1 - 0.5f, bottom_y - 0.5f),
-                                       IM_COL32(100, 100, 120, 80), 0.0f, 0, 1.0f);
-                }
+                draw_memory_column(draw_list, x0, x1, bottom_y, v, scale_max, fill_col, draw_outline);
             }
         }
     }
@@ -977,6 +1012,50 @@ void profiler_timeline_panel::draw_ui(rtti::context& ctx)
 
     draw_frame_selector_bar();
 
+    if(view_ == view::scopes)
+    {
+        draw_scopes();
+    }
+    else
+    {
+        draw_timeline();
+    }
+
+    draw_profiler_bottom_sections(ctx);
+}
+
+void profiler_timeline_panel::draw_scopes()
+{
+    auto* profiler = get_app_profiler();
+    const uint32_t frame_count = profiler->get_frame_count();
+    const uint32_t selected = frame_count > 0 ? get_selected_frame(frame_count) : 0;
+    scope_table_.draw(*profiler, get_shown_frames(frame_count), selected);
+}
+
+auto profiler_timeline_panel::get_histogram_view(uint32_t frame_count) const -> histogram_view
+{
+    const auto count = static_cast<float>(frame_count);
+    const float range = hist_range_ <= 0.0f ? count : std::min(hist_range_, count);
+    const float newest_start = count - range;
+    return {auto_follow_ ? newest_start : std::clamp(hist_start_, 0.0f, newest_start), range};
+}
+
+auto profiler_timeline_panel::get_shown_frames(uint32_t frame_count) const -> frame_range
+{
+    const histogram_view shown = get_histogram_view(frame_count);
+    const auto first = static_cast<uint32_t>(shown.start);
+    const auto end = std::min(static_cast<uint32_t>(std::ceil(shown.start + shown.range)), frame_count);
+    return {first, end - first};
+}
+
+auto profiler_timeline_panel::get_selected_frame(uint32_t frame_count) const -> uint32_t
+{
+    const uint32_t newest = frame_count - 1;
+    return auto_follow_ ? newest : std::min(static_cast<uint32_t>(std::max(selected_frame_, 0)), newest);
+}
+
+void profiler_timeline_panel::draw_selected_scope() const
+{
     if(has_timeline_scope_selection_ && !selected_scope_label_.empty())
     {
         ImGui::Dummy(ImVec2(0.0f, section_gap()));
@@ -984,10 +1063,6 @@ void profiler_timeline_panel::draw_ui(rtti::context& ctx)
         ImGui::SameLine();
         ImGui::TextUnformatted(selected_scope_label_.c_str());
     }
-
-    draw_timeline();
-
-    draw_profiler_bottom_sections(ctx);
 }
 
 // ============================================================================
@@ -1054,6 +1129,8 @@ void profiler_timeline_panel::draw_recording_toolbar()
     draw_history_dropdown(profiler);
 
     panel_toolbar::separator();
+    draw_view_switch();
+    panel_toolbar::separator();
 
     const std::string frames_text = frame_count > 0 ? fmt::format("{} frames", frame_count) : "No frames";
     panel_toolbar::label(frames_text.c_str());
@@ -1073,34 +1150,44 @@ void profiler_timeline_panel::draw_recording_toolbar()
                                                        : fmt::format("{:.0f} us visible", visible_ms * 1000.0);
     panel_toolbar::label(visible_text.c_str());
 
-    // The metric rows of the histogram, as filters: their own color when on, dimmed when off.
     panel_toolbar::align_right();
-    if(panel_toolbar::filter_toggle("##managed_heap",
-                                    "Managed Heap",
-                                    show_histogram_managed_heap_,
-                                    cpu_heap_hist_color,
-                                    "Row with the managed heap of the frames"))
-    {
-        show_histogram_managed_heap_ = !show_histogram_managed_heap_;
-    }
-    if(panel_toolbar::filter_toggle("##gpu_memory",
-                                    "GPU Memory",
-                                    show_histogram_gpu_memory_,
-                                    gpu_mem_hist_color,
-                                    "Row with the GPU memory of the frames"))
-    {
-        show_histogram_gpu_memory_ = !show_histogram_gpu_memory_;
-    }
-    if(panel_toolbar::filter_toggle("##process_rss",
-                                    "Process RSS",
-                                    show_histogram_process_rss_,
-                                    process_rss_hist_color,
-                                    "Row with the resident memory of the process"))
-    {
-        show_histogram_process_rss_ = !show_histogram_process_rss_;
-    }
+    draw_memory_row_filters();
 
     panel_toolbar::end_strip();
+}
+
+void profiler_timeline_panel::draw_view_switch()
+{
+    panel_toolbar::begin_segment();
+    if(panel_toolbar::toggle("##timeline_view",
+                             ICON_MDI_CHART_TIMELINE " Timeline",
+                             view_ == view::timeline,
+                             "Show when each scope ran on each thread."))
+    {
+        view_ = view::timeline;
+    }
+    if(panel_toolbar::toggle("##scopes_view",
+                             ICON_MDI_TABLE " Scopes",
+                             view_ == view::scopes,
+                             "Show what each scope cost as a table, script types included."))
+    {
+        view_ = view::scopes;
+    }
+    panel_toolbar::end_segment();
+}
+
+/// The memory rows of the histogram, as filters: their own color when on, dimmed when off.
+void profiler_timeline_panel::draw_memory_row_filters()
+{
+    static_assert(memory_rows.size() == memory_row_count, "Every memory row has its state in the panel.");
+    for(size_t i = 0; i < memory_rows.size(); ++i)
+    {
+        const auto& row = memory_rows[i];
+        if(panel_toolbar::filter_toggle(row.id, row.label, are_memory_rows_shown_[i], row.color, row.tooltip))
+        {
+            are_memory_rows_shown_[i] = !are_memory_rows_shown_[i];
+        }
+    }
 }
 
 /// The cap on captured frames, as a dropdown of the presets.
@@ -1139,20 +1226,8 @@ void profiler_timeline_panel::draw_history_dropdown(performance_profiler* profil
 
 auto profiler_timeline_panel::histogram_stack_height() const -> float
 {
-    float h = frame_bar_height;
-    if(show_histogram_managed_heap_)
-    {
-        h += memory_hist_row_height;
-    }
-    if(show_histogram_gpu_memory_)
-    {
-        h += memory_hist_row_height;
-    }
-    if(show_histogram_process_rss_)
-    {
-        h += memory_hist_row_height;
-    }
-    return h;
+    const auto shown = std::count(are_memory_rows_shown_.begin(), are_memory_rows_shown_.end(), true);
+    return frame_bar_height + static_cast<float>(shown) * memory_hist_row_height;
 }
 
 void profiler_timeline_panel::draw_profiler_bottom_sections(rtti::context& ctx)
@@ -1179,9 +1254,6 @@ void profiler_timeline_panel::draw_live_histogram_stack(float bar_width)
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const float max_ms = std::max(frame_time_history_.get_max(), target_60fps_ms) * 1.1f;
-    const float max_cpu_mb = std::max(cpu_heap_mb_history_.get_max(), 1.0f) * 1.1f;
-    const float max_gpu_mb = std::max(gpu_memory_mb_history_.get_max(), 1.0f) * 1.1f;
-    const float max_rss_mb = std::max(process_rss_mb_history_.get_max(), 1.0f) * 1.1f;
 
     render_live_sample_row(dl, pos, bar_width, frame_time_history_, max_ms, 0, true, &frame_busy_ms_history_);
     const float frame_bottom = pos.y + frame_bar_height;
@@ -1190,29 +1262,20 @@ void profiler_timeline_panel::draw_live_histogram_stack(float bar_width)
                 IM_COL32(180, 180, 200, 200),
                 "Frame wall (ms): color busy, gray wait");
 
-    float row_y = frame_bottom;
-    if(show_histogram_managed_heap_)
+    ImVec2 row_top(pos.x, frame_bottom);
+    for(size_t i = 0; i < memory_rows.size(); ++i)
     {
-        const ImVec2 row(pos.x, row_y);
-        render_live_sample_row(dl, row, bar_width, cpu_heap_mb_history_, max_cpu_mb, cpu_heap_hist_color, false);
-        dl->AddText(ImVec2(row.x + 4, row.y + 2), IM_COL32(180, 180, 200, 200), "Managed heap (MB)");
-        render_memory_histogram_guides(dl, row, bar_width, max_cpu_mb);
-        row_y += memory_hist_row_height;
-    }
-    if(show_histogram_gpu_memory_)
-    {
-        const ImVec2 row(pos.x, row_y);
-        render_live_sample_row(dl, row, bar_width, gpu_memory_mb_history_, max_gpu_mb, gpu_mem_hist_color, false);
-        dl->AddText(ImVec2(row.x + 4, row.y + 2), IM_COL32(180, 180, 200, 200), "GPU memory (MB)");
-        render_memory_histogram_guides(dl, row, bar_width, max_gpu_mb);
-        row_y += memory_hist_row_height;
-    }
-    if(show_histogram_process_rss_)
-    {
-        const ImVec2 row(pos.x, row_y);
-        render_live_sample_row(dl, row, bar_width, process_rss_mb_history_, max_rss_mb, process_rss_hist_color, false);
-        dl->AddText(ImVec2(row.x + 4, row.y + 2), IM_COL32(180, 180, 200, 200), "Process RSS (MB)");
-        render_memory_histogram_guides(dl, row, bar_width, max_rss_mb);
+        if(!are_memory_rows_shown_[i])
+        {
+            continue;
+        }
+        const auto& row = memory_rows[i];
+        const auto& history = memory_row_histories_[i];
+        const float scale_max = get_row_scale(row, history.get_max());
+        render_live_sample_row(dl, row_top, bar_width, history, scale_max, row.color, false);
+        draw_memory_row_label(dl, row_top, row);
+        render_memory_histogram_guides(dl, row_top, bar_width, scale_max);
+        row_top.y += memory_hist_row_height;
     }
 
     ImGui::Dummy(ImVec2(bar_width, histogram_stack_height()));
@@ -1247,18 +1310,13 @@ void profiler_timeline_panel::draw_frame_selector_bar()
     // matches History capacity. Live rolling samples are only for the empty pre-record state.
     if(frame_count == 0)
     {
-        const float cpu_mb = static_cast<float>(dotnet::gc_get_used_size()) / megabyte_divisor;
-        cpu_heap_mb_history_.push_sample(cpu_mb);
-        float gpu_mb = 0.0f;
-        auto* stats = bgfx::getStats();
-        if(stats)
+        for(size_t i = 0; i < memory_rows.size(); ++i)
         {
-            gpu_mb = static_cast<float>(stats->gpuMemoryUsed) / megabyte_divisor;
+            if(are_memory_rows_shown_[i] && memory_rows[i].read_now != nullptr)
+            {
+                memory_row_histories_[i].push_sample(static_cast<float>(memory_rows[i].read_now()));
+            }
         }
-        gpu_memory_mb_history_.push_sample(gpu_mb);
-        const float rss_mb =
-            static_cast<float>(platform::get_process_resident_set_bytes()) / megabyte_divisor;
-        process_rss_mb_history_.push_sample(rss_mb);
         auto region = ImGui::GetContentRegionAvail();
         draw_live_histogram_stack(region.x);
         return;
@@ -1282,30 +1340,26 @@ void profiler_timeline_panel::draw_frame_histogram(performance_profiler* profile
     ImVec2 canvas_pos = ImGui::GetCursorScreenPos();
     const float frame_bottom_y = canvas_pos.y + frame_bar_height;
 
-    float fc_f = static_cast<float>(frame_count);
-    float eff_range = (hist_range_ <= 0.0f) ? fc_f : std::min(hist_range_, fc_f);
-    float eff_start = std::clamp(hist_start_, 0.0f, std::max(0.0f, fc_f - eff_range));
-
+    const histogram_view shown = get_histogram_view(frame_count);
+    const float eff_range = shown.range;
+    const float eff_start = shown.start;
     if(auto_follow_)
     {
-        eff_start = std::max(0.0f, fc_f - eff_range);
         hist_start_ = eff_start;
     }
 
     float entry_w = bar_width / eff_range;
 
-    int32_t first_vis = std::max(0, static_cast<int32_t>(std::floor(eff_start)));
-    int32_t last_vis = std::min(static_cast<int32_t>(frame_count) - 1,
-                                static_cast<int32_t>(std::ceil(eff_start + eff_range)));
+    const frame_range visible = get_shown_frames(frame_count);
+    const auto first_vis = static_cast<int32_t>(visible.first);
+    const auto last_vis = static_cast<int32_t>(visible.first + visible.count) - 1;
 
     draw_list->AddRectFilled(canvas_pos,
                              ImVec2(canvas_pos.x + bar_width, frame_bottom_y),
                              IM_COL32(30, 30, 30, 255));
 
     float max_frame_ms = target_60fps_ms;
-    float max_cpu_mb = 1.0f;
-    float max_gpu_mb = 1.0f;
-    float max_rss_mb = 1.0f;
+    std::array<float, memory_row_count> largest_bytes{};
     for(int32_t i = first_vis; i <= last_vis; ++i)
     {
         const auto* snap = profiler->get_frame_snapshot(static_cast<uint32_t>(i));
@@ -1314,31 +1368,12 @@ void profiler_timeline_panel::draw_frame_histogram(performance_profiler* profile
             continue;
         }
         max_frame_ms = std::max(max_frame_ms, snap->frame_wall_ms);
-        if(show_histogram_managed_heap_)
+        for(size_t row = 0; row < memory_rows.size(); ++row)
         {
-            max_cpu_mb =
-                std::max(max_cpu_mb, static_cast<float>(snap->cpu_heap_used_bytes) / megabyte_divisor);
-        }
-        if(show_histogram_gpu_memory_)
-        {
-            max_gpu_mb =
-                std::max(max_gpu_mb, static_cast<float>(snap->gpu_memory_used_bytes) / megabyte_divisor);
-        }
-        if(show_histogram_process_rss_)
-        {
-            max_rss_mb =
-                std::max(max_rss_mb, static_cast<float>(snap->process_resident_bytes) / megabyte_divisor);
+            largest_bytes[row] = std::max(largest_bytes[row], get_row_bytes(snap, memory_rows[row]));
         }
     }
     float scale_max = max_frame_ms * 1.1f;
-    const float scale_cpu_mb = max_cpu_mb * 1.1f;
-    const float scale_gpu_mb = max_gpu_mb * 1.1f;
-    const float scale_rss_mb = max_rss_mb * 1.1f;
-
-    int32_t effective_selected = auto_follow_
-        ? static_cast<int32_t>(frame_count) - 1
-        : selected_frame_;
-    effective_selected = std::clamp(effective_selected, 0, static_cast<int32_t>(frame_count) - 1);
 
     draw_list->AddText(ImVec2(canvas_pos.x + 4, canvas_pos.y + 2),
                        IM_COL32(180, 180, 200, 200),
@@ -1348,50 +1383,37 @@ void profiler_timeline_panel::draw_frame_histogram(performance_profiler* profile
                           canvas_pos, frame_bottom_y, bar_width, eff_start, entry_w, scale_max);
     render_histogram_guides(draw_list, canvas_pos, bar_width, frame_bottom_y, scale_max);
 
-    float mem_row_y = frame_bottom_y;
-    if(show_histogram_managed_heap_)
+    ImVec2 row_top(canvas_pos.x, frame_bottom_y);
+    for(size_t i = 0; i < memory_rows.size(); ++i)
     {
-        const ImVec2 cpu_row_top(canvas_pos.x, mem_row_y);
-        draw_list->AddRectFilled(cpu_row_top,
-                                 ImVec2(canvas_pos.x + bar_width, mem_row_y + memory_hist_row_height),
+        if(!are_memory_rows_shown_[i])
+        {
+            continue;
+        }
+        const auto& row = memory_rows[i];
+        const float row_scale = get_row_scale(row, largest_bytes[i]);
+        draw_list->AddRectFilled(row_top,
+                                 ImVec2(row_top.x + bar_width, row_top.y + memory_hist_row_height),
                                  IM_COL32(26, 26, 28, 255));
-        draw_list->AddText(ImVec2(cpu_row_top.x + 4, cpu_row_top.y + 2),
-                           IM_COL32(180, 180, 200, 200), "Managed heap (MB)");
-        render_memory_mb_row(draw_list, profiler, first_vis, last_vis, cpu_row_top, bar_width, eff_start,
-                             entry_w, scale_cpu_mb, memory_histogram_metric::managed_heap_mb, cpu_heap_hist_color);
-        render_memory_histogram_guides(draw_list, cpu_row_top, bar_width, scale_cpu_mb);
-        mem_row_y += memory_hist_row_height;
-    }
-    if(show_histogram_gpu_memory_)
-    {
-        const ImVec2 gpu_row_top(canvas_pos.x, mem_row_y);
-        draw_list->AddRectFilled(gpu_row_top,
-                                 ImVec2(canvas_pos.x + bar_width, mem_row_y + memory_hist_row_height),
-                                 IM_COL32(26, 26, 28, 255));
-        draw_list->AddText(ImVec2(gpu_row_top.x + 4, gpu_row_top.y + 2),
-                           IM_COL32(180, 180, 200, 200), "GPU memory (MB)");
-        render_memory_mb_row(draw_list, profiler, first_vis, last_vis, gpu_row_top, bar_width, eff_start,
-                             entry_w, scale_gpu_mb, memory_histogram_metric::gpu_memory_mb, gpu_mem_hist_color);
-        render_memory_histogram_guides(draw_list, gpu_row_top, bar_width, scale_gpu_mb);
-        mem_row_y += memory_hist_row_height;
-    }
-    if(show_histogram_process_rss_)
-    {
-        const ImVec2 rss_row_top(canvas_pos.x, mem_row_y);
-        draw_list->AddRectFilled(rss_row_top,
-                                 ImVec2(canvas_pos.x + bar_width, mem_row_y + memory_hist_row_height),
-                                 IM_COL32(26, 26, 28, 255));
-        draw_list->AddText(ImVec2(rss_row_top.x + 4, rss_row_top.y + 2),
-                           IM_COL32(180, 180, 200, 200), "Process RSS (MB)");
-        render_memory_mb_row(draw_list, profiler, first_vis, last_vis, rss_row_top, bar_width, eff_start,
-                             entry_w, scale_rss_mb, memory_histogram_metric::process_rss_mb, process_rss_hist_color);
-        render_memory_histogram_guides(draw_list, rss_row_top, bar_width, scale_rss_mb);
+        render_memory_row(draw_list,
+                          profiler,
+                          first_vis,
+                          last_vis,
+                          row_top,
+                          bar_width,
+                          eff_start,
+                          entry_w,
+                          row_scale,
+                          row);
+        draw_memory_row_label(draw_list, row_top, row);
+        render_memory_histogram_guides(draw_list, row_top, bar_width, row_scale);
+        row_top.y += memory_hist_row_height;
     }
 
     const float stack_bottom_y = canvas_pos.y + histogram_stack_height();
     const float plot_top_y = canvas_pos.y + histogram_plot_top_pad;
     render_histogram_cursor(draw_list, plot_top_y, stack_bottom_y, bar_width,
-                            effective_selected, eff_start, entry_w, canvas_pos.x);
+                            static_cast<int32_t>(get_selected_frame(frame_count)), eff_start, entry_w, canvas_pos.x);
 
     ImGui::InvisibleButton("##frame_histogram", ImVec2(bar_width, this->histogram_stack_height()));
 
@@ -1439,23 +1461,17 @@ void profiler_timeline_panel::handle_histogram_input(performance_profiler* profi
                 {
                     ImGui::Text("Wait:  %s (%.1f%%)", split.idle.c_str(), to_percent(split.idle_permille));
                 }
-                const auto heap_pretty = format_bytes(
-                    static_cast<std::uint64_t>(std::max<int64_t>(0, hsnap->cpu_heap_used_bytes)), 0);
-                const auto gpu_pretty = format_bytes(
-                    static_cast<std::uint64_t>(std::max<int64_t>(0, hsnap->gpu_memory_used_bytes)), 0);
-                const auto rss_pretty = format_bytes(
-                    static_cast<std::uint64_t>(std::max<int64_t>(0, hsnap->process_resident_bytes)), 0);
-                if(show_histogram_managed_heap_)
+                for(size_t row = 0; row < memory_rows.size(); ++row)
                 {
-                    ImGui::Text("Managed heap: %s", heap_pretty.c_str());
+                    if(are_memory_rows_shown_[row])
+                    {
+                        const std::string amount = format_bytes(hsnap->*memory_rows[row].frame_bytes, 1);
+                        ImGui::Text("%s: %s", memory_rows[row].label, amount.c_str());
+                    }
                 }
-                if(show_histogram_gpu_memory_)
+                if(hsnap->gc_collections > 0)
                 {
-                    ImGui::Text("GPU memory: %s", gpu_pretty.c_str());
-                }
-                if(show_histogram_process_rss_)
-                {
-                    ImGui::Text("Process RSS: %s", rss_pretty.c_str());
+                    ImGui::Text("Garbage collections: %lld", static_cast<long long>(hsnap->gc_collections));
                 }
                 ImGui::EndTooltip();
             }
@@ -1618,6 +1634,7 @@ void profiler_timeline_panel::draw_timeline()
     auto* profiler = get_app_profiler();
     uint32_t frame_count = profiler->get_frame_count();
     validate_timeline_scope_selection(frame_count);
+    draw_selected_scope();
     if(profiler->get_recording_state() == recording_state::recording)
     {
         ImGui::TextDisabled("Recording...");
@@ -1629,13 +1646,8 @@ void profiler_timeline_panel::draw_timeline()
         return;
     }
 
-    int32_t frame_idx = auto_follow_
-        ? static_cast<int32_t>(frame_count) - 1
-        : selected_frame_;
-    frame_idx = std::clamp(frame_idx, 0, static_cast<int32_t>(frame_count) - 1);
-
-    const frame_snapshot* selected_snap = profiler->get_frame_snapshot(
-        static_cast<uint32_t>(frame_idx));
+    const auto frame_idx = static_cast<int32_t>(get_selected_frame(frame_count));
+    const frame_snapshot* selected_snap = profiler->get_frame_snapshot(static_cast<uint32_t>(frame_idx));
     if(!selected_snap || selected_snap->frame_end_ns <= selected_snap->frame_start_ns)
     {
         ImGui::TextDisabled("No valid frame data");
@@ -1731,13 +1743,14 @@ void profiler_timeline_panel::draw_timeline()
     double view_end_ns = view_start_ns_ + view_duration_ns_;
 
     // Depth is derived from timestamps and is not cheap; compute it once per thread and
-    // reuse it for both the height pass and the draw pass.
+    // reuse it for both the height pass and the draw pass. Scopes held side by side across an
+    // await overlap in time without lying deeper, so the bars' own depth bounds it.
     std::vector<float> lane_heights(threads.size(), 0.0f);
     for(size_t i = 0; i < threads.size(); ++i)
     {
         const uint16_t layout_depth =
             max_nesting_depth_for_thread_in_view(visible_frames, threads[i].index, view_start_ns_, view_end_ns);
-        lane_heights[i] = lane_height_for_depth(layout_depth);
+        lane_heights[i] = lane_height_for_depth(std::min(layout_depth, threads[i].max_depth));
     }
 
     // A group's summary strip is a single row; individual lanes keep their own depth.

@@ -198,6 +198,17 @@ silently reads zero.
   that much to make textures drop. Read stats_get's paging block between
   frames to watch textures sharpen again; its short_reads counts the draws that
   got fewer mips than they read because GPU memory had no room.
+- profiler_get_cpu_scopes says where the CPU time goes: per scope the time, the
+  time outside the scopes it holds, the calls and the longest call, averaged
+  over frames (60 is a good start). In play each script type has a scope per kind
+  of call, such as Script/Update/Enemy or Script/Coroutine/Enemy, so prefix
+  "Script/" lists what every script costs per frame and how much memory it
+  allocates. Collision, animation and UI callbacks have no scope of their own.
+  To split one script further, put using (Profiler.Scope("Enemy/Pathing"))
+  around a part of it. script_allocated_bytes_per_frame should stay near 0 in a
+  finished game: every byte brings the next garbage collection closer. The first
+  call starts the profiler and returns no frames. The Profiler window shows the
+  same as a table (Scopes).
 - profiler_get_gpu_passes returns per-render-pass CPU/GPU milliseconds. Pass
   enable:true once to switch the GPU profiler on; one frame is noisy, so
   sample several times and average. Use a prefix filter to watch one pass.

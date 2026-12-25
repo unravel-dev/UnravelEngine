@@ -101,6 +101,17 @@ Performance
   into its own ring, and the main thread takes the finished ones once a frame; neither side
   waits. A scope still open then (the render thread's) shows in a later frame, and events are
   dropped only while the main thread has a full ring to take.
+- Scripts: while the profiler records, each script type has a scope per kind of call, such as
+  `Script/Update/Enemy`, with the managed memory it allocated (`ScriptScopes` in
+  `engine_data/data/scripts/system/Profiler.cs` lists the kinds). The collision, animation and UI
+  callbacks have none: their time lies in the scope that raised them. While nothing records, a
+  script's scope costs one flag (`script_system::update_script_profiling`).
+- An open scope holds back every event of its thread until the outermost one closes. So a scope a
+  script opens (`Profiler.Scope`), which may stay open across an `await`, is a span added whole
+  when it ends (`performance_profiler::add_span`), never a `profile_begin`.
+- `summarize_frames` (`engine/engine/profiler/profile_summary.h`) adds up frames for the panel's
+  Scopes table and for MCP `profiler_get_cpu_scopes`: time, self time, calls and allocations per
+  scope and thread name. It works out what holds what from the times, not from the stored depth.
 - MCP: `profiler_get_cpu_scopes` reads the newest frame; pass `frames` (up to 256) to average.
   It starts a stopped profiler, so its first call returns no frames. `profiler_get_gpu_passes`
   needs `enable: true` once and reads one frame: average several calls. `stats_get` returns what
@@ -142,7 +153,9 @@ Performance
 | File | What it holds |
 |------|---------------|
 | `engine/engine/profiler/profiler.h` | rings, capture gate, scope macros, frame snapshots |
+| `engine/engine/profiler/profile_summary.h` | what each scope cost over a set of frames |
 | `editor/editor/hub/panels/profiler_panel/profiler_timeline_panel.cpp` | the profiler panel |
+| `editor/editor/hub/panels/profiler_panel/profiler_scope_table.h` | its Scopes table |
 | `editor/editor/hub/panels/viewport_stats_overlay.cpp` | the stats overlay |
 | `editor/editor/system/mcp/mcp_tools_editor.cpp` | `stats_get`, `profiler_get_gpu_passes`, `gpu_eviction_test`; the CPU scopes are in `mcp_tools_viewport.cpp` |
 | `engine/core/crash/crash.hpp` | crash handlers, crash log, minidump |

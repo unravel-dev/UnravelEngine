@@ -812,6 +812,17 @@ auto script_system::load_engine_domain(rtti::context& ctx, bool recompile) -> bo
     cache_.fixed_update_invoker =
         dotnet::make_method_invoker<void(fixed_update_data)>(cache_.fixed_update_method);
     cache_.late_update_invoker = dotnet::make_method_invoker<void()>(cache_.late_update_method);
+    cache_.allocated_bytes_invoker = dotnet::make_method_invoker<int64_t()>(
+        cache_.update_manager_type.get_method("internal_n2m_allocated_bytes", 0));
+    cache_.gc_collections_invoker = dotnet::make_method_invoker<int64_t()>(
+        cache_.update_manager_type.get_method("internal_n2m_gc_collections", 0));
+    cache_.set_profiling_invoker = dotnet::make_method_invoker<void(int32_t)>(
+        cache_.update_manager_type.get_method("internal_n2m_set_profiling", 1));
+    get_app_profiler()->set_script_memory_reader(
+        [this]()
+        {
+            return read_script_memory();
+        });
     cache_.begin_play_invoker =
         dotnet::make_method_invoker<void()>(cache_.update_manager_type.get_method("internal_n2m_begin_play", 0));
     cache_.application_pause_invoker = dotnet::make_method_invoker<void(int32_t)>(
@@ -882,6 +893,39 @@ auto script_system::load_engine_domain(rtti::context& ctx, bool recompile) -> bo
     ctx.get_cached<events>().on_script_library_loaded(ctx, "engine");
     return true;
 }
+void script_system::update_script_profiling()
+{
+    const bool is_profiling = profiler_process_capture_gate_load();
+    if(is_profiling == cache_.is_profiling || !cache_.set_profiling_invoker.valid())
+    {
+        return;
+    }
+    cache_.is_profiling = is_profiling;
+    try
+    {
+        cache_.set_profiling_invoker(is_profiling ? 1 : 0);
+    }
+    catch(const dotnet::exception& e)
+    {
+        log_exception(e);
+    }
+}
+
+auto script_system::read_script_memory() -> script_memory_counters
+{
+    script_memory_counters counters;
+    try
+    {
+        counters.allocated_bytes = cache_.allocated_bytes_invoker();
+        counters.gc_collections = cache_.gc_collections_invoker();
+    }
+    catch(const dotnet::exception& e)
+    {
+        log_exception(e);
+    }
+    return counters;
+}
+
 void script_system::unload_engine_domain()
 {
     APPLOG_TRACE_PERF_NAMED(std::chrono::milliseconds, "Unload Engine Domain");
@@ -891,6 +935,7 @@ void script_system::unload_engine_domain()
     }
     ++libraries_version_;
     commands_ = {};
+    get_app_profiler()->set_script_memory_reader({});
     cache_ = {};
     forget_library_sources("engine");
     if(domain_)
@@ -1343,6 +1388,9 @@ void script_system::on_resume(rtti::context& ctx)
 
 void script_system::on_frame_begin(rtti::context& ctx, const frame_times& times)
 {
+    // In edit mode too, where gizmo hooks and menu commands run script code.
+    update_script_profiling();
+
     // Before every system that runs scripts: the physics steps, which run FixedUpdate, the collision callbacks and
     // the fixed-update waits, come before the scripts' update. A frame that starts play sets the time in
     // on_play_begin instead.

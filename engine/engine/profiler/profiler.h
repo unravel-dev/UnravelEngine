@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <array>
 #include <deque>
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 #include <memory>
@@ -146,6 +148,8 @@ struct profile_event
     int64_t end_ns{0};
     int64_t cpu_start_ns{0};
     int64_t cpu_end_ns{0};
+    /// Managed memory allocated on the thread while the scope was open. Only the scopes of scripts measure it.
+    int64_t allocated_bytes{0};
     uint16_t depth{0};
     uint16_t thread_index{0};
     uint32_t color_hash{0};
@@ -172,6 +176,10 @@ struct thread_profile_data
     uint16_t thread_index{0};
     /// Owner only: the scopes open now.
     uint16_t depth{0};
+    /// What runs in a span that began under more scopes than this stays on the span's own level.
+    static constexpr uint32_t max_span_depth = 64;
+    /// Owner only: the position of the scope open at each depth.
+    std::array<uint64_t, max_span_depth> scope_positions{};
     /// Owner only: the position of the next event, counting every event since registration.
     uint64_t next_position{0};
     /// Owner -> main thread: every event before this position is finished.
@@ -222,6 +230,10 @@ struct frame_snapshot
     int64_t gpu_memory_used_bytes{0};
     /// Process resident set (RSS / working set) at capture; bytes.
     int64_t process_resident_bytes{0};
+    /// Managed memory the script thread allocated since the frame before; bytes.
+    int64_t script_allocated_bytes{0};
+    /// Garbage collections since the frame before.
+    int64_t gc_collections{0};
     /// Wall-clock frame duration in milliseconds (cached at capture for UI).
     float frame_wall_ms{0.0f};
     /// Main-thread busy time in milliseconds (Frame Loop CPU, or longest main root).
@@ -237,6 +249,56 @@ struct frame_snapshot
     };
 
     std::vector<thread_snapshot> threads;
+};
+
+/// @brief What the script runtime counts since it started, read on the script thread.
+struct script_memory_counters
+{
+    /// Managed memory the script thread allocated.
+    int64_t allocated_bytes{0};
+    int64_t gc_collections{0};
+};
+
+/// @brief Turns the script runtime's counters into what each recorded frame added.
+class script_memory_meter
+{
+public:
+    /// @brief Sets what reads the counters, or nothing without a runtime.
+    void set_reader(std::function<script_memory_counters()> reader);
+
+    /// @brief The next frame counts from here: called after the profiler's own reads, which allocate managed memory
+    /// that is no script's.
+    void start_frame();
+
+    /// @brief Fills what the frame added since start_frame(). The first frame after a gap has no start and adds
+    /// nothing.
+    void measure(frame_snapshot& snapshot) const;
+
+    /// @brief A frame passes that is not recorded: nothing is read.
+    void skip_frame();
+
+private:
+    std::function<script_memory_counters()> reader_;
+    std::optional<script_memory_counters> start_;
+};
+
+/// @brief A moment on the profiler's clocks: the wall clock and the thread's processor time.
+struct profile_time
+{
+    int64_t wall_ns{0};
+    int64_t cpu_ns{0};
+};
+
+/// @brief Where a span another runtime measures began. Plain data, which C# keeps as its ProfilerSpanStart.
+struct profile_span_start
+{
+    /// A wall time of 0 when nothing records.
+    profile_time time;
+    /// The thread's next event when it began: the first one inside the span.
+    uint64_t next_position{0};
+    /// The scope around it, and how many were open.
+    uint64_t scope_position{0};
+    uint32_t depth{0};
 };
 
 enum class recording_state : uint8_t
@@ -259,10 +321,21 @@ public:
         std::unique_ptr<thread_profile_data> data;
     };
 
-    /// @brief Script / external pre-measured span on the **current** thread: same as
-    /// profile_begin_owned + profile_end, then wall/CPU times set to [now - time_ms, now].
-    /// Thread must already be registered (e.g. native code or prior ensure_thread_registered).
+    /// @brief Adds a span of the calling thread that took @a time_ms and ends now.
     void add_record(hpp::string_view name, float time_ms);
+
+    /// @brief Begins a span of the calling thread. Does nothing while nothing records.
+    static auto start_span() -> profile_span_start;
+
+    /// @brief Adds a span of the calling thread that began at @a start and ends now, and moves what ran in it one
+    /// level deeper. It holds back no other event while it is open, so it may end in a later frame or never: once the
+    /// scope it began in has closed, it holds nothing.
+    /// @param allocated_bytes Managed memory allocated during the span.
+    static void add_span(hpp::string_view name, const profile_span_start& start, int64_t allocated_bytes);
+
+    /// @brief Sets what reads the script runtime's counters, or nothing without a runtime. swap() calls it once per
+    /// recorded frame, on its own thread.
+    void set_script_memory_reader(std::function<script_memory_counters()> reader);
 
     /// @brief End-of-frame: takes every thread's finished events, kept as a snapshot when recording.
     void swap();
@@ -326,6 +399,7 @@ private:
     uint32_t max_frame_history_{default_frame_history};
     recording_state recording_state_{recording_state::stopped};
     int32_t selected_frame_{-1};
+    script_memory_meter script_memory_;
 
     /// Sets the process-wide capture gate (@ref profiler_process_capture_gate_store).
     void sync_capture_active_to_threads();
@@ -391,7 +465,7 @@ inline auto get_thread_profile_data(const char* thread_name) -> thread_profile_d
     return t_profile_data;
 }
 
-/// @brief Owner: fills the next event of @a data at the current depth, still open (no end time).
+/// @brief Owner: fills the next event of @a data under its open scopes, still open (no end time).
 /// Returns its slot, or UINT32_MAX while the main thread has a full ring left to take.
 inline auto append_profile_event(thread_profile_data& data,
                                  const char* name_literal,
@@ -420,6 +494,7 @@ inline auto append_profile_event(thread_profile_data& data,
     ev.cpu_start_ns = cpu_start_ns;
     ev.end_ns = 0;
     ev.cpu_end_ns = 0;
+    ev.allocated_bytes = 0;
     ev.depth = data.depth;
     ev.thread_index = data.thread_index;
     ev.color_hash = fnv1a_hash(ev.name());
@@ -435,6 +510,10 @@ inline auto profile_begin_on(thread_profile_data& data, const char* name_literal
     const uint32_t idx = append_profile_event(data, name_literal, name_owned, start_ns, cpu_start_ns);
     if(idx != UINT32_MAX)
     {
+        if(data.depth < thread_profile_data::max_span_depth)
+        {
+            data.scope_positions[data.depth] = data.next_position - 1;
+        }
         ++data.depth;
     }
     return idx;
@@ -485,8 +564,8 @@ inline auto profile_begin_owned(hpp::string_view name, const char* thread_name) 
     return data != nullptr ? profile_begin_on(*data, nullptr, name) : UINT32_MAX;
 }
 
-/// @brief End a profiling scope started by profile_begin().
-inline void profile_end(uint32_t idx)
+/// @brief End a profiling scope started by profile_begin(), which allocated @a allocated_bytes of managed memory.
+inline void profile_end(uint32_t idx, int64_t allocated_bytes = 0)
 {
     if(idx == UINT32_MAX) [[likely]]
     {
@@ -506,6 +585,7 @@ inline void profile_end(uint32_t idx)
     auto& ev = data->events[idx];
     ev.cpu_end_ns = cpu_end_ns;
     ev.end_ns = end_ns;
+    ev.allocated_bytes = allocated_bytes;
     if(--data->depth == 0)
     {
         data->publish_finished();

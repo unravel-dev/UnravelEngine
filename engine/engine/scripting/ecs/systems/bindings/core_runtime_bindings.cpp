@@ -451,6 +451,29 @@ void internal_m2n_profiler_add_record(const std::string& name, float time_ms)
     }
 }
 
+/// Begins a span. False when nothing records.
+auto internal_m2n_profiler_start_span(profile_span_start* start) -> bool
+{
+    *start = performance_profiler::start_span();
+    return start->time.wall_ns != 0;
+}
+
+void internal_m2n_profiler_add_span(const std::string& name, profile_span_start* start, int64_t allocated_bytes)
+{
+    performance_profiler::add_span(name, *start, allocated_bytes);
+}
+
+/// Opens a scope the engine keeps around script code. @return What ends it, or -1 when nothing records.
+auto internal_m2n_profiler_begin(const std::string& name) -> int
+{
+    return int(profile_begin_owned(name));
+}
+
+void internal_m2n_profiler_end(int scope, int64_t allocated_bytes)
+{
+    profile_end(uint32_t(scope), allocated_bytes);
+}
+
 auto m2n_test_uuid(const hpp::uuid& uid) -> hpp::uuid
 {
     APPLOG_INFO("{}:: From C# {}", __func__, hpp::to_string(uid));
@@ -586,6 +609,11 @@ void register_core_runtime_script_bindings()
     {
         auto reg = dotnet::internal_call_registry("Unravel.Core.Profiler");
         reg.add_internal_call("internal_m2n_profiler_add_record", script_internal_call(internal_m2n_profiler_add_record));
+        reg.add_internal_call("internal_m2n_profiler_start_span",
+                              script_internal_call(internal_m2n_profiler_start_span));
+        reg.add_internal_call("internal_m2n_profiler_add_span", script_internal_call(internal_m2n_profiler_add_span));
+        reg.add_internal_call("internal_m2n_profiler_begin", script_internal_call(internal_m2n_profiler_begin));
+        reg.add_internal_call("internal_m2n_profiler_end", script_internal_call(internal_m2n_profiler_end));
 
     }
     {

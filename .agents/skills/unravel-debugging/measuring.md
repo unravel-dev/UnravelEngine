@@ -107,7 +107,7 @@ to measure, and the timing setups. GI and shader measuring add their own traps
 ## CPU and GPU timing
 
 - CPU scopes: `APP_SCOPE_PERF("Name")` around the code, read with MCP `profiler_get_cpu_scopes`
-  (`prefix`, and `frames` to average) or the profiler panel.
+  (`prefix`, and `frames` to average) or the profiler panel (Scopes: the same as a table).
 - CPU numbers of a player come from a RelWithDebInfo build: a Debug player is built -O0.
 - A whole process on Windows: `vtune -collect hotspots -knob sampling-mode=sw -target-pid <pid>`,
   the one mode that works on AMD processors. Threads blocked in waits are not sampled, so lock

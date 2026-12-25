@@ -13,6 +13,7 @@
 #include <engine/defaults/defaults.h>
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/components/transform_component.h>
+#include <engine/profiler/profile_summary.h>
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/debug_draw_list.h>
 #include <engine/rendering/ecs/components/camera_component.h>
@@ -27,7 +28,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <map>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -1540,11 +1540,14 @@ void register_viewport_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "profiler_get_cpu_scopes",
          .description =
-             "CPU profiler scopes (APP_SCOPE_PERF) of the newest captured frames, wall ms per "
-             "scope name, averaged over `frames` (default 1) newest frames. Optional prefix "
-             "filters names (e.g. \"GI/SurfaceCache\"). Starts the profiler recording if it is "
-             "stopped (the first call after that returns no frames, call again); a paused profiler stays paused and "
-             "its frames are read.",
+             "What the CPU profiler's scopes cost in the newest captured frames, averaged over `frames` (default 1) of "
+             "them. One row per scope and thread name: ms_per_frame (wall time inside it), self_ms_per_frame (outside "
+             "the scopes it holds), calls_per_frame, max_ms (the longest call) and allocated_bytes_per_frame (managed "
+             "memory, for the scopes of scripts). Scripts have a scope per kind of call and type, such as "
+             "\"Script/Update/Enemy\". script_allocated_bytes_per_frame is all the script thread allocated and "
+             "gc_collections how often the garbage collector ran in these frames. Optional prefix filters the scope "
+             "names (e.g. \"Script/\"). Starts the profiler recording if it is stopped (the first call after "
+             "that returns no frames, call again); a paused profiler stays paused and its frames are read.",
          .input_schema_json =
              R"({"type":"object","properties":{"prefix":{"type":"string"},"frames":{"type":"integer","minimum":1,"maximum":256}}})",
          .handler =
@@ -1570,53 +1573,36 @@ void register_viewport_tools(mcp_tool_registry& registry)
                      {
                          profiler->set_recording_state(recording_state::recording);
                      }
-                     const uint32_t available = profiler->get_frame_count();
-                     const uint32_t take = std::min<uint32_t>(available, uint32_t(frames));
-                     struct scope_stats
+                     const auto summary = summarize_frames(get_newest_frames(*profiler, uint32_t(frames)));
+                     const double frame_share = summary.frame_count > 0 ? 1.0 / double(summary.frame_count) : 0.0;
+                     const auto to_ms = [](int64_t ns)
                      {
-                         double sum_ms = 0.0;
-                         double max_ms = 0.0;
-                         uint32_t calls = 0;
-                         std::string thread;
+                         return double(ns) / 1'000'000.0;
                      };
-                     std::map<std::string, scope_stats> scopes;
-                     for(uint32_t i = 0; i < take; ++i)
+                     std::string json = fmt::format(
+                         R"({{"frames":{},"script_allocated_bytes_per_frame":{:.0f},"gc_collections":{},"scopes":[)",
+                         summary.frame_count,
+                         double(summary.script_allocated_bytes) * frame_share,
+                         summary.gc_collections);
+                     bool is_first = true;
+                     for(const auto& scope : summary.scopes)
                      {
-                         const auto* snap = profiler->get_frame_snapshot(available - 1 - i);
-                         if(snap == nullptr)
+                         if(!starts_with(scope.name, prefix))
                          {
                              continue;
                          }
-                         for(const auto& thread : snap->threads)
-                         {
-                             for(const auto& ev : thread.events)
-                             {
-                                 const std::string name(ev.name());
-                                 if(!prefix.empty() && name.rfind(prefix, 0) != 0)
-                                 {
-                                     continue;
-                                 }
-                                 const double ms = double(ev.end_ns - ev.start_ns) / 1'000'000.0;
-                                 auto& s = scopes[name];
-                                 s.sum_ms += ms;
-                                 s.max_ms = std::max(s.max_ms, ms);
-                                 ++s.calls;
-                                 s.thread = thread.name;
-                             }
-                         }
-                     }
-                     std::string json = fmt::format(R"({{"frames":{},"scopes":[)", take);
-                     bool first = true;
-                     for(const auto& [name, s] : scopes)
-                     {
-                         json += fmt::format(R"({}{{"name":{},"ms_per_frame":{:.4f},"max_ms":{:.4f},"calls_per_frame":{:.2f},"thread":{}}})",
-                                             first ? "" : ",",
-                                             make_json_string(name),
-                                             take > 0 ? s.sum_ms / double(take) : 0.0,
-                                             s.max_ms,
-                                             take > 0 ? double(s.calls) / double(take) : 0.0,
-                                             make_json_string(s.thread));
-                         first = false;
+                         json += fmt::format(
+                             R"({}{{"name":{},"ms_per_frame":{:.4f},"self_ms_per_frame":{:.4f},"max_ms":{:.4f},)"
+                             R"("calls_per_frame":{:.2f},"allocated_bytes_per_frame":{:.0f},"thread":{}}})",
+                             is_first ? "" : ",",
+                             make_json_string(scope.name),
+                             to_ms(scope.total_ns) * frame_share,
+                             to_ms(scope.self_ns) * frame_share,
+                             to_ms(scope.max_ns),
+                             double(scope.calls) * frame_share,
+                             double(scope.allocated_bytes) * frame_share,
+                             make_json_string(scope.thread));
+                         is_first = false;
                      }
                      json += "]}";
                      return json;
@@ -1624,7 +1610,6 @@ void register_viewport_tools(mcp_tool_registry& registry)
              return {.text = run(), .is_error = false};
          },
          .mutates_scene = false,
-         .developer_only = true,
          .idempotent = true});
 
     registry.add(

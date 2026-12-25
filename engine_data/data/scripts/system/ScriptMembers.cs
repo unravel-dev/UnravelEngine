@@ -161,7 +161,8 @@ namespace Unravel.Core
                                             Dictionary<string, MemberInfo> members)
         {
             string attributeName = condition.GetType().Name.Replace("Attribute", "");
-            string where = $"{NativeName(type)}.{member.Name} has [{attributeName}(\"{condition.member}\")]";
+            string where = $"{ScriptCommands.NativeName(type)}.{member.Name} has " +
+                           $"[{attributeName}(\"{condition.member}\")]";
             if (string.IsNullOrEmpty(condition.member) || !members.TryGetValue(condition.member, out MemberInfo read))
             {
                 AppendLine(text, "warning", $"{where}, but the type has no field or property of that name, so the row " +
@@ -245,12 +246,6 @@ namespace Unravel.Core
         private static string Format(long value)
         {
             return value.ToString(CultureInfo.InvariantCulture);
-        }
-
-        /// <summary>The type's full name as the native side names it: nested types with '.'.</summary>
-        private static string NativeName(Type type)
-        {
-            return (type.FullName ?? type.Name).Replace('+', '.');
         }
 
         /// <summary>

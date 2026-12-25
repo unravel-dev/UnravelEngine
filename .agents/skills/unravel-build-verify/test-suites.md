@@ -242,7 +242,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `threading mode` | the single-threaded mode and its frame clock |
 | `parallel pools` | the engine's two parallel pools (`engine/core/concurrency/parallel.h`) |
 | `thread cpu time` | scope CPU time never exceeds wall time; sleeps are not busy |
-| `profiler threads` | the profiler's per-thread event rings |
+| `profiler threads` | the profiler's per-thread event rings, spans of scripts, script memory per frame, the summary of frames |
 
 ## Agent docs
 

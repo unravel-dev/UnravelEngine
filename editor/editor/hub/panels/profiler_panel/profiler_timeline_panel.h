@@ -5,6 +5,9 @@
 #include <context/context.hpp>
 #include <engine/profiler/profiler.h>
 
+#include "profiler_scope_table.h"
+
+#include <array>
 #include <unordered_set>
 
 namespace unravel
@@ -34,9 +37,12 @@ public:
 private:
     void draw_ui(rtti::context& ctx);
     void draw_recording_toolbar();
+    void draw_view_switch();
     void draw_history_dropdown(performance_profiler* profiler);
+    void draw_memory_row_filters();
     void draw_frame_selector_bar();
     void draw_profiler_bottom_sections(rtti::context& ctx);
+    void draw_scopes();
     void draw_timeline();
     void draw_time_ruler(double view_start_ns, double reference_ns, double ns_per_pixel,
                          float ruler_width, ImVec2 canvas_pos);
@@ -58,6 +64,7 @@ private:
                                             uint32_t event_idx);
 
     void validate_timeline_scope_selection(uint32_t frame_count);
+    void draw_selected_scope() const;
 
     [[nodiscard]] auto is_timeline_scope_selected(uint32_t hist_frame,
                                                   uint16_t thread_index,
@@ -147,6 +154,18 @@ private:
     void draw_live_histogram_stack(float bar_width);
 
     [[nodiscard]] auto histogram_stack_height() const -> float;
+
+    /// The part of the history the histogram shows, in frames.
+    struct histogram_view
+    {
+        float start{};
+        float range{};
+    };
+    [[nodiscard]] auto get_histogram_view(uint32_t frame_count) const -> histogram_view;
+    /// The frames the histogram shows, also in part.
+    [[nodiscard]] auto get_shown_frames(uint32_t frame_count) const -> frame_range;
+    /// The frame selected in the histogram, or the newest while the view follows it. There is at least one frame.
+    [[nodiscard]] auto get_selected_frame(uint32_t frame_count) const -> uint32_t;
     void handle_histogram_input(performance_profiler* profiler, uint32_t frame_count,
                                 ImVec2 canvas_pos, float bar_width,
                                 float eff_start, float eff_range);
@@ -159,13 +178,20 @@ private:
     sample_data frame_time_history_;
     /// Rolling frame busy ms aligned with @ref frame_time_history_ (live / recording view).
     sample_data frame_busy_ms_history_;
-    sample_data cpu_heap_mb_history_;
-    sample_data gpu_memory_mb_history_;
-    sample_data process_rss_mb_history_;
 
-    bool show_histogram_managed_heap_{false};
-    bool show_histogram_gpu_memory_{false};
-    bool show_histogram_process_rss_{false};
+    /// The rows of memory under the frame times (memory_rows in the source file).
+    static constexpr size_t memory_row_count = 4;
+    /// Their amounts before anything is recorded.
+    std::array<sample_data, memory_row_count> memory_row_histories_;
+    std::array<bool, memory_row_count> are_memory_rows_shown_{};
+
+    enum class view : uint8_t
+    {
+        timeline,
+        scopes
+    };
+    view view_{view::timeline};
+    profiler_scope_table scope_table_;
 
     double view_start_ns_{0.0};
     double view_duration_ns_{20'000'000.0};

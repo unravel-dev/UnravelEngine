@@ -346,7 +346,7 @@ namespace Unravel.Core
         }
 
         /// <summary>The type's full name as the native side names it: nested types with '.'.</summary>
-        private static string NativeName(Type type)
+        internal static string NativeName(Type type)
         {
             return (type.FullName ?? type.Name).Replace('+', '.');
         }

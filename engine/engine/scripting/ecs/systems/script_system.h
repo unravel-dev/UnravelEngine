@@ -26,6 +26,8 @@ namespace unravel
 
 class asset_manager;
 
+struct script_memory_counters;
+
 struct script_system
 {
     /// Builds the script library named library into output (flags: script_library::compilation_flags).
@@ -233,6 +235,12 @@ struct script_system
         dotnet::method_invoker<void(frame_update_data)> update_invoker;
         dotnet::method_invoker<void(fixed_update_data)> fixed_update_invoker;
         dotnet::method_invoker<void()> late_update_invoker;
+        /// What the script thread allocated and how often the garbage collector ran, since the runtime started.
+        dotnet::method_invoker<int64_t()> allocated_bytes_invoker;
+        dotnet::method_invoker<int64_t()> gc_collections_invoker;
+        /// Tells the scripts whether the profiler records, and what they were told last.
+        dotnet::method_invoker<void(int32_t)> set_profiling_invoker;
+        bool is_profiling{};
         // SystemManager play hooks: awaited script code resumes in the frame loop between them.
         dotnet::method_invoker<void()> begin_play_invoker;
         dotnet::method_invoker<void()> end_play_invoker;
@@ -634,6 +642,12 @@ private:
     void invoke_application_pause(rtti::context& ctx, bool paused);
 
     auto bind_internal_calls(rtti::context& ctx) -> bool;
+
+    /// Tells the scripts when the profiler starts or stops recording: until then their scopes cost them a flag.
+    void update_script_profiling();
+
+    /// What the profiler reads once per recorded frame, on the script thread.
+    auto read_script_memory() -> script_memory_counters;
 
     /// Lists the engine's script components after the app's, leaving out the ones an app type shadows.
     void append_engine_scriptable_component_types();

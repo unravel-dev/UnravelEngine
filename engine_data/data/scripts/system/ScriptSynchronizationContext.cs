@@ -361,7 +361,10 @@ namespace Unravel.Core
                         Awaitable awaitable = waits[i];
                         if (!awaitable.isCompleted && awaitable.isDue)
                         {
-                            awaitable.Complete();
+                            using (ScriptScopes.Begin(ScriptScopes.Async, awaitable.owner))
+                            {
+                                awaitable.Complete();
+                            }
                         }
                     }
                 }
@@ -604,7 +607,10 @@ namespace Unravel.Core
             {
                 if (work.context.isOpen)
                 {
-                    Invoke(work.context.owner, work.callback, work.state);
+                    using (ScriptScopes.Begin(ScriptScopes.Async, work.context.owner))
+                    {
+                        Invoke(work.context.owner, work.callback, work.state);
+                    }
                 }
                 else
                 {

@@ -73,4 +73,17 @@ auto draw_resource_bar(const char* name,
     ImGui::PopID();
 }
 
+void draw_number_cell(const std::string& text, const ImVec4& color)
+{
+    ImGui::PushFont(ImGui::Font::Mono);
+    const float text_width = ImGui::CalcTextSize(text.c_str()).x;
+    const float avail = ImGui::GetContentRegionAvail().x;
+    if(avail > text_width)
+    {
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - text_width));
+    }
+    ImGui::TextColored(color, "%s", text.c_str());
+    ImGui::PopFont();
+}
+
 } // namespace unravel::profiler_statistics_utils
