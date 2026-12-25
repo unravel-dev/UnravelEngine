@@ -200,8 +200,10 @@ auto contact_events::touch(entt::handle a, entt::handle b, contact_kind kind) ->
     {
         return nullptr;
     }
-    a.get_or_emplace<contact_participant>();
-    b.get_or_emplace<contact_participant>();
+    auto& cpa = a.get_or_emplace<contact_participant>();
+    auto& cpb = b.get_or_emplace<contact_participant>();
+    (void)cpa;
+    (void)cpb;
     const uint32_t id = pairs_.insert(a, b, owes_end(flags, kind));
     auto& pair = pairs_.get(id);
     pair.payload.kind = kind;
