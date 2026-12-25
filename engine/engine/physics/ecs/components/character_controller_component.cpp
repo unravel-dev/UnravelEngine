@@ -308,9 +308,14 @@ auto character_controller_component::get_ground_velocity() const noexcept -> mat
     return add_up(ride_.velocities);
 }
 
+auto character_controller_component::get_parent_velocity() const noexcept -> math::vec3
+{
+    return add_up(ride_.parent_velocities);
+}
+
 auto character_controller_component::get_leaving_velocity() const noexcept -> math::vec3
 {
-    return add_up(ride_.velocities) - add_up(ride_.parent_velocities);
+    return ride_.ground ? add_up(ride_.velocities) - add_up(ride_.parent_velocities) : math::vec3{0.0f};
 }
 
 auto character_controller_component::get_ride() noexcept -> character_ride&

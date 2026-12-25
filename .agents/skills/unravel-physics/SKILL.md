@@ -52,6 +52,16 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   changed kind, or enabled again. Bullet has the same rule and limits. Its `dynamics_world_t` moves the
   body inside the step: contacts are solved at the old pose with the speed to the new one, since at the
   new pose a lift would push its load ahead of itself.
+- A kinematic body moved between fixed updates (`OnUpdate`, an animation) goes there step by step: every step
+  takes the share its time pays for (`kinematic_steps.h`), as with a character's queued moves, so its speed is even
+  and friction holds what lies on it. A backend reads `physics_component::get_stepped_pose`, never the transform:
+  the body trails its transform by up to a step and a frame. A move in a fixed update belongs to that step, and a
+  teleport (over 100 m/s or 45 degrees a frame) goes there in one step. Static bodies and anchored destructibles below
+  it in the scene go with its body (`get_pose_with_kinematic_parent`), as anything new that stands on one must, and
+  so does a kinematic body below it that the fixed update moves (`start_kinematic_step`, after all others took
+  their step). What hits a held destructible is measured from there too (`get_held_frame`), not from what is drawn.
+- A joint's frames are measured from a kinematic body's transform, or from its body when the other body rides on it
+  already (`get_attachment_pose`): the two poses must be of one moment.
 - Box3D reuses a contact until its bodies have moved or turned enough. Kinematic bodies have that off
   (`may_keep_contacts`): on a platform that turns, what lies on it would drift outward.
 - Box3D kinematic bodies never sleep. A body a moving kinematic body touches gets its sleep
@@ -107,6 +117,10 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   ground. A jump or a step off the edge keeps its speed (`get_leaving_velocity`: without what a parent of the
   character goes on moving it). A new way to teleport a character ends its ride (`end_ride`), and
   terrains, plants, ragdolls and other characters carry nothing.
+- A character's ride has both poses of its ground: `stepped_ground` is where the ground's body is and
+  `seen_ground` where its transform is. The steps take the character to the first and it is drawn on the second. A
+  character whose parent moves the ground too (`goes_with_parent`) is with the transform in the air, so take-off and
+  landing cross the gap (`begin_ride`).
 - A character's contacts have no friction, on both backends: its own object is immovable, so with friction
   one that stands on a raft or a crate would hold it in place.
 - In C#, an interpolated character's `transform.position` trails `CharacterController.position`

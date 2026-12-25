@@ -87,18 +87,6 @@ struct character_ground
     math::vec3 normal{0.0f, 1.0f, 0.0f};
 };
 
-/**
- * @struct ground_pose
- * @brief Where a body a character stands on is, in world space.
- */
-struct ground_pose
-{
-    math::vec3 position{};
-    math::quat rotation{math::identity<math::quat>()};
-
-    friend auto operator==(const ground_pose& lhs, const ground_pose& rhs) -> bool = default;
-};
-
 /// When fixed_step_runner looks at how a body that carries characters moved. An animation has moved it before the fixed
 /// steps, a script in a fixed update, in Update or in LateUpdate: each moves it for a time of its own.
 enum class ride_moment : uint8_t
@@ -124,20 +112,22 @@ struct character_ride
     /// The simulation moves that body. Any other one goes where its transform is.
     bool is_simulated{false};
     /// Where the last step left the ground and the character.
-    ground_pose stepped_ground{};
+    body_pose stepped_ground{};
     math::vec3 stepped_position{};
     /// How far the ground takes the character in the running step. The backend carries it out.
     math::vec3 step_move{};
     /// What of that the backend left out in the last step, because something stood in the way.
     math::vec3 stopped_move{};
     /// Where the ground was last seen, and how fast the place under the character moved up to then, by moment.
-    ground_pose seen_ground{};
+    body_pose seen_ground{};
     std::array<math::vec3, size_t(ride_moment::count)> velocities{};
     /// The same for the character's parent, which goes on moving a character that left the ground. A parent the
     /// simulation moves does not, the step places the character then.
-    ground_pose stepped_parent{};
-    ground_pose seen_parent{};
+    body_pose stepped_parent{};
+    body_pose seen_parent{};
     std::array<math::vec3, size_t(ride_moment::count)> parent_velocities{};
+    /// What moves that parent moves the ground too: the character is where the ground is seen, ahead of its body.
+    bool goes_with_parent{false};
     /// A jump or a set velocity already gave the character the speed it leaves the ground with.
     bool is_launched{false};
 };
@@ -284,6 +274,8 @@ public:
 
     /// How fast what the character stands on carries it, in m/s; zero in the air.
     auto get_ground_velocity() const noexcept -> math::vec3;
+    /// How fast a parent moves the character, in m/s, on the ground and in the air alike.
+    auto get_parent_velocity() const noexcept -> math::vec3;
     /// The speed the character takes with it as it leaves its ground: the ground's, without what a parent of the
     /// character goes on moving it.
     auto get_leaving_velocity() const noexcept -> math::vec3;

@@ -1,6 +1,7 @@
 #include "physics_component.h"
 #include <cstdint>
 #include <engine/ecs/components/transform_component.h>
+#include <engine/physics/ecs/systems/kinematic_steps.h>
 #include <engine/physics/ecs/systems/physics_system.h>
 
 namespace unravel
@@ -18,6 +19,8 @@ void physics_component::on_create_component(entt::registry& r, entt::entity e)
 
 void physics_component::on_destroy_component(entt::registry& r, entt::entity e)
 {
+    // What stood where its steps had it goes to its own transform.
+    r.get<physics_component>(e).end_kinematic_motion();
 }
 
 void physics_component::set_body_type(rigidbody_type type)
@@ -27,6 +30,7 @@ void physics_component::set_body_type(rigidbody_type type)
         return;
     }
 
+    end_kinematic_motion();
     body_type_ = type;
 
     on_change_kind();
@@ -216,6 +220,39 @@ auto physics_component::get_interpolate() const noexcept -> bool
 auto physics_component::get_motion() noexcept -> rigidbody_motion&
 {
     return motion_;
+}
+
+auto physics_component::get_kinematic_motion() noexcept -> kinematic_motion&
+{
+    return kinematic_motion_;
+}
+
+auto physics_component::get_stepped_pose() const -> body_pose
+{
+    const auto& transform = get_owner().get<transform_component>();
+    if(body_type_ == rigidbody_type::kinematic && kinematic_motion_.is_tracked)
+    {
+        return kinematic_motion_.stepped;
+    }
+    if(body_type_ == rigidbody_type::static_body)
+    {
+        return get_pose_with_kinematic_parent(transform);
+    }
+    return read_pose(transform);
+}
+
+void physics_component::end_kinematic_motion()
+{
+    const bool is_on_its_way = kinematic_motion_.stepped != kinematic_motion_.seen;
+    kinematic_motion_ = {};
+    if(!is_on_its_way)
+    {
+        return;
+    }
+    if(auto* transform = get_owner().try_get<transform_component>())
+    {
+        request_kinematic_sync(*transform);
+    }
 }
 
 auto physics_component::is_sleeping() const noexcept -> bool

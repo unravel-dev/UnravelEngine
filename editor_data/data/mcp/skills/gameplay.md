@@ -28,8 +28,8 @@ and the C# that drives them. Check exact signatures with scripting-api before wr
   (kinematic) and a shape, and move or turn its transform in a script or an
   animation. Do not parent the player to it or add its movement to cc.Move. A jump
   keeps the platform's speed. The player does not turn with a platform that turns.
-- A platform also takes loose bodies along, by friction. Move one that carries them in
-  `OnFixedUpdate`: moved in `OnUpdate` it jerks from step to step, and they slide.
+- A platform also takes loose bodies along, by friction, moved in `OnUpdate` or in
+  `OnFixedUpdate` alike. One that starts or turns too fast for friction leaves them behind.
 - Horizontal / Vertical / Jump are in the default input map (W A S D, arrows,
   space). Add actions with input_map_action.
 - Start from engine:/data/scripts/samples/SampleCharacterController.cs for camera-

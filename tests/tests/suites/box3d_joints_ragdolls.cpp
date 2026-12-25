@@ -20,6 +20,7 @@
 #include <engine/physics/ecs/components/joint_component.h>
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/physics/ecs/components/ragdoll_component.h>
+#include <engine/physics/ecs/systems/physics_system.h>
 #include <engine/physics/ecs/systems/ragdoll_poses.h>
 #include <engine/physics/ragdoll_builder.h>
 #include <engine/rendering/ecs/components/model_component.h>
@@ -484,6 +485,76 @@ void test_joint_lets_go_of_a_destroyed_body(rtti::context& ctx)
     check(weld.is_body_missing() && weld.get_state().is_broken, "a joint whose body B was destroyed breaks");
     check(math::distance(fx.position_of(box), box_before) < 0.1f,
           "the body left behind is not pulled towards the world origin");
+}
+
+/// A joint made on a hand that a script moves holds its load where it was taken, not where the hand's body was.
+void test_joint_made_on_a_moving_hand(rtti::context& ctx)
+{
+    std::printf("test_joint_made_on_a_moving_hand\n");
+    sim_fixture fx(ctx);
+    auto hand = fx.spawn_box("hand", {0.0f, 5.0f, 0.0f}, {0.2f, 0.2f, 0.2f}, rigidbody_type::kinematic);
+    fx.begin();
+    fixed_step_runner runner;
+    // Every frame runs a step, so the joint is made before the hand moves on.
+    constexpr float frame_seconds = 0.022f;
+    const auto run_frames = [&](int count, float speed)
+    {
+        for(int frame = 0; frame < count; ++frame)
+        {
+            runner.advance(ctx, *fx.backend, frame_seconds, 0.02f, 8);
+            auto& transform = hand.get<transform_component>();
+            transform.set_position_global(transform.get_position_global() +
+                                          math::vec3{speed * frame_seconds, 0.0f, 0.0f});
+        }
+    };
+    constexpr float hand_speed = 3.0f;
+    run_frames(one_second, hand_speed);
+    const math::vec3 offset{0.0f, -1.0f, 0.0f};
+    const math::vec3 taken_at = fx.position_of(hand);
+    auto load = fx.spawn_box("load", taken_at + offset, {0.5f, 0.5f, 0.5f}, rigidbody_type::dynamic);
+    auto& weld = fx.spawn_joint("weld", taken_at, joint_type::fixed, hand, load);
+    run_frames(one_second, hand_speed);
+    run_frames(2 * one_second, 0.0f);
+    check(weld.get_state().is_active, "the joint holds the load");
+    const math::vec3 held = fx.position_of(load) - fx.position_of(hand);
+    check(math::distance(held, offset) < 0.01f,
+          "a load stays where the moving hand took it (" + std::to_string(math::distance(held, offset)) + " m off)");
+}
+
+/// A crate that rides a platform is welded on where it stands.
+void test_joint_made_on_a_moving_platform(rtti::context& ctx)
+{
+    std::printf("test_joint_made_on_a_moving_platform\n");
+    sim_fixture fx(ctx);
+    const auto platform = fx.spawn_box("platform", {0.0f, -0.5f, 0.0f}, {6.0f, 1.0f, 6.0f}, rigidbody_type::kinematic);
+    const auto crate = fx.spawn_box("crate", {0.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+    fx.begin();
+    fixed_step_runner runner;
+    constexpr float frame_seconds = 0.022f;
+    float speed = 0.0f;
+    const auto run_frames = [&](int count, float speed_change)
+    {
+        for(int frame = 0; frame < count; ++frame)
+        {
+            runner.advance(ctx, *fx.backend, frame_seconds, 0.02f, 8);
+            speed += speed_change;
+            auto& transform = platform.get<transform_component>();
+            transform.set_position_global(transform.get_position_global() +
+                                          math::vec3{speed * frame_seconds, 0.0f, 0.0f});
+        }
+    };
+    run_frames(100, 0.03f);
+    run_frames(one_second, 0.0f);
+    const math::vec3 stands_at =
+        fx.position_of(crate) - platform.get<physics_component>().get_stepped_pose().position;
+    const auto& weld = fx.spawn_joint("weld", fx.position_of(crate), joint_type::fixed, platform, crate);
+    run_frames(one_second, 0.0f);
+    speed = 0.0f;
+    run_frames(2 * one_second, 0.0f);
+    check(weld.get_state().is_active, "the joint holds the crate");
+    const math::vec3 held = fx.position_of(crate) - fx.position_of(platform);
+    check(math::distance(held, stands_at) < 0.01f,
+          "a crate is welded on where it stands (" + std::to_string(math::distance(held, stands_at)) + " m off)");
 }
 
 void test_joint_values_stay_in_range(rtti::context& ctx)
@@ -1417,6 +1488,8 @@ void run_joints_suite(rtti::context& ctx)
     RUN_CASE(test_slider_and_rope(ctx));
     RUN_CASE(test_breaking(ctx));
     RUN_CASE(test_joint_lets_go_of_a_destroyed_body(ctx));
+    RUN_CASE(test_joint_made_on_a_moving_hand(ctx));
+    RUN_CASE(test_joint_made_on_a_moving_platform(ctx));
     RUN_CASE(test_joint_values_stay_in_range(ctx));
     RUN_CASE(test_ball_spring_turns_about_the_joint_axes(ctx));
     RUN_CASE(test_overflow_joints_break(ctx));

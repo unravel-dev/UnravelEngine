@@ -266,6 +266,38 @@ struct stepped_motion
 };
 
 /**
+ * @struct body_pose
+ * @brief Where a body is, in world space.
+ */
+struct body_pose
+{
+    math::vec3 position{};
+    math::quat rotation{math::identity<math::quat>()};
+
+    friend auto operator==(const body_pose& lhs, const body_pose& rhs) -> bool = default;
+};
+
+/**
+ * @struct kinematic_motion
+ * @brief How far the fixed steps have brought a kinematic body on the way to its transform. Runtime state, not
+ *        serialized.
+ *
+ * A script or an animation moves a transform once a frame, and a frame runs no step, one or several. Each takes the
+ * share of the way that its time pays for, so the body goes as fast as its transform does and friction holds what lies
+ * on it. The body trails its transform by less than a step's travel and one frame's.
+ */
+struct kinematic_motion
+{
+    /// Where the last step left the body, or the running one takes it.
+    body_pose stepped{};
+    /// Where its transform was last seen.
+    body_pose seen{};
+    bool is_tracked{false};
+    /// The transform moved in the last frame. One that stands again is reached in the next step.
+    bool is_moving{false};
+};
+
+/**
  * @struct physics_body_handle
  * @brief Opaque backend body id. Invalid when generation is zero.
  */

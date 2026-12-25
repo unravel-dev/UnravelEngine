@@ -124,6 +124,10 @@ using rigidbody_motion = stepped_motion;
  * steps every frame, so the body moves evenly at any frame rate and trails its physics pose by at most one step;
  * during a fixed step it holds the physics pose. Writing the transform, in world or local space, teleports the body at
  * once; a moving parent carries it along without losing its travel.
+ *
+ * A kinematic body goes where its transform goes, at the speed the transform moves with, and pushes and carries what it
+ * touches. Moved once a frame, it gets there step by step and trails by up to a step and a frame; moved in a fixed
+ * update, it gets there in that step.
  */
 class physics_component : public component_crtp<physics_component, owned_component>
 {
@@ -185,6 +189,16 @@ public:
     auto get_interpolate() const noexcept -> bool;
 
     auto get_motion() noexcept -> rigidbody_motion&;
+
+    auto get_kinematic_motion() noexcept -> kinematic_motion&;
+
+    /// Where the last fixed step left the body, or the running one takes it: on the way to the transform for a
+    /// kinematic body that is moved between fixed updates, along with such a body for a static one below it in the
+    /// scene, and at the transform for any other.
+    auto get_stepped_pose() const -> body_pose;
+
+    /// Forgets the way a kinematic body was on. The next step places it where its transform is.
+    void end_kinematic_motion();
 
     /// Wakes a sleeping dynamic body.
     void wake_up();
@@ -288,6 +302,7 @@ private:
     bool is_sleeping_{};
     bool interpolate_{};
     rigidbody_motion motion_{};
+    kinematic_motion kinematic_motion_{};
     float mass_{1};
     float gravity_scale_{1.0f};
     float linear_damping_{};

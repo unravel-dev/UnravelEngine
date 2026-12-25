@@ -8,6 +8,7 @@
 #include <engine/physics/ecs/components/character_controller_component.h>
 #include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/physics/ecs/components/physics_component.h>
+#include <engine/physics/ecs/systems/kinematic_steps.h>
 #include <engine/physics/ecs/systems/physics_system.h>
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/ecs/components/model_component.h>
@@ -105,6 +106,20 @@ auto is_holding_entity(entt::registry& registry, entt::entity entity) -> bool
     return true;
 }
 
+/// Where the bodies of the parts that are held stand, which go along with the body of a platform below them: what hits
+/// the object is measured from there, and what is drawn from destruction::get_object_frame.
+auto get_held_frame(entt::handle owner, destructible_frame& frame) -> bool
+{
+    if(!destruction::get_object_frame(owner, frame))
+    {
+        return false;
+    }
+    const body_pose pose = get_pose_with_kinematic_parent(owner.get<transform_component>());
+    frame.position = pose.position;
+    frame.rotation = pose.rotation;
+    return true;
+}
+
 /// Per piece, whether its lowest corner lies within @p height meters of the object's lowest point, in the world.
 auto find_bottom_pieces(const destructible& asset, const destructible_frame& frame, float height)
     -> std::vector<std::uint8_t>
@@ -120,13 +135,12 @@ auto find_bottom_pieces(const destructible& asset, const destructible_frame& fra
 }
 
 /// Per piece, whether its bounds touch something that holds it (a static collider, terrain).
-auto find_static_contact_pieces(rtti::context& ctx,
-                                entt::handle owner,
-                                const destructible& asset,
-                                const destructible_frame& frame) -> std::vector<std::uint8_t>
+auto find_static_contact_pieces(rtti::context& ctx, entt::handle owner, const destructible& asset)
+    -> std::vector<std::uint8_t>
 {
     std::vector<std::uint8_t> anchored(asset.pieces.size(), 0);
-    if(!ctx.has<physics_system>())
+    destructible_frame frame;
+    if(!ctx.has<physics_system>() || !get_held_frame(owner, frame))
     {
         return anchored;
     }
@@ -164,7 +178,7 @@ auto find_anchored_pieces(rtti::context& ctx,
         case destructible_anchors::bottom:
             return find_bottom_pieces(asset, frame, comp.get_anchor_height());
         case destructible_anchors::static_contact:
-            return find_static_contact_pieces(ctx, comp.get_owner(), asset, frame);
+            return find_static_contact_pieces(ctx, comp.get_owner(), asset);
         case destructible_anchors::none:
         default:
             return {};
@@ -850,7 +864,7 @@ auto take_damage(rtti::context& ctx,
     APP_SCOPE_PERF("Physics/Destruction/Damage");
     auto* runtime = ensure_runtime(ctx, comp, asset);
     destructible_frame object;
-    if(runtime == nullptr || !destruction::get_object_frame(comp.get_owner(), object))
+    if(runtime == nullptr || !get_held_frame(comp.get_owner(), object))
     {
         return false;
     }
@@ -1455,7 +1469,7 @@ void explode(rtti::context& ctx,
             destructible_frame frame;
             auto asset = comp.get_loaded_asset();
             if(!asset || (get_entity_layers(comp.get_owner()) & layer_mask) == 0 ||
-               !get_object_frame(comp.get_owner(), frame))
+               !get_held_frame(comp.get_owner(), frame))
             {
                 return;
             }

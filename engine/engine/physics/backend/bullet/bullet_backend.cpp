@@ -16,6 +16,7 @@
 #include <engine/physics/backend/contact_graph.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
 #include <engine/physics/ecs/components/destructible_component.h>
+#include <engine/physics/ecs/systems/kinematic_steps.h>
 #include <engine/scripting/ecs/components/script_component.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/settings/settings.h>
@@ -2738,11 +2739,9 @@ void sync_physics_body(bullet::world& world, physics_component& comp, bool force
     comp.set_dirty(system_id, false);
 }
 
-auto make_bt_transform(const transform_component& transform) -> btTransform
+auto make_bt_transform(const body_pose& pose) -> btTransform
 {
-    const auto& p = transform.get_position_global();
-    const auto& q = transform.get_rotation_global();
-    return btTransform(bullet::to_bullet(q), bullet::to_bullet(p));
+    return btTransform(bullet::to_bullet(pose.rotation), bullet::to_bullet(pose.position));
 }
 
 /// Scale lives inside the shapes, so a scale change is a shape rebuild, with the mass that follows from it. Only paid
@@ -2784,7 +2783,7 @@ void set_static_transform(bullet::world& world,
                           physics_component& comp,
                           const transform_component& transform)
 {
-    const btTransform bt_trans = make_bt_transform(transform);
+    const btTransform bt_trans = make_bt_transform(comp.get_stepped_pose());
     body.internal->setWorldTransform(bt_trans);
     body.internal->setInterpolationWorldTransform(bt_trans);
     body.internal->setLinearVelocity(btVector3(0, 0, 0));
@@ -2794,7 +2793,8 @@ void set_static_transform(bullet::world& world,
 }
 
 /**
- * @brief Moves a kinematic body to the ECS pose in the step about to run, which pushes and carries what it touches.
+ * @brief Moves a kinematic body where the step about to run takes it (physics_component::get_stepped_pose), which
+ *        pushes and carries what it touches.
  *
  * A body that is not moved again stands still in the next step. One not placed yet, or a move one step cannot carry,
  * is placed at the pose at once.
@@ -2805,7 +2805,7 @@ void move_kinematic_transform(bullet::world& world,
                               const transform_component& transform,
                               float step_dt)
 {
-    const btTransform target = make_bt_transform(transform);
+    const btTransform target = make_bt_transform(comp.get_stepped_pose());
     if(body.placed && step_carries(body.internal->getWorldTransform(), target, step_dt))
     {
         world.dynamics_world->move_kinematic(*body.internal, target);
@@ -2825,7 +2825,7 @@ void teleport_dynamic_transform(bullet::world& world,
                                 physics_component& comp,
                                 const transform_component& transform)
 {
-    const btTransform bt_trans = make_bt_transform(transform);
+    const btTransform bt_trans = make_bt_transform(comp.get_stepped_pose());
     body.internal->setWorldTransform(bt_trans);
     body.internal->setInterpolationWorldTransform(bt_trans);
     apply_shape_scale_if_needed(world, body, comp, transform);
@@ -4168,6 +4168,10 @@ void bullet_backend::on_destroy_active_component(entt::registry& r, entt::entity
         {
             bullet::set_rigidbody_active(*world, *body, false);
         }
+        if(auto* comp = entity.try_get<physics_component>())
+        {
+            comp->end_kinematic_motion();
+        }
         if(auto* comp = entity.try_get<character_controller_component>())
         {
             comp->end_knockback_and_ride();
@@ -4517,8 +4521,7 @@ void build_bullet_destructible(bullet::world& world, destructible_component& com
     {
         return;
     }
-    const auto& global = transform->get_transform_global();
-    const math::vec3 scale = get_destructible_scale(global.get_scale());
+    const math::vec3 scale = get_destructible_scale(transform->get_transform_global().get_scale());
     auto& collider = world.destructibles[owner.entity()];
     collider.asset = asset;
     collider.scale = scale;
@@ -4547,8 +4550,7 @@ void build_bullet_destructible(bullet::world& world, destructible_component& com
     info.m_rollingFriction = surface.rolling_resistance;
     collider.body = std::make_shared<btRigidBody>(info);
     collider.body->setUserIndex2(bullet::encode_combine_modes(surface.friction_combine, surface.restitution_combine));
-    collider.body->setWorldTransform(btTransform(bullet::to_bullet(math::normalize(global.get_rotation())),
-                                                 bullet::to_bullet(global.get_position())));
+    collider.body->setWorldTransform(bullet::make_bt_transform(get_pose_with_kinematic_parent(*transform)));
     collider.body->setUserIndex(int(owner.entity()));
     collider.body->setUserPointer(&world);
     const int group = owner.all_of<layer_component>() ? owner.get<layer_component>().layers.mask
@@ -4594,9 +4596,7 @@ void bullet_backend::sync_destructible(entt::handle entity)
     if(is_built)
     {
         // The static body follows its entity when a script moves it.
-        const auto& global = transform->get_transform_global();
-        const btTransform placed(bullet::to_bullet(math::normalize(global.get_rotation())),
-                                 bullet::to_bullet(global.get_position()));
+        const btTransform placed = bullet::make_bt_transform(get_pose_with_kinematic_parent(*transform));
         auto& body = *found->second.body;
         if(!(body.getWorldTransform() == placed))
         {

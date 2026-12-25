@@ -25,6 +25,7 @@
 #include <engine/physics/destruction/destruction_system.h>
 #include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/physics/ecs/components/physics_component.h>
+#include <engine/physics/ecs/systems/physics_system.h>
 #include <engine/physics/physics_material.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/settings/settings.h>
@@ -318,6 +319,116 @@ void test_an_anchored_wall_stands_whole(rtti::context& ctx)
     check(comp.get_runtime() == nullptr, "an undamaged anchored wall keeps no run-time state");
     check(comp.is_intact(), "an undamaged wall is intact");
     check_near(e.get<transform_component>().get_position_global().y, 0.0f, 1e-5f, "an anchored wall does not move");
+}
+
+/// An anchored wall on a platform that a script moves along the wall once a frame.
+struct moving_wall_scene
+{
+    moving_wall_scene(rtti::context& ctx, physics_backend_type type)
+        : fx(ctx, type)
+        , platform(fx.spawn_box("platform", {0.0f, -0.5f, 0.0f}, {4.0f, 1.0f, 4.0f}, rigidbody_type::kinematic))
+        , wall(fx.spawn_destructible("wall", {0.0f, 0.0f, 0.0f}, make_wall(fx), destructible_anchors::bottom))
+    {
+        wall.get<transform_component>().set_parent(platform, true);
+        fx.begin();
+    }
+
+    void advance(float frame_seconds)
+    {
+        runner.advance(fx.ctx, *fx.backend, frame_seconds, 0.02f, 8);
+    }
+
+    void move(float distance)
+    {
+        auto& transform = platform.get<transform_component>();
+        transform.set_position_global(transform.get_position_global() + math::vec3{distance, 0.0f, 0.0f});
+    }
+
+    /// A ray against the bodies from a place on the platform, where the last step left it.
+    auto cast_ray(const math::vec3& place, const math::vec3& direction) const -> hpp::optional<raycast_hit>
+    {
+        const math::vec3 from = platform.get<physics_component>().get_stepped_pose().position + place;
+        return fx.backend->ray_cast(from, direction, 10.0f, everything, false);
+    }
+
+    destruction_fixture fx;
+    entt::handle platform;
+    entt::handle wall;
+    fixed_step_runner runner;
+};
+
+/// It collides where the platform's body is, on either backend.
+void test_an_anchored_wall_goes_with_its_platform(rtti::context& ctx)
+{
+    for(const auto type : {physics_backend_type::box3d, physics_backend_type::bullet})
+    {
+        moving_wall_scene scene(ctx, type);
+        // Bullet's margin is all a piece may be off by.
+        float nearest = std::numeric_limits<float>::max();
+        float farthest = 0.0f;
+        for(int frame = 0; frame < 60; ++frame)
+        {
+            scene.advance(step_seconds);
+            const auto hit = scene.cast_ray({5.0f, 1.5f, 0.0f}, {-1.0f, 0.0f, 0.0f});
+            // The first frame runs no step, so nothing collides in it.
+            if(frame > 0)
+            {
+                nearest = std::min(nearest, hit ? hit->distance : 0.0f);
+                farthest = std::max(farthest, hit ? hit->distance : 0.0f);
+            }
+            scene.move(3.0f * step_seconds);
+        }
+        // The wall's side is 1 m from the platform's middle, 4 m from where the rays start.
+        check_near(farthest, 4.0f, 0.05f, "an anchored wall stands where it does on a moving platform");
+        check(farthest - nearest < 0.005f,
+              "it keeps its place there (" + std::to_string(farthest - nearest) + " m off)");
+    }
+}
+
+/// The pieces that a blow breaks off a wall @p along meters from its middle while its platform moves at @p speed.
+auto find_blown_out_pieces(rtti::context& ctx, float along, float speed) -> std::vector<std::uint32_t>
+{
+    // Every frame runs a step, and the one after these leaves nearly another step's time over.
+    constexpr float frame_seconds = 0.022f;
+    moving_wall_scene scene(ctx, physics_backend_type::box3d);
+    for(int frame = 0; frame < 38; ++frame)
+    {
+        scene.advance(frame_seconds);
+        scene.move(speed * frame_seconds);
+    }
+    const auto hit = scene.cast_ray({along, 2.0f, 3.0f}, {0.0f, 0.0f, -1.0f});
+    require(hit && hit->entity == scene.wall.entity(), "the ray hits the wall");
+    // The damage lands at the end of the next step, which takes the wall on.
+    const math::vec3 point = hit->point + math::vec3{speed * 0.02f, 0.0f, 0.0f};
+    auto& comp = scene.wall.get<destructible_component>();
+    comp.apply_damage(point, 30000.0f, 0.0f, {0.0f, 0.0f, -60.0f});
+    scene.advance(frame_seconds);
+    const float ahead = scene.platform.get<transform_component>().get_position_global().x -
+                        scene.platform.get<physics_component>().get_stepped_pose().position.x;
+    require(ahead >= speed * 0.015f, "the wall is seen ahead of its body");
+    const auto& runtime = comp.get_runtime();
+    require(runtime != nullptr, "the blow lands");
+    std::vector<std::uint32_t> blown_out;
+    for(std::uint32_t p = 0; p < std::uint32_t(runtime->asset->pieces.size()); ++p)
+    {
+        if(runtime->get_island_of(p) != 0)
+        {
+            blown_out.push_back(p);
+        }
+    }
+    return blown_out;
+}
+
+/// A blow breaks the same pieces off a wall whether its platform moves or not.
+void test_a_blow_on_a_moving_wall_breaks_what_it_hits(rtti::context& ctx)
+{
+    int same = 0;
+    for(const float along : {-0.6f, -0.2f, 0.2f, 0.6f})
+    {
+        const auto still = find_blown_out_pieces(ctx, along, 0.0f);
+        same += !still.empty() && find_blown_out_pieces(ctx, along, 10.0f) == still ? 1 : 0;
+    }
+    check(same == 4, "a blow breaks the same pieces off a moving wall (" + std::to_string(same) + " of 4)");
 }
 
 void test_damage_breaks_off_parts_that_fall(rtti::context& ctx)
@@ -1476,6 +1587,8 @@ void test_bullet_keeps_destructibles_whole(rtti::context& ctx)
 void run_destruction_runtime_suite(rtti::context& ctx)
 {
     RUN_CASE(test_an_anchored_wall_stands_whole(ctx));
+    RUN_CASE(test_an_anchored_wall_goes_with_its_platform(ctx));
+    RUN_CASE(test_a_blow_on_a_moving_wall_breaks_what_it_hits(ctx));
     RUN_CASE(test_damage_breaks_off_parts_that_fall(ctx));
     RUN_CASE(test_the_standing_part_collides_on_its_chunks(ctx));
     RUN_CASE(test_weak_damage_breaks_nothing(ctx));

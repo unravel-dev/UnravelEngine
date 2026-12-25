@@ -3,6 +3,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/physics/backend/physics_backend.h>
 #include <engine/physics/ecs/components/physics_component.h>
+#include <engine/physics/ecs/systems/kinematic_steps.h>
 
 #include <cmath>
 
@@ -10,13 +11,6 @@ namespace unravel
 {
 namespace
 {
-/// A body faster than this, in m/s, was teleported.
-constexpr float FASTEST_RIDE = 100.0f;
-
-/// A move seen in less time than this, in seconds, is judged as if it took this long: a script may move a platform while
-/// game time stands still.
-constexpr float SHORTEST_LOOK = 0.02f;
-
 /// How long, in seconds, a change of ground takes to fade to about a third.
 constexpr float RIDE_CHANGE_FADE = 0.1f;
 
@@ -28,17 +22,17 @@ auto is_ground(entt::handle entity) -> bool
     return entity.valid() && entity.all_of<transform_component, physics_component>();
 }
 
-auto read_ground_pose(entt::handle ground) -> ground_pose
+/// Where the ground is seen. A step may not have taken it there yet (physics_component::get_stepped_pose).
+auto read_ground_pose(entt::handle ground) -> body_pose
 {
-    const auto& transform = ground.get<transform_component>();
-    return {transform.get_position_global(), transform.get_rotation_global()};
+    return read_pose(ground.get<transform_component>());
 }
 
 /// Where what moves a character beside its ground is: nowhere, always, for one without a parent that does.
-auto read_parent_pose(const transform_component& transform, const character_ride& ride) -> ground_pose
+auto read_parent_pose(const transform_component& transform, const character_ride& ride) -> body_pose
 {
     const entt::handle parent = transform.get_parent();
-    return parent && !ride.is_simulated ? read_ground_pose(parent) : ground_pose{};
+    return parent && !ride.is_simulated ? read_ground_pose(parent) : body_pose{};
 }
 
 /// Where the lowest point of a character at a position is.
@@ -46,19 +40,6 @@ auto get_feet(const character_controller_component& character, const math::vec3&
 {
     const float half_height = math::max(character.get_height() * 0.5f, character.get_radius());
     return position + character.get_center() - math::vec3{0.0f, half_height, 0.0f};
-}
-
-/// How far a ground that went from one pose to another takes the place at @p point; exactly nothing when it stood.
-auto get_carried_move(const ground_pose& from, const ground_pose& to, const math::vec3& point) -> math::vec3
-{
-    const math::vec3 moved = to.position - from.position;
-    if(from.rotation == to.rotation)
-    {
-        return moved;
-    }
-    const math::vec3 arm = point - from.position;
-    const math::quat turn = math::normalize(to.rotation * glm::inverse(from.rotation));
-    return moved + turn * arm - arm;
 }
 
 /// What is left of a move of the ground once the part something in the way stopped in the last step is taken out.
@@ -84,18 +65,78 @@ auto get_simulated_move(entt::handle ground, const physics_backend& backend, con
     return {move.x, math::max(move.y, 0.0f), move.z};
 }
 
+/// Whether a ground that moves at one speed goes along with a parent that moves at another.
+auto is_moved_along(const math::vec3& ground_velocity, const math::vec3& parent_velocity) -> bool
+{
+    return math::distance(ground_velocity, parent_velocity) < math::length(parent_velocity) * 0.5f;
+}
+
+/// Whether the kinematic body that moves a character moves a ground that has no way of its own.
+auto is_moved_by_same_body(const transform_component& transform, entt::handle ground) -> bool
+{
+    auto* mover = find_kinematic_parent(transform);
+    return mover != nullptr && mover->get_kinematic_motion().is_moving &&
+           mover == find_kinematic_parent(ground.get<transform_component>());
+}
+
+/// Whether what moves the parent of a character moves the ground it came to stand on too.
+auto is_ground_of_parent(character_controller_component& character, const physics_backend& backend) -> bool
+{
+    const auto& ride = character.get_ride();
+    const entt::handle owner = character.get_owner();
+    const entt::handle parent = owner.get<transform_component>().get_parent();
+    const math::vec3 parent_velocity = character.get_parent_velocity();
+    if(!parent || ride.is_simulated)
+    {
+        return false;
+    }
+    if(transform_component::is_parent_of(ride.ground, owner))
+    {
+        return true;
+    }
+    // Under a parent that stands still the ground may have a way of its own.
+    if(parent_velocity == math::vec3{0.0f})
+    {
+        return false;
+    }
+    const auto& transform = owner.get<transform_component>();
+    if(transform_component::is_parent_of(parent, ride.ground) || is_moved_by_same_body(transform, ride.ground))
+    {
+        return true;
+    }
+    const math::vec3 feet = get_feet(character, transform.get_position_global());
+    const math::vec3 ground_velocity = backend.get_point_velocity(ride.ground.get<physics_component>(), feet);
+    return is_moved_along(ground_velocity, parent_velocity);
+}
+
+/// How far a parent took the place at @p point on the ground since the last step, nowhere in the air. On ground that
+/// goes with the parent that is all of the ground's way, with what the steps still have to take the ground's body.
+auto get_parent_lead(character_controller_component& character, const math::vec3& point) -> math::vec3
+{
+    const auto& ride = character.get_ride();
+    if(!ride.ground)
+    {
+        return math::vec3{0.0f};
+    }
+    if(ride.goes_with_parent)
+    {
+        return get_carried_move(ride.stepped_ground, ride.seen_ground, point);
+    }
+    return get_carried_move(ride.stepped_parent, ride.seen_parent, point);
+}
+
 /// How far the ground takes a character in the step about to run. One that a launch takes off it goes on with its parent
 /// alone.
-auto get_step_ride(const character_controller_component& character,
-                   const character_ride& ride,
-                   const physics_backend& backend,
-                   float step_seconds) -> math::vec3
+auto get_step_ride(character_controller_component& character, const physics_backend& backend, float step_seconds)
+    -> math::vec3
 {
+    const auto& ride = character.get_ride();
     const math::vec3 feet = get_feet(character, ride.stepped_position);
-    math::vec3 move = get_carried_move(ride.stepped_ground, ride.seen_ground, feet);
+    math::vec3 move =
+        get_carried_move(ride.stepped_ground, ride.ground.get<physics_component>().get_stepped_pose(), feet);
     if(ride.is_launched)
     {
-        move = get_carried_move(ride.stepped_parent, ride.seen_parent, feet);
+        move = get_parent_lead(character, feet);
     }
     else if(ride.is_simulated)
     {
@@ -111,13 +152,51 @@ auto is_teleported(const character_ride& ride, const math::vec3& moved, float se
     {
         return ride.ground.get<transform_component>().is_dirty(dirty_ids::physics);
     }
-    return math::length(moved) > FASTEST_RIDE * math::max(seconds, SHORTEST_LOOK);
+    return is_teleport(moved, seconds);
 }
 
 /// Whether a parent moves a character otherwise than its ground does.
 auto is_moved_off(const math::vec3& ground_moved, const math::vec3& parent_moved) -> bool
 {
     return math::length(parent_moved) > RIDE_TOLERANCE && math::distance(parent_moved, ground_moved) > RIDE_TOLERANCE;
+}
+
+/// Takes what a character came to stand on as its ground, or nothing in the air. How fast its parent moves it holds on.
+void change_ground(character_ride& ride, entt::handle ground)
+{
+    const auto parent_velocities = ride.parent_velocities;
+    ride = {};
+    ride.ground = ground;
+    ride.parent_velocities = parent_velocities;
+}
+
+/// Keeps up how fast a parent moves a character that has no ground, for the ground it lands on.
+void look_at_parent(const transform_component& transform, character_ride& ride, ride_moment moment, float seconds)
+{
+    const body_pose before = ride.seen_parent;
+    change_ground(ride, {});
+    ride.seen_parent = read_parent_pose(transform, ride);
+    const bool is_seen_first = before == body_pose{};
+    const math::vec3 moved = get_carried_move(before, ride.seen_parent, transform.get_position_global());
+    const bool is_moved = !is_seen_first && seconds > 0.0f && !is_teleport(moved, seconds);
+    ride.parent_velocities[size_t(moment)] = is_moved ? moved / seconds : math::vec3{0.0f};
+}
+
+/// A character that came down with its parent went as far along the level as the ground is seen, not only as far as the
+/// steps took the ground's body.
+void begin_ride(character_controller_component& character, const physics_backend& backend)
+{
+    auto& ride = character.get_ride();
+    ride.goes_with_parent = is_ground_of_parent(character, backend);
+    if(!ride.goes_with_parent)
+    {
+        ride.parent_velocities = {};
+        return;
+    }
+    ride.velocities = ride.parent_velocities;
+    const float height = ride.stepped_ground.position.y;
+    ride.stepped_ground = ride.seen_ground;
+    ride.stepped_ground.position.y = height;
 }
 
 /// The body that carries a character: what it stands on, unless the character itself carries that along.
@@ -141,12 +220,12 @@ void look_at_ground(const transform_component& transform,
     auto& ride = character.get_ride();
     if(!is_ground(ride.ground))
     {
-        ride = {};
+        look_at_parent(transform, ride, moment, seconds);
         return;
     }
     const math::vec3 feet = get_feet(character, transform.get_position_global());
-    const ground_pose ground_before = ride.seen_ground;
-    const ground_pose parent_before = ride.seen_parent;
+    const body_pose ground_before = ride.seen_ground;
+    const body_pose parent_before = ride.seen_parent;
     ride.seen_ground = read_ground_pose(ride.ground);
     ride.seen_parent = read_parent_pose(transform, ride);
     const math::vec3 moved = get_carried_move(ground_before, ride.seen_ground, feet);
@@ -164,6 +243,10 @@ void look_at_ground(const transform_component& transform,
     }
     ride.velocities[size_t(moment)] = seconds > 0.0f ? moved / seconds : math::vec3{0.0f};
     ride.parent_velocities[size_t(moment)] = seconds > 0.0f ? parent_moved / seconds : math::vec3{0.0f};
+    if(moved != math::vec3{0.0f} || parent_moved != math::vec3{0.0f})
+    {
+        ride.goes_with_parent = is_moved_along(moved, parent_moved);
+    }
 }
 
 void hand_ride_to_step(transform_component& transform,
@@ -178,9 +261,13 @@ void hand_ride_to_step(transform_component& transform,
     {
         return;
     }
-    const math::vec3 move = get_step_ride(character, ride, backend, step_seconds);
+    const math::vec3 move = get_step_ride(character, backend, step_seconds);
     const math::vec3 moved_already = transform.get_position_global() - ride.stepped_position;
-    if(move != math::vec3{0.0f} && math::distance(moved_already, move) <= RIDE_TOLERANCE)
+    const math::vec3 parent_move =
+        get_carried_move(ride.stepped_parent, ride.seen_parent, get_feet(character, ride.stepped_position));
+    const bool is_moved_by_parent =
+        parent_move != math::vec3{0.0f} && math::distance(moved_already, parent_move) <= RIDE_TOLERANCE;
+    if(ride.goes_with_parent && is_moved_by_parent)
     {
         transform.set_position_global(ride.stepped_position);
     }
@@ -192,28 +279,35 @@ void hand_ride_to_step(transform_component& transform,
     ride.step_move = move;
 }
 
-void end_ride_step(const transform_component& transform, character_controller_component& character)
+void end_ride_step(const transform_component& transform,
+                   character_controller_component& character,
+                   const physics_backend& backend)
 {
     auto& ride = character.get_ride();
     if(ride.step_move != math::vec3{0.0f} && is_ground(ride.ground))
     {
         math::vec3& start = character.get_motion().step_start_position;
-        start += get_carried_move(ride.stepped_ground, read_ground_pose(ride.ground), get_feet(character, start)) -
-                 ride.stopped_move;
+        const body_pose ground_now =
+            ride.is_launched ? ride.seen_ground : ride.ground.get<physics_component>().get_stepped_pose();
+        start += get_carried_move(ride.stepped_ground, ground_now, get_feet(character, start)) - ride.stopped_move;
     }
     const entt::handle ground = find_carrier(character);
-    if(ground != ride.ground)
+    const bool is_ground_new = ground != ride.ground;
+    if(is_ground_new)
     {
-        ride = {};
-        ride.ground = ground;
+        change_ground(ride, ground);
     }
+    ride.is_simulated = ground && ground.get<physics_component>().get_body_type() == rigidbody_type::dynamic;
+    ride.stepped_parent = read_parent_pose(transform, ride);
+    ride.seen_parent = ride.stepped_parent;
     if(ground)
     {
-        ride.is_simulated = ground.get<physics_component>().get_body_type() == rigidbody_type::dynamic;
-        ride.stepped_ground = read_ground_pose(ground);
-        ride.seen_ground = ride.stepped_ground;
-        ride.stepped_parent = read_parent_pose(transform, ride);
-        ride.seen_parent = ride.stepped_parent;
+        ride.stepped_ground = ground.get<physics_component>().get_stepped_pose();
+        ride.seen_ground = read_ground_pose(ground);
+    }
+    if(ground && is_ground_new)
+    {
+        begin_ride(character, backend);
     }
     ride.stepped_position = transform.get_position_global();
     ride.step_move = {};
@@ -223,7 +317,15 @@ void end_ride_step(const transform_component& transform, character_controller_co
 void rebase_ride(character_controller_component& character)
 {
     auto& ride = character.get_ride();
-    ride.stepped_ground = ride.seen_ground;
+    if(ride.is_simulated)
+    {
+        ride.stepped_ground = ride.seen_ground;
+    }
+    else if(ride.goes_with_parent)
+    {
+        // The ground went with the parent, and so did the place on its way that the last step left it at.
+        ride.stepped_ground = get_carried_pose(ride.stepped_parent, ride.seen_parent, ride.stepped_ground);
+    }
     ride.stepped_parent = ride.seen_parent;
     ride.stepped_position = character.get_motion().step_end_position;
 }
@@ -267,8 +369,7 @@ void smooth_ride_change(character_controller_component& character,
         motion.step_start_position += step_move;
     }
     // A parent moves the character on the ground and in the air alike.
-    const math::vec3 parent_lead =
-        get_carried_move(ride.stepped_parent, ride.seen_parent, get_feet(character, motion.step_end_position));
+    const math::vec3 parent_lead = get_parent_lead(character, get_feet(character, motion.step_end_position));
     const math::vec3 ahead = get_ride_lead(character, motion.step_end_position) -
                              remove_stopped_part(parent_lead, ride.stopped_move) + step_move * (1.0f - step_fraction);
     if(is_ground_new || is_stopped != shown.is_stopped)

@@ -10,6 +10,7 @@
 #include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/physics/ecs/systems/character_ride.h>
+#include <engine/physics/ecs/systems/kinematic_steps.h>
 #include <engine/physics/ecs/systems/ragdoll_poses.h>
 #include <engine/play_mode.h>
 #include <engine/profiler/profiler.h>
@@ -27,11 +28,13 @@ namespace
 /// Writes a pose whatever its distance from the one held; the transform still drops an exactly equal one.
 constexpr float EXACT_WRITE_EPSILON = 0.0f;
 
-/// The kinds of movers the runner shows between steps this frame: a pass skips a kind with none.
+/// The kinds of movers the runner follows this frame, a pass skips a kind with none: the characters and dynamic bodies
+/// it shows between steps, and the kinematic bodies it takes along step by step.
 struct tracked_movers
 {
     bool has_characters{};
     bool has_bodies{};
+    bool has_kinematic_bodies{};
 };
 
 auto is_interpolated(const character_controller_component& character) noexcept -> bool
@@ -399,6 +402,11 @@ auto begin_frame(entt::registry& registry, physics_backend& backend, float frame
         {
             const bool is_shown = begin_body_frame(transform, body);
             tracked.has_bodies = tracked.has_bodies || is_shown;
+            if(body.get_body_type() == rigidbody_type::kinematic)
+            {
+                follow_kinematic_transform(transform, body, frame_seconds);
+                tracked.has_kinematic_bodies = true;
+            }
         });
     return tracked;
 }
@@ -454,6 +462,36 @@ void hand_moves_to_step(entt::registry& registry,
     for_each_tracked<character_controller_component>(registry, hand_move);
 }
 
+/// @param share How much of the game time not stepped yet the step takes, 0..1.
+void take_kinematic_steps(entt::registry& registry, const tracked_movers& tracked, float share)
+{
+    if(!tracked.has_kinematic_bodies)
+    {
+        return;
+    }
+    const auto for_each_kinematic_body = [&registry](auto&& function)
+    {
+        registry.view<transform_component, physics_component, active_component>().each(
+            [&](auto /*entity*/, auto& transform, auto& body, auto& /*active*/)
+            {
+                if(body.get_body_type() == rigidbody_type::kinematic)
+                {
+                    function(transform, body);
+                }
+            });
+    };
+    bool is_any_left = false;
+    for_each_kinematic_body(
+        [&](transform_component& transform, physics_component& body)
+        {
+            is_any_left = !take_kinematic_step(transform, body, share) || is_any_left;
+        });
+    if(is_any_left)
+    {
+        for_each_kinematic_body(start_kinematic_step);
+    }
+}
+
 void hand_rides_to_step(entt::registry& registry, physics_backend& backend, float step_seconds)
 {
     for_each_character(registry,
@@ -464,12 +502,12 @@ void hand_rides_to_step(entt::registry& registry, physics_backend& backend, floa
                        });
 }
 
-void end_ride_steps(entt::registry& registry)
+void end_ride_steps(entt::registry& registry, const physics_backend& backend)
 {
     for_each_character(registry,
-                       [](transform_component& transform, character_controller_component& character)
+                       [&](transform_component& transform, character_controller_component& character)
                        {
-                           end_ride_step(transform, character);
+                           end_ride_step(transform, character, backend);
                        });
 }
 
@@ -515,16 +553,19 @@ void adopt_contact_teleports(entt::registry& registry, const tracked_movers& tra
                            });
 }
 
-/// One fixed step after its fixed update: queued moves and those of the ground handed over, the world synced and
-/// stepped, the poses read.
+/// One fixed step after its fixed update: queued moves, those of kinematic bodies and those of the ground handed over,
+/// the world synced and stepped, the poses read.
+/// @param share How much of the game time not stepped yet the step takes, 0..1.
 void simulate_step(rtti::context& ctx,
                    physics_backend& backend,
                    entt::registry& registry,
                    const tracked_movers& tracked,
-                   float step_seconds)
+                   float step_seconds,
+                   float share)
 {
     const delta_t step_dt(step_seconds);
     hand_moves_to_step(registry, tracked, backend, step_seconds);
+    take_kinematic_steps(registry, tracked, share);
     hand_rides_to_step(registry, backend, step_seconds);
     destruction::begin_step(ctx, registry, backend);
     backend.sync_to_physics(ctx, step_dt);
@@ -532,7 +573,7 @@ void simulate_step(rtti::context& ctx,
     backend.simulate(step_dt);
     backend.sync_from_physics(ctx);
     note_step_ends(registry, tracked);
-    end_ride_steps(registry);
+    end_ride_steps(registry, backend);
     backend.dispatch_contacts(ctx);
     adopt_contact_teleports(registry, tracked);
     destruction::end_step(ctx, registry, backend, step_seconds);
@@ -697,7 +738,8 @@ void fixed_step_runner::advance(rtti::context& ctx,
     {
         APP_SCOPE_PERF("Physics/Fixed Update");
         run_fixed_update(ctx, delta_t(step_seconds));
-        simulate_step(ctx, backend, registry, tracked, step_seconds);
+        const float share = step_seconds / math::min(elapsed_, max_elapsed);
+        simulate_step(ctx, backend, registry, tracked, step_seconds, share);
         elapsed_ -= step_seconds;
     }
     elapsed_ = math::min(elapsed_, max_elapsed);
@@ -855,6 +897,7 @@ void physics_system::on_play_begin(rtti::context& ctx)
         [](auto /*entity*/, auto& body)
         {
             body.get_motion() = {};
+            body.get_kinematic_motion() = {};
         });
     backend_->on_play_begin(ctx);
     if(ctx.has<settings>())

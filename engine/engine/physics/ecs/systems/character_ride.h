@@ -29,7 +29,7 @@ void look_at_ground(const transform_component& transform,
 /**
  * @brief Hands a fixed step how far the ground takes a character (character_ride::step_move).
  *
- * A child of its own ground went with it already: it is put back, so the step takes it there and what stands in the way
+ * A child of its own ground went with it already: it is put back, so the step takes it along and what stands in the way
  * stops it. One that something else moved since its last step was teleported, which ends its ride.
  */
 void hand_ride_to_step(transform_component& transform,
@@ -39,7 +39,9 @@ void hand_ride_to_step(transform_component& transform,
 
 /// Takes what a character stands on after a fixed step as its ground. The pose its last step began at moves along with
 /// the ground that carried it, so the travel between its step poses is its own.
-void end_ride_step(const transform_component& transform, character_controller_component& character);
+void end_ride_step(const transform_component& transform,
+                   character_controller_component& character,
+                   const physics_backend& backend);
 
 /// Takes the ground and the character as they are now for where the last step left them: a parent moved the character
 /// meanwhile, its step poses included.

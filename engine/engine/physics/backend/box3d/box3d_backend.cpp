@@ -10,6 +10,7 @@
 #include <engine/terrain/terrain_layers.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
 #include <engine/physics/ecs/components/destructible_component.h>
+#include <engine/physics/ecs/systems/kinematic_steps.h>
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/mesh.h>
 #include <engine/scripting/ecs/components/script_component.h>
@@ -2389,11 +2390,11 @@ void sync_physics_body(box3d::world& world, physics_component& comp, bool force 
     comp.set_dirty(system_id, false);
 }
 
-auto make_world_transform(const transform_component& transform) -> b3WorldTransform
+auto make_world_transform(const body_pose& pose) -> b3WorldTransform
 {
     b3WorldTransform result;
-    result.p = box3d::to_b3_pos(transform.get_position_global());
-    result.q = box3d::to_b3(transform.get_rotation_global());
+    result.p = box3d::to_b3_pos(pose.position);
+    result.q = box3d::to_b3(pose.rotation);
     return result;
 }
 
@@ -2421,7 +2422,7 @@ void set_static_transform(box3d::world& world,
                           physics_component& comp,
                           const transform_component& transform)
 {
-    const b3WorldTransform target = make_world_transform(transform);
+    const b3WorldTransform target = make_world_transform(comp.get_stepped_pose());
     b3Body_SetTransform(body.body, target.p, target.q);
     apply_shape_scale_if_needed(world, body, comp, transform);
 }
@@ -2521,10 +2522,10 @@ auto step_carries(const box3d::world& world, b3BodyId body, const b3WorldTransfo
 }
 
 /**
- * @brief Drives a kinematic body to the ECS pose over the step.
+ * @brief Drives a kinematic body over the step to where the step takes it (physics_component::get_stepped_pose).
  *
  * Box3D moves kinematic bodies by velocity, so the target transform is what pushes
- * dynamic bodies out of the way. When the ECS pose did not change the velocity has to
+ * dynamic bodies out of the way. When that pose did not change the velocity has to
  * be cleared explicitly, otherwise the body keeps travelling. A body not placed yet, or
  * a move one step cannot carry, is placed at the pose at once, without sweeping through
  * what lies between.
@@ -2535,7 +2536,7 @@ void move_kinematic_transform(box3d::world& world,
                               const transform_component& transform,
                               float step_dt)
 {
-    const b3WorldTransform target = make_world_transform(transform);
+    const b3WorldTransform target = make_world_transform(comp.get_stepped_pose());
     if(step_dt > 0.0f && body.placed && step_carries(world, body.body, target, step_dt))
     {
         b3Body_SetTargetTransform(body.body, target, step_dt, true);
@@ -2568,7 +2569,7 @@ void teleport_dynamic_transform(box3d::world& world,
                                 physics_component& comp,
                                 const transform_component& transform)
 {
-    const b3WorldTransform target = make_world_transform(transform);
+    const b3WorldTransform target = make_world_transform(comp.get_stepped_pose());
     b3Body_SetTransform(body.body, target.p, target.q);
     apply_shape_scale_if_needed(world, body, comp, transform);
     wake_up(body);
@@ -3725,13 +3726,35 @@ auto get_joint_axis_rotation(joint_type type) -> math::quat
     }
 }
 
-/// A world frame in a body's space.
-auto make_local_frame(b3BodyId body, const math::vec3& position, const math::quat& rotation) -> b3Transform
+/// Whether a dynamic body goes along with one that moves, as a crate on a platform does.
+auto is_carried_by(b3BodyId body, b3BodyId carrier) -> bool
 {
-    b3Transform frame;
-    const b3WorldTransform pose = b3Body_GetTransform(body);
-    frame.p = b3Body_GetLocalPoint(body, box3d::to_b3_pos(position));
-    frame.q = box3d::to_b3(math::normalize(glm::inverse(box3d::from_b3(pose.q)) * rotation));
+    if(b3Body_GetType(body) != b3_dynamicBody)
+    {
+        return false;
+    }
+    const b3Vec3 speed = b3Body_GetWorldPointVelocity(carrier, b3Body_GetWorldCenter(body));
+    return b3Distance(b3Body_GetLinearVelocity(body), speed) < 0.5f * b3Length(speed);
+}
+
+/// Where a body stands for what is attached to it: at its transform when it follows that, which a kinematic body may
+/// still be on its way to. What it carries is on the same way, so for that it stands where its body is.
+auto get_attachment_pose(entt::const_handle entity, b3BodyId body, b3BodyId other) -> b3WorldTransform
+{
+    const auto* comp = entity ? entity.try_get<physics_component>() : nullptr;
+    if(comp != nullptr && comp->get_body_type() != rigidbody_type::dynamic && !is_carried_by(other, body))
+    {
+        return make_world_transform(read_pose(entity.get<transform_component>()));
+    }
+    return b3Body_GetTransform(body);
+}
+
+/// A world frame in the space of a body at @p pose.
+auto make_local_frame(const b3WorldTransform& pose, const math::vec3& position, const math::quat& rotation)
+    -> b3Transform
+{
+    b3Transform frame = b3InvMulWorldTransforms(pose, make_world_transform(body_pose{position, rotation}));
+    frame.q = b3NormalizeQuat(frame.q);
     return frame;
 }
 
@@ -3992,22 +4015,24 @@ auto create_joint_id(box3d::world& world, const box3d::joint& joint, const joint
 }
 
 /// Reads the frames from where the joint entity and both bodies stand now.
-void place_joint_frames(box3d::joint& joint, const joint_component& comp)
+void place_joint_frames(box3d::joint& joint, joint_component& comp)
 {
     const math::transform frame = comp.get_frame_global();
     const math::quat rotation = math::normalize(frame.get_rotation() * get_joint_axis_rotation(comp.get_type()));
-    joint.frame_a = make_local_frame(joint.body_a, frame.get_position(), rotation);
+    const b3WorldTransform pose_a = get_attachment_pose(comp.get_body_a(), joint.body_a, joint.body_b);
+    const b3WorldTransform pose_b = get_attachment_pose(comp.get_resolved_body_b(), joint.body_b, joint.body_a);
+    joint.frame_a = make_local_frame(pose_a, frame.get_position(), rotation);
     if(comp.get_type() == joint_type::distance)
     {
         // The distance joint holds a point of body B: its origin moved by the connected anchor.
-        const b3WorldTransform pose_b = b3Body_GetTransform(joint.body_b);
-        const math::vec3 point_b = box3d::from_b3_pos(pose_b.p) + box3d::from_b3(pose_b.q) * comp.get_connected_anchor();
-        joint.frame_b = make_local_frame(joint.body_b, point_b, rotation);
+        const math::vec3 point_b =
+            box3d::from_b3_pos(b3TransformWorldPoint(pose_b, box3d::to_b3(comp.get_connected_anchor())));
+        joint.frame_b = make_local_frame(pose_b, point_b, rotation);
         joint.length = math::distance(frame.get_position(), point_b);
     }
     else
     {
-        joint.frame_b = make_local_frame(joint.body_b, frame.get_position(), rotation);
+        joint.frame_b = make_local_frame(pose_b, frame.get_position(), rotation);
     }
     joint.has_frames = true;
 }
@@ -5776,12 +5801,14 @@ void place_anchored_destructible(destructible_component& comp, entt::handle owne
     {
         return;
     }
-    if(is_same_destructible_pose(position, rotation, parts.placed_position, parts.placed_rotation))
+    const body_pose stepped = get_pose_with_kinematic_parent(owner.get<transform_component>());
+    if(is_same_destructible_pose(stepped.position, stepped.rotation, parts.placed_position, parts.placed_rotation))
     {
         return;
     }
-    parts.placed_position = position;
-    parts.placed_rotation = rotation;
+    parts.placed_position = stepped.position;
+    parts.placed_rotation = stepped.rotation;
+    const b3WorldTransform target = make_world_transform(stepped);
     const auto& runtime = comp.get_runtime();
     for(uint32_t i = 0; i < parts.bodies.size(); ++i)
     {
@@ -5792,7 +5819,8 @@ void place_anchored_destructible(destructible_component& comp, entt::handle owne
         {
             continue;
         }
-        b3Body_SetTransform(body, box3d::to_b3_pos(position), box3d::to_b3(rotation));
+        b3Body_SetTransform(body, target.p, target.q);
+        // Drawn with the entity, which its bodies may trail.
         if(runtime && i < runtime->islands.size())
         {
             runtime->islands[i].place(position, rotation);
@@ -6750,6 +6778,10 @@ void box3d_backend::on_destroy_active_component(entt::registry& r, entt::entity 
         if(auto* body = entity.try_get<box3d::rigidbody>())
         {
             box3d::set_rigidbody_active(*body, false);
+        }
+        if(auto* comp = entity.try_get<physics_component>())
+        {
+            comp->end_kinematic_motion();
         }
         if(auto* comp = entity.try_get<character_controller_component>())
         {
