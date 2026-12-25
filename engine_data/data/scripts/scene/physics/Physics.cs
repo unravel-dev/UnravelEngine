@@ -70,6 +70,23 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// What the surface of an entity is made of at a point: the physics material of its body or destructible, or on
+        /// a terrain that of the layer painted most there. Compare it with a material a script holds to pick a footstep
+        /// or an impact sound.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="RaycastHit.material"/> and <see cref="Collision.material"/> ask this for their own contact.
+        /// </remarks>
+        /// <param name="entity">The entity that was hit or stepped on.</param>
+        /// <param name="point">Where, in world space. Only a terrain differs from place to place.</param>
+        /// <returns>The material, or null when none is set. Plants and characters have none.</returns>
+        public static PhysicsMaterial GetSurfaceMaterial(Entity entity, Vector3 point)
+        {
+            var uid = internal_m2n_physics_get_surface_material(entity, point);
+            return uid == Guid.Empty ? null : new PhysicsMaterial { uid = uid };
+        }
+
+        /// <summary>
         /// Sweeps a box along a direction and returns the first object it touches, if any.
         /// </summary>
         /// <param name="center">Where the box starts.</param>
@@ -561,5 +578,8 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern int internal_m2n_physics_shape_overlap_non_alloc(ref Entity results, int capacity, QueryShape kind, Vector3 size, Vector3 origin, Quaternion rotation, int layerMask, bool querySensors);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Guid internal_m2n_physics_get_surface_material(Entity entity, Vector3 point);
     }
 }

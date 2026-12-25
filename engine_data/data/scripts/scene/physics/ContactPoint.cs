@@ -34,6 +34,12 @@ namespace Unravel.Core
         public float impulse;
 
         /// <summary>
+        /// How fast the two came at each other here as they met, in meters per second along the normal: how hard an
+        /// impact was. 0 where they only slid along each other, for ground a character walks onto, and for sensors.
+        /// </summary>
+        public float speed;
+
+        /// <summary>
         /// Converts the contact point to its string representation.
         /// </summary>
         /// <returns>A string that represents the contact point.</returns>
@@ -70,11 +76,12 @@ namespace Unravel.Core
                 formatProvider = CultureInfo.InvariantCulture.NumberFormat;
             }
 
-            return string.Format(formatProvider, "(point={0}, normal={1}, distance={2}, impulse={3})",
+            return string.Format(formatProvider, "(point={0}, normal={1}, distance={2}, impulse={3}, speed={4})",
                 point.ToString(format, formatProvider),
                 normal.ToString(format, formatProvider),
                 distance.ToString(format, formatProvider),
-                impulse.ToString(format, formatProvider));
+                impulse.ToString(format, formatProvider),
+                speed.ToString(format, formatProvider));
         }
     };
 

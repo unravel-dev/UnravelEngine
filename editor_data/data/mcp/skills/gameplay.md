@@ -46,7 +46,20 @@ and the C# that drives them. Check exact signatures with scripting-api before wr
           if (collision.entity.tag == "Player") { Scene.DestroyEntity(owner); }
       }
 
-- OnCollisionEnter / OnCollisionExit are the solid-contact versions.
+- OnCollisionEnter / OnCollisionExit are the solid-contact versions. They also
+  report a Terrain, a Foliage component and a Destructible, by the entity that
+  holds them. A script that overrides none of these callbacks costs nothing, so
+  leave out empty ones.
+- For impact sounds and footsteps, collision.speed is how hard the two met
+  (m/s) and collision.material the other side's physics material; on a terrain,
+  that of the layer painted there. A RaycastHit has material too:
+
+      public override void OnCollisionEnter(Collision collision)
+      {
+          if (collision.speed < 1.5f) { return; }
+          var clip = collision.material == metal ? clang : thud;
+          Audio.PlayOneShot(clip, collision.contacts[0].point);
+      }
 
 ## Spawning and destroying
 

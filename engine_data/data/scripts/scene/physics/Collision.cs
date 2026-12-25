@@ -43,7 +43,7 @@ namespace Unravel.Core
         public Entity entity;
 
         /// <summary>
-        /// Gets the array of contact points where the collision occurred.
+        /// Gets the array of contact points where the collision occurred. The first is where the two pressed hardest.
         /// </summary>
         public ContactPoint[] contacts;
 
@@ -55,6 +55,30 @@ namespace Unravel.Core
         /// rather than fresh ones - the manifold no longer exists by the time they are reported.
         /// </remarks>
         public ContactEndReason reason;
+
+        /// <summary>
+        /// How hard the two met: the highest <see cref="ContactPoint.speed"/> of the contacts, in meters per second.
+        /// Play an impact sound above some speed, and louder the higher it is. 0 for sensors.
+        /// </summary>
+        public float speed
+        {
+            get
+            {
+                float highest = 0.0f;
+                foreach (var contact in contacts)
+                {
+                    highest = Mathf.Max(highest, contact.speed);
+                }
+                return highest;
+            }
+        }
+
+        /// <summary>
+        /// What the other entity's surface is made of where the two pressed hardest, as
+        /// <see cref="Physics.GetSurfaceMaterial"/> tells it. Null when it has no physics material.
+        /// </summary>
+        public PhysicsMaterial material =>
+            Physics.GetSurfaceMaterial(entity, contacts.Length > 0 ? contacts[0].point : entity.transform.position);
 
         /// <summary>
         /// Converts the collision to its string representation.

@@ -81,6 +81,11 @@ public:
     {
         return physics_material_;
     }
+    /// The physics material of the ground where layer @p layer is painted most: the layer's own, else the terrain's.
+    auto get_layer_physics_material(uint32_t layer) const -> const asset_handle<physics_material>&;
+    /// Per layer, the surface get_layer_physics_material names; empty when no layer has a material of its own. Waits
+    /// for materials still loading.
+    auto get_layer_surfaces() const -> std::vector<physics_material>;
     void set_physics_material(const asset_handle<physics_material>& mat)
     {
         physics_material_ = mat;

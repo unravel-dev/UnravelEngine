@@ -41,9 +41,9 @@ public:
         bool create_called{};
         bool start_called{};
         bool marked_for_destroy{};
-        /// The authoring hooks the script's type overrides (script_system::authoring_hook bits), or -1 before they are
-        /// read.
-        int authoring_hooks{-1};
+        /// The callbacks the script's type overrides (script_system::script_hook bits), or -1 before they are read
+        /// (script_system::get_script_hooks).
+        int hooks{-1};
         /// The gizmo hooks that threw, skipped while the script system's gizmo epoch is still gizmo_failure_epoch.
         int failed_gizmo_hooks{};
         uint64_t gizmo_failure_epoch{};
@@ -208,6 +208,15 @@ public:
     void on_particle_hits(entt::entity emitter, const std::vector<dotnetpp_backend::managed_interface::particle_event>& hits);
 
 private:
+    /// Whether a script of the entity overrides one of these callbacks (script_system::script_hook bits).
+    auto has_hook(int hooks) const -> bool;
+    /// Marks the entity as one that hears its contacts, or takes the marks away, as its scripts now ask
+    /// (hears_collisions).
+    void mark_hearing();
+    /// Calls @p call with the object of each script that overrides @p hook (a script_system::script_hook bit).
+    template<typename F>
+    void each_overriding(int hook, F&& call);
+
     void enable(script_object& script_obj, bool check_order);
     void disable(script_object& script_obj, bool check_order);
     void create(script_object& script_obj);

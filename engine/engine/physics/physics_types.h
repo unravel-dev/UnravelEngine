@@ -193,8 +193,51 @@ struct manifold_point
     math::vec3 normal_on_a{};
     math::vec3 normal_on_b{};
     float distance{};
+    /// What the step pushed the two apart with at this point, in kg*m/s. 0 for a character, which nothing pushes.
     float impulse{};
+    /// How fast the two came at each other along the normal before the step stopped them, in m/s: 0 for two that rest
+    /// on each other or come apart, and for a sensor.
+    float speed{};
 };
+
+/**
+ * @struct approach_motion
+ * @brief How a side of a contact moved in the last step and in the one before, in m/s, as it met the other.
+ *
+ * A body has one velocity for both. A character has what it tried to move at, whatever stopped it: what its move ran
+ * into may only be found touching a step later.
+ */
+struct approach_motion
+{
+    math::vec3 last{};
+    math::vec3 before{};
+    /// What the surfaces met in the last step left of its motion: the next step meets nothing at the rest.
+    math::vec3 kept{};
+
+    void add_step(const math::vec3& velocity) noexcept
+    {
+        before = kept;
+        last = velocity;
+        kept = velocity;
+    }
+
+    /// Notes a surface that stopped the last step's motion.
+    /// @param normal The surface's normal, unit length.
+    /// @param surface_velocity How the surface moves, in m/s.
+    void meet(const math::vec3& normal, const math::vec3& surface_velocity) noexcept
+    {
+        kept += normal * math::max(math::dot(surface_velocity - kept, normal), 0.0f);
+    }
+};
+
+/// The speed of a contact (manifold_point::speed) between two sides where they touch.
+/// @param normal The contact's normal, from side @p b to side @p a.
+inline auto get_closing_speed(const approach_motion& a, const approach_motion& b, const math::vec3& normal) noexcept
+    -> float
+{
+    const float fastest = math::max(math::dot(b.last - a.last, normal), math::dot(b.before - a.before, normal));
+    return math::max(fastest, 0.0f);
+}
 
 /**
  * @struct raycast_hit

@@ -3,6 +3,7 @@
 #include <dotnetpp/dotnetpp.h>
 
 #include <engine/ecs/components/transform_component.h>
+#include <engine/physics/backend/contact_events.h>
 #include <engine/physics/destruction/destructible_runtime.h>
 #include <engine/engine.h>
 #include <engine/events.h>
@@ -19,21 +20,14 @@ namespace
 
 auto to_managed_contact_point(const manifold_point& manifold, bool use_b = false) -> dotnetpp_backend::managed_interface::manifold_point
 {
+    using converter = dotnetpp_backend::managed_interface::converter;
+    using managed_vector = dotnetpp_backend::managed_interface::vector3;
     dotnetpp_backend::managed_interface::manifold_point result;
-    if(use_b)
-    {
-        result.point = {manifold.b.x, manifold.b.y, manifold.b.z};
-        result.normal = {manifold.normal_on_b.x, manifold.normal_on_b.y, manifold.normal_on_b.z};
-        result.distance = manifold.distance;
-        result.impulse = manifold.impulse;
-    }
-    else
-    {
-        result.point = {manifold.a.x, manifold.a.y, manifold.a.z};
-        result.normal = {manifold.normal_on_a.x, manifold.normal_on_a.y, manifold.normal_on_a.z};
-        result.distance = manifold.distance;
-        result.impulse = manifold.impulse;
-    }
+    result.point = converter::convert<math::vec3, managed_vector>(use_b ? manifold.b : manifold.a);
+    result.normal = converter::convert<math::vec3, managed_vector>(use_b ? manifold.normal_on_b : manifold.normal_on_a);
+    result.distance = manifold.distance;
+    result.impulse = manifold.impulse;
+    result.speed = manifold.speed;
     return result;
 }
 
@@ -65,6 +59,62 @@ void script_component::on_create_component(entt::registry& r, entt::entity e)
 
 void script_component::on_destroy_component(entt::registry& r, entt::entity e)
 {
+    // Only from storages there are: one made here would break the walk over all of them that destroys the component
+    // (scene::clear_entity).
+    for(const auto mark : {entt::type_hash<hears_collisions>::value(), entt::type_hash<hears_sensors>::value()})
+    {
+        if(auto* marked = r.storage(mark))
+        {
+            marked->remove(e);
+        }
+    }
+}
+
+auto script_component::has_hook(int hooks) const -> bool
+{
+    const auto& scripts = engine::context().get_cached<script_system>();
+    return std::any_of(script_components_.begin(),
+                       script_components_.end(),
+                       [&](const script_object& script)
+                       {
+                           return (scripts.get_script_hooks(script) & hooks) != 0;
+                       });
+}
+
+void script_component::mark_hearing()
+{
+    using script_hook = script_system::script_hook;
+    auto owner = get_owner();
+    if(has_hook(script_hook::collision_enter | script_hook::collision_exit))
+    {
+        owner.emplace_or_replace<hears_collisions>();
+    }
+    else
+    {
+        owner.remove<hears_collisions>();
+    }
+    if(has_hook(script_hook::sensor_enter | script_hook::sensor_exit))
+    {
+        owner.emplace_or_replace<hears_sensors>();
+    }
+    else
+    {
+        owner.remove<hears_sensors>();
+    }
+}
+
+template<typename F>
+void script_component::each_overriding(int hook, F&& call)
+{
+    const auto& scripts = engine::context().get_cached<script_system>();
+    safe_foreach(script_components_,
+                 [&](auto& script)
+                 {
+                     if((scripts.get_script_hooks(script) & hook) != 0)
+                     {
+                         call(script.pinned->get_object());
+                     }
+                 });
 }
 
 void script_component::create()
@@ -115,37 +165,49 @@ void script_component::disable()
 
 void script_component::on_sensor_enter(entt::handle other, const std::vector<manifold_point>& manifolds)
 {
-    auto managed_manifolds = to_managed_contact_points(manifolds, true);
-    safe_foreach(script_components_,
-                 [&](auto& script)
-                 {
-                     auto obj = script.pinned->get_object();
-                     on_sensor_enter(obj, other, managed_manifolds);
-                 });
+    constexpr int hook = script_system::script_hook::sensor_enter;
+    if(!has_hook(hook))
+    {
+        return;
+    }
+    const auto managed_manifolds = to_managed_contact_points(manifolds, true);
+    each_overriding(hook,
+                    [&](const dotnet::object& obj)
+                    {
+                        on_sensor_enter(obj, other, managed_manifolds);
+                    });
 }
 
 void script_component::on_sensor_exit(entt::handle other,
                                       const std::vector<manifold_point>& manifolds,
                                       contact_end_reason reason)
 {
-    auto managed_manifolds = to_managed_contact_points(manifolds, true);
-    safe_foreach(script_components_,
-                 [&](auto& script)
-                 {
-                     auto obj = script.pinned->get_object();
-                     on_sensor_exit(obj, other, managed_manifolds, reason);
-                 });
+    constexpr int hook = script_system::script_hook::sensor_exit;
+    if(!has_hook(hook))
+    {
+        return;
+    }
+    const auto managed_manifolds = to_managed_contact_points(manifolds, true);
+    each_overriding(hook,
+                    [&](const dotnet::object& obj)
+                    {
+                        on_sensor_exit(obj, other, managed_manifolds, reason);
+                    });
 }
 
 void script_component::on_collision_enter(entt::handle b, const std::vector<manifold_point>& manifolds, bool use_b)
 {
-    auto managed_manifolds = to_managed_contact_points(manifolds, use_b);
-    safe_foreach(script_components_,
-                 [&](auto& script)
-                 {
-                     auto obj = script.pinned->get_object();
-                     on_collision_enter(obj, b, managed_manifolds);
-                 });
+    constexpr int hook = script_system::script_hook::collision_enter;
+    if(!has_hook(hook))
+    {
+        return;
+    }
+    const auto managed_manifolds = to_managed_contact_points(manifolds, use_b);
+    each_overriding(hook,
+                    [&](const dotnet::object& obj)
+                    {
+                        on_collision_enter(obj, b, managed_manifolds);
+                    });
 }
 
 void script_component::on_collision_exit(entt::handle b,
@@ -153,13 +215,17 @@ void script_component::on_collision_exit(entt::handle b,
                                          bool use_b,
                                          contact_end_reason reason)
 {
-    auto managed_manifolds = to_managed_contact_points(manifolds, use_b);
-    safe_foreach(script_components_,
-                 [&](auto& script)
-                 {
-                     auto obj = script.pinned->get_object();
-                     on_collision_exit(obj, b, managed_manifolds, reason);
-                 });
+    constexpr int hook = script_system::script_hook::collision_exit;
+    if(!has_hook(hook))
+    {
+        return;
+    }
+    const auto managed_manifolds = to_managed_contact_points(manifolds, use_b);
+    each_overriding(hook,
+                    [&](const dotnet::object& obj)
+                    {
+                        on_collision_exit(obj, b, managed_manifolds, reason);
+                    });
 }
 
 void script_component::on_joint_break(entt::handle joint,
@@ -549,6 +615,10 @@ void script_component::process_pending_deletions()
                             {
                                 return rhs.is_marked_for_destroy();
                             });
+    if(erased != 0)
+    {
+        mark_hearing();
+    }
 }
 
 void script_component::process_pending_creates()
@@ -639,6 +709,7 @@ auto script_component::add_script_component(const script_object& script_obj, boo
     auto obj = added.pinned->get_object();
 
     set_entity(obj, get_owner());
+    mark_hearing();
 
     if(process_callbacks)
     {

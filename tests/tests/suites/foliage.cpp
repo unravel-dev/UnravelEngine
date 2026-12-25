@@ -65,6 +65,7 @@
  */
 
 #include "../tests.h"
+#include "contact_recorder.h"
 
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/foliage_collision.h>
@@ -5602,6 +5603,9 @@ void test_collision_backend(rtti::context& ctx, physics_backend_type type, const
     sphere.radius = 0.5f;
     compound.shape = sphere;
     body.set_shapes({compound});
+    contact_recorder heard;
+    heard.hear(ball);
+    backend->set_contact_listener(heard);
     backend->on_play_begin(ctx);
 
     physical_foliage_collider tree;
@@ -5640,11 +5644,16 @@ void test_collision_backend(rtti::context& ctx, physics_backend_type type, const
     step(180);
     check_near(ball.get<transform_component>().get_position_global().y - origin.y, 2.5f, 0.03f,
                std::string(name) + ": a ball dropped on a rock rests on its hull");
+    check(heard.count_begun(ball, plants) >= 1, std::string(name) + ": and hears of the Foliage entity it landed on");
+    check_eq(heard.count_begun(ball, plants) - heard.count_ended(ball, plants), 1,
+             std::string(name) + ": which it still touches at rest");
     // The ball has fallen asleep on the rock: taking the rock's collider away wakes it, and it falls.
     backend->update_foliage_colliders(plants, {}, {rock.id});
     step(60);
     check(ball.get<transform_component>().get_position_global().y - origin.y < 0.0f,
           std::string(name) + ": a ball asleep on a rock falls once the rock's collider goes");
+    check_eq(heard.count_begun(ball, plants) - heard.count_ended(ball, plants), 0,
+             std::string(name) + ": and hears that the contact ended");
     backend->update_foliage_colliders(plants, {rock}, {});
     // A plant that has its collider, sent again 1 m along x, is moved there.
     physical_foliage_collider moved = tree;

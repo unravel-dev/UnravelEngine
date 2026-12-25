@@ -21,6 +21,8 @@
 namespace unravel
 {
 
+class contact_listener;
+
 /// A terrain's collision: its baked tiles, placed with their first sample at origin, and its surfaces.
 struct physical_terrain
 {
@@ -97,6 +99,9 @@ public:
      * @brief Dispatch enter/exit contact events accumulated during simulate.
      */
     virtual void dispatch_contacts(rtti::context& ctx) = 0;
+
+    /// Has @p listener hear the contacts from the next play on, instead of the scripts. It outlives the plays.
+    void set_contact_listener(contact_listener& listener) noexcept;
 
     virtual void apply_explosion_force(physics_component& comp,
                                        float explosion_force,
@@ -225,14 +230,14 @@ public:
      * While playing only. Holes let bodies through where the backend has them (Box3D); elsewhere they collide.
      */
     virtual void set_terrain_colliders(entt::handle entity, const physical_terrain& terrain) = 0;
-    /// Removes the colliders set_terrain_colliders gave @p entity.
+    /// Removes the colliders set_terrain_colliders gave @p entity. Contacts with them end at the next step.
     virtual void remove_terrain_colliders(entt::handle entity) = 0;
 
     /**
      * @brief Takes the colliders of the plants @p removed (by id) of @p entity's Foliage component away, then gives the
      * plants @p added static colliders; a plant of @p added that has one is moved where it says, its shape kept. While
-     * playing only. Rays and casts that hit them report @p entity; they take part in no tracked contacts, as a terrain's
-     * colliders do.
+     * playing only. Rays, casts and contacts report @p entity: what touches several of its plants has one contact with
+     * it. Sensors do not report plants, which come and go with the bodies near them.
      */
     virtual void update_foliage_colliders(entt::handle entity,
                                           const std::vector<physical_foliage_collider>& added,
@@ -270,6 +275,13 @@ public:
     };
     /// What the running world holds now; all zero when no world runs.
     virtual auto get_world_stats() const -> world_stats = 0;
+
+protected:
+    /// Who hears the contacts: the scripts, unless set_contact_listener named another.
+    auto get_contact_listener() const -> contact_listener&;
+
+private:
+    contact_listener* contact_listener_{};
 };
 
 /**

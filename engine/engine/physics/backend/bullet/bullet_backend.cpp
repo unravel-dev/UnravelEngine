@@ -13,12 +13,10 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/ecs.h>
 #include <engine/engine.h>
-#include <engine/physics/backend/contact_graph.h>
+#include <engine/physics/backend/contact_events.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
 #include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/physics/ecs/systems/kinematic_steps.h>
-#include <engine/scripting/ecs/components/script_component.h>
-#include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/settings/settings.h>
 
 #include <engine/profiler/profiler.h>
@@ -103,30 +101,12 @@ constexpr int box_corner_count = 8;
 /// Below this the entity scale counts as unchanged and the shapes are not rebuilt.
 constexpr float scale_epsilon = 1e-4f;
 
-enum class manifold_type
-{
-    collision,
-    sensor
-};
-
-enum class event_type
-{
-    enter,
-    exit,
-    stay
-};
-
-struct contact_manifold
-{
-    manifold_type type{};
-    event_type event{};
-    entt::handle a{};
-    entt::handle b{};
-    /// Only meaningful on exit. Always stated relative to `a`.
-    unravel::contact_end_reason reason{unravel::contact_end_reason::separated};
-
-    std::vector<unravel::manifold_point> contacts;
-};
+/// The user index 3 of the bodies sensors do not report: a terrain, which only some shapes would find, and plants,
+/// which come and go with the bodies near them.
+constexpr int hidden_from_sensors = 1;
+/// What a character comes this close to counts as touched, in metres: its controller stops it 2 cm short of what it
+/// walks into, where the world's own collision finds no contact.
+constexpr float character_touch_distance = 0.04f;
 
 const btVector3 gravity_sun(btScalar(0), btScalar(-274), btScalar(0));
 const btVector3 gravity_mercury(btScalar(0), btScalar(-3.7), btScalar(0));
@@ -738,108 +718,6 @@ auto resolve_entity_from_collision_object(const btCollisionObject* obj) -> entt:
     return get_entity_id_from_user_index(user_index);
 }
 
-/**
- * @brief Contact policy for one participant.
- *
- * Character controllers carry no physics_component, so they take the default policy.
- * That keeps controller-vs-sensor working without authoring anything.
- */
-auto resolve_contact_flags(entt::handle entity) -> unravel::contact_event_flags
-{
-    if(!entity)
-    {
-        return unravel::contact_event_flags::none;
-    }
-    if(const auto* comp = entity.try_get<unravel::physics_component>())
-    {
-        return comp->get_contact_event_flags();
-    }
-    return unravel::contact_event_flags_default;
-}
-
-/**
- * @brief The policy governing a pair, taken from whoever can actually hear about it.
- *
- * Sensor callbacks only ever reach the sensor, so only the sensor's policy decides
- * whether a sensor pair is worth tracking or reporting. Collision callbacks reach both
- * participants, so either one may ask for them - which is what makes an unscripted
- * projectile dying inside a scripted sensor still produce the sensor's exit.
- */
-auto effective_contact_flags(entt::handle a, entt::handle b, manifold_type type) -> unravel::contact_event_flags
-{
-    const auto flags_a = resolve_contact_flags(a);
-    if(type == manifold_type::sensor)
-    {
-        // `a` is always the sensor for sensor pairs.
-        return flags_a;
-    }
-    return flags_a | resolve_contact_flags(b);
-}
-
-/**
- * @brief Whether an entity can receive a contact callback at all.
- *
- * process_manifold dispatches only into script_system, which needs a script_component
- * to hand the event to. Without one on either side, every bit of bookkeeping a tracked
- * pair costs - a pooled slot, a contact-point buffer, a per-step diff, an enter and an
- * exit - produces nothing observable.
- */
-auto can_observe_contacts(entt::handle entity) -> bool
-{
-    if(entity)
-    {
-        auto* script = entity.try_get<unravel::script_component>();
-        if(script)
-        {
-            return script->has_script_components();
-        }
-    }
-    return false;
-}
-
-/**
- * @brief Whether anyone is listening for this pair.
- *
- * Sensor callbacks only ever reach the sensor, which is always the `a` side. Collision
- * callbacks reach both participants.
- *
- * A script attached after an overlap has already begun will not receive that overlap's
- * enter, and therefore never its exit either - consistent: enter and exit always pair up.
- * That is the price of not maintaining state for bodies nobody is watching.
- */
-auto has_contact_listener(entt::handle a, entt::handle b, manifold_type type) -> bool
-{
-    if(can_observe_contacts(a))
-    {
-        return true;
-    }
-    return type == manifold_type::collision && can_observe_contacts(b);
-}
-
-/**
- * @brief Whether a pair should be tracked at all, given someone is listening.
- *
- * Gated on the flags alone, never on the script list: the defaults enable both event
- * kinds, so this only skips work somebody explicitly opted out of.
- */
-auto should_track_contact(unravel::contact_event_flags flags, manifold_type type) -> bool
-{
-    const auto mask = (type == manifold_type::sensor) ? unravel::contact_event_flags::sensor_events
-                                                      : unravel::contact_event_flags::collision_events;
-    return unravel::has_any(flags, mask);
-}
-
-/**
- * @brief Whether removing a participant should synthesize an exit for this pair.
- */
-auto should_flush_on_destroy(unravel::contact_event_flags flags, manifold_type type) -> bool
-{
-    const auto mask = (type == manifold_type::sensor)
-                          ? unravel::contact_event_flags::sensor_exit_on_destroy
-                          : unravel::contact_event_flags::collision_exit_on_destroy;
-    return unravel::has_any(flags, mask);
-}
-
 template<typename Callback>
 class filter_ray_callback : public Callback
 {
@@ -1051,7 +929,6 @@ struct rigidbody
     math::vec3 shape_scale{1.0f, 1.0f, 1.0f};
     int collision_filter_group{};
     int collision_filter_mask{};
-    unravel::contact_links links{};
     /// Whether a sync has put the body where its transform says since it was made, changed kind or was enabled again.
     /// Until one has, the pose the body holds is no place it moved from, so a kinematic body is placed at once.
     bool placed{false};
@@ -1071,32 +948,7 @@ struct character_controller
     /// What the running step was asked to move the character by, and where it started.
     math::vec3 step_move{};
     math::vec3 step_start{};
-    unravel::contact_links links{};
 };
-
-/**
- * @brief Resolves a participant's contact list head.
- *
- * A contact side is either a rigid body or a character controller ghost, and both
- * appear in the dispatcher's manifolds. Rigid bodies are checked first because they
- * vastly outnumber controllers.
- */
-inline auto find_contact_links(entt::handle entity) -> unravel::contact_links*
-{
-    if(!entity)
-    {
-        return nullptr;
-    }
-    if(auto* body = entity.try_get<rigidbody>())
-    {
-        return &body->links;
-    }
-    if(auto* cc = entity.try_get<character_controller>())
-    {
-        return &cc->links;
-    }
-    return nullptr;
-}
 
 #ifdef BULLET_MT
 using dynamics_world_base = btDiscreteDynamicsWorldMt;
@@ -1129,7 +981,32 @@ public:
         moves_.clear();
     }
 
+    /// Whether the steps keep how the bodies moved before their contacts were solved, for get_approach_velocity.
+    void set_keeps_approach(bool keeps)
+    {
+        keeps_approach_ = keeps;
+    }
+
+    /// How fast the place of a body at a point moved as the last step met its contacts, before it solved them.
+    auto get_approach_velocity(const btCollisionObject& object, const btVector3& point) const -> btVector3
+    {
+        const auto index = size_t(object.getWorldArrayIndex());
+        const bool is_kept = btRigidBody::upcast(&object) != nullptr && !object.isStaticObject();
+        if(!is_kept || index >= approach_.size())
+        {
+            return btVector3(0.0f, 0.0f, 0.0f);
+        }
+        const auto& motion = approach_[index];
+        return motion.linear + motion.angular.cross(point - object.getWorldTransform().getOrigin());
+    }
+
 protected:
+    void solveConstraints(btContactSolverInfo& solver_info) override
+    {
+        keep_approach();
+        dynamics_world_base::solveConstraints(solver_info);
+    }
+
     /// Takes the speeds of the kinematic bodies, each from its interpolation pose to its world pose.
     void saveKinematicState(btScalar time_step) override
     {
@@ -1158,6 +1035,31 @@ private:
         btTransform target;
     };
     std::vector<kinematic_move> moves_;
+
+    struct body_motion
+    {
+        btVector3 linear{0.0f, 0.0f, 0.0f};
+        btVector3 angular{0.0f, 0.0f, 0.0f};
+    };
+
+    void keep_approach()
+    {
+        if(!keeps_approach_)
+        {
+            approach_.clear();
+            return;
+        }
+        approach_.resize(size_t(getNumCollisionObjects()));
+        for(int i = 0; i < m_nonStaticRigidBodies.size(); ++i)
+        {
+            const btRigidBody& body = *m_nonStaticRigidBodies[i];
+            approach_[size_t(body.getWorldArrayIndex())] = {body.getLinearVelocity(), body.getAngularVelocity()};
+        }
+    }
+
+    /// By a body's place in the world's list of objects. The places of static bodies hold nothing of theirs.
+    std::vector<body_motion> approach_;
+    bool keeps_approach_{false};
 };
 
 struct world
@@ -1171,20 +1073,7 @@ struct world
     std::shared_ptr<btDefaultCollisionConfiguration> collision_config;
     std::shared_ptr<dynamics_world_t> dynamics_world;
 
-    using contact_store = unravel::contact_graph<contact_manifold>;
-    using contact_slot = contact_store::slot;
-
-    /// Identifies a slot across re-entrant script calls that may have freed it.
-    struct slot_ref
-    {
-        uint32_t slot{unravel::contact_links::npos};
-        uint32_t generation{0};
-    };
-
-    contact_store contacts{&find_contact_links};
-
-    unravel::physics_vector<slot_ref> to_enter;
-    unravel::physics_vector<contact_manifold> to_exit;
+    unravel::contact_events contacts;
 
     /// A terrain's static bodies, one a tile, and the heights their shapes read: Bullet keeps a pointer to them.
     struct terrain_colliders
@@ -1270,356 +1159,239 @@ struct world
         dynamics_world->removeCollisionObject(cc.ghost.get());
     }
 
-    void process_manifold(unravel::script_system& scripting, const contact_manifold& manifold)
+    /// The two sides of a contact, in the order Bullet has them.
+    struct contact_sides
     {
-        switch(manifold.type)
+        entt::handle entity_0;
+        entt::handle entity_1;
+        const btCollisionObject* body_0{};
+        const btCollisionObject* body_1{};
+    };
+
+    /// How the place of a side at a point met the other. A character has no velocity of its own to read.
+    /// @param normal The contact's normal, toward this side.
+    auto get_approach(entt::handle entity,
+                      const btCollisionObject& body,
+                      const btVector3& at,
+                      const math::vec3& normal) const -> unravel::approach_motion
+    {
+        const bool is_character = btGhostObject::upcast(&body) != nullptr;
+        const auto* character = is_character ? entity.try_get<unravel::character_controller_component>() : nullptr;
+        if(character != nullptr)
         {
-            case manifold_type::sensor:
+            return character->get_approach(normal);
+        }
+        const math::vec3 velocity = from_bullet(dynamics_world->get_approach_velocity(body, at));
+        return {velocity, velocity};
+    }
+
+    /// How fast two sides came at each other at a point of their contact (manifold_point::speed).
+    auto get_met_speed(const contact_sides& sides, const btManifoldPoint& touched) const -> float
+    {
+        // Bullet's normal points from body 1 to body 0.
+        const math::vec3 normal = from_bullet(touched.m_normalWorldOnB);
+        return unravel::get_closing_speed(
+            get_approach(sides.entity_0, *sides.body_0, touched.getPositionWorldOnA(), normal),
+            get_approach(sides.entity_1, *sides.body_1, touched.getPositionWorldOnB(), -normal),
+            normal);
+    }
+
+    /// A point of the contact of two bodies, stated from body 0 or from body 1, without its speed.
+    static auto make_contact_point(const btManifoldPoint& touched, bool is_from_body_1) -> unravel::manifold_point
+    {
+        const math::vec3 point_0 = from_bullet(touched.getPositionWorldOnA());
+        const math::vec3 point_1 = from_bullet(touched.getPositionWorldOnB());
+        const math::vec3 normal = from_bullet(touched.m_normalWorldOnB);
+        unravel::manifold_point point;
+        point.a = is_from_body_1 ? point_1 : point_0;
+        point.b = is_from_body_1 ? point_0 : point_1;
+        point.normal_on_a = is_from_body_1 ? normal : -normal;
+        point.normal_on_b = -point.normal_on_a;
+        point.distance = touched.getDistance();
+        point.impulse = touched.getAppliedImpulse();
+        return point;
+    }
+
+    /// Notes what is inside a sensor. The points are where the two overlap: nothing met anything there, at no speed.
+    void note_sensor_visitor(const contact_sides& sides, const btPersistentManifold& manifold, bool is_sensor_body_1)
+    {
+        const auto* visitor = is_sensor_body_1 ? sides.body_0 : sides.body_1;
+        if(visitor->getUserIndex3() == hidden_from_sensors)
+        {
+            return;
+        }
+        auto* points = contacts.touch(is_sensor_body_1 ? sides.entity_1 : sides.entity_0,
+                                      is_sensor_body_1 ? sides.entity_0 : sides.entity_1,
+                                      unravel::contact_kind::sensor);
+        if(points == nullptr)
+        {
+            return;
+        }
+        points->reserve(points->size() + size_t(manifold.getNumContacts()));
+        for(int i = 0; i < manifold.getNumContacts(); ++i)
+        {
+            points->push_back(make_contact_point(manifold.getContactPoint(i), is_sensor_body_1));
+        }
+    }
+
+    /// Notes that two solid bodies touch. Their entities are named in one order whichever body is which, so every
+    /// manifold between them adds its points.
+    void note_collision(const contact_sides& sides, const btPersistentManifold& manifold)
+    {
+        const bool is_from_body_1 = sides.entity_1.entity() < sides.entity_0.entity();
+        auto* points = contacts.touch(is_from_body_1 ? sides.entity_1 : sides.entity_0,
+                                      is_from_body_1 ? sides.entity_0 : sides.entity_1,
+                                      unravel::contact_kind::collision);
+        if(points == nullptr)
+        {
+            return;
+        }
+        points->reserve(points->size() + size_t(manifold.getNumContacts()));
+        for(int i = 0; i < manifold.getNumContacts(); ++i)
+        {
+            const auto& touched = manifold.getContactPoint(i);
+            points->push_back(make_contact_point(touched, is_from_body_1));
+            points->back().speed = get_met_speed(sides, touched);
+        }
+    }
+
+    /// Notes the two sides of a manifold: a sensor hears what is inside it, two sensors hear of each other, and two
+    /// solid bodies hear of their collision.
+    void note_manifold(unravel::ecs& ec, const btPersistentManifold& manifold)
+    {
+        const auto* body_0 = manifold.getBody0();
+        const auto* body_1 = manifold.getBody1();
+        const contact_sides sides{get_entity_from_user_index(ec, body_0->getUserIndex()),
+                                  get_entity_from_user_index(ec, body_1->getUserIndex()),
+                                  body_0,
+                                  body_1};
+        if(!sides.entity_0 || !sides.entity_1 || sides.entity_0 == sides.entity_1)
+        {
+            return;
+        }
+        const bool is_sensor_0 = !body_0->hasContactResponse();
+        const bool is_sensor_1 = !body_1->hasContactResponse();
+        if(is_sensor_0)
+        {
+            note_sensor_visitor(sides, manifold, false);
+        }
+        if(is_sensor_1)
+        {
+            note_sensor_visitor(sides, manifold, true);
+        }
+        if(!is_sensor_0 && !is_sensor_1)
+        {
+            note_collision(sides, manifold);
+        }
+    }
+
+    /// Finds whether a character comes within character_touch_distance of a body, and where, stated from the character.
+    struct character_touch final : btCollisionWorld::ContactResultCallback
+    {
+        character_touch(const world& w, entt::handle self, const btCollisionObject& body, entt::handle met, bool wants)
+            : owner(w)
+            , character(self)
+            , character_body(body)
+            , other(met)
+            , wants_points(wants)
+        {
+            m_closestDistanceThreshold = character_touch_distance;
+        }
+
+        auto addSingleResult(btManifoldPoint& touched,
+                             const btCollisionObjectWrapper* object_0,
+                             int /*part_0*/,
+                             int /*index_0*/,
+                             const btCollisionObjectWrapper* object_1,
+                             int /*part_1*/,
+                             int /*index_1*/) -> btScalar override
+        {
+            // Bullet also hands over points beyond the threshold, up to the shapes' margins.
+            if(touched.getDistance() > character_touch_distance)
             {
-                if(manifold.event == event_type::enter)
-                {
-                    scripting.on_sensor_enter(manifold.a, manifold.b, manifold.contacts);
-                }
-                else
-                {
-                    scripting.on_sensor_exit(manifold.a, manifold.b, manifold.contacts, manifold.reason);
-                }
-
-                break;
+                return 0.0f;
             }
-
-            case manifold_type::collision:
+            is_touching = true;
+            if(wants_points)
             {
-                if(manifold.event == event_type::enter)
-                {
-                    scripting.on_collision_enter(manifold.a, manifold.b, manifold.contacts);
-                }
-                else
-                {
-                    scripting.on_collision_exit(manifold.a, manifold.b, manifold.contacts, manifold.reason);
-                }
-                break;
+                const auto* body_0 = object_0->getCollisionObject();
+                const auto* body_1 = object_1->getCollisionObject();
+                const bool is_body_1 = body_1 == &character_body;
+                const contact_sides sides{is_body_1 ? other : character, is_body_1 ? character : other, body_0, body_1};
+                points.push_back(make_contact_point(touched, is_body_1));
+                points.back().speed = owner.get_met_speed(sides, touched);
             }
+            return 0.0f;
+        }
 
-            default:
+        const world& owner;
+        entt::handle character;
+        const btCollisionObject& character_body;
+        entt::handle other;
+        /// Off for a contact that goes on, whose points are known.
+        bool wants_points{};
+        bool is_touching{false};
+        unravel::physics_vector<unravel::manifold_point, 4> points;
+    };
+
+    /// Notes what a character stands against. The manifolds hold only what it overlaps.
+    void note_character_contacts(unravel::ecs& ec, entt::handle self, btPairCachingGhostObject& ghost)
+    {
+        constexpr auto kind = unravel::contact_kind::collision;
+        using pair_state = unravel::contact_events::pair_state;
+        for(int i = 0; i < ghost.getNumOverlappingObjects(); ++i)
+        {
+            auto* body = ghost.getOverlappingObject(i);
+            const auto other = get_entity_from_user_index(ec, body->getUserIndex());
+            if(!other || other == self || !body->hasContactResponse() || !contacts.is_heard(self, other, kind))
             {
-                break;
+                continue;
             }
-        }
-    }
-
-    // --- contact graph -----------------------------------------------------------
-
-    /**
-     * @brief Finds an existing slot for a pair by walking one participant's list.
-     *
-     * Sensor pairs are directional (the sensor is always `a`, and two overlapping
-     * sensors report each other independently). Collision pairs are matched unordered,
-     * because Bullet is free to present body0/body1 either way across manifold rebuilds.
-     */
-    auto find_slot_for_pair(entt::handle a, entt::handle b, manifold_type type) -> uint32_t
-    {
-        return contacts.visit(a,
-                              [&](uint32_t, const contact_slot& slot)
-                              {
-                                  if(slot.payload.type != type)
-                                  {
-                                      return false;
-                                  }
-                                  if(type == manifold_type::sensor)
-                                  {
-                                      return slot.a == a && slot.b == b;
-                                  }
-                                  return (slot.a == a && slot.b == b) || (slot.a == b && slot.b == a);
-                              });
-    }
-
-    /**
-     * @brief Drops every pair involving an entity, reporting the ones that were owed.
-     *
-     * Detach-then-notify: the graph is made fully consistent BEFORE any script runs, so
-     * a callback that destroys further entities re-enters with `flush_pending == 0` on
-     * this body and can neither observe nor re-emit what is being reported here.
-     *
-     * @param reason Stated relative to @p entity, which is the side going away.
-     * @param notify False during teardown, where the exits are noise or have already
-     *               been reported by the pre-destroy phase.
-     */
-    void release_contacts_for(entt::handle entity, unravel::contact_end_reason reason, bool notify)
-    {
-        auto* links = find_contact_links(entity);
-        if(links == nullptr || links->head == unravel::contact_links::npos)
-        {
-            return;
-        }
-
-        const bool wants_events = notify && links->flush_pending != 0;
-
-        unravel::physics_vector<contact_manifold, 8> pending;
-        if(wants_events)
-        {
-            pending.reserve(links->flush_pending);
-        }
-
-        contacts.visit(entity,
-                       [&](uint32_t id, contact_slot& slot)
-                       {
-                           // An enter that never reached script code must not be
-                           // answered with an exit; as far as gameplay is concerned
-                           // that pair never happened.
-                           if(wants_events && slot.flush_on_destroy && slot.enter_dispatched)
-                           {
-                               // Moved, not copied: the slot is erased two lines down.
-                               pending.push_back(std::move(slot.payload));
-
-                               auto& cm = pending.back();
-                               cm.event = event_type::exit;
-                               // process_manifold states the reason relative to `a`.
-                               cm.reason = (slot.a == entity) ? reason : unravel::mirror_contact_end_reason(reason);
-                           }
-
-                           contacts.erase(id);
-                           return false;
-                       });
-
-        if(pending.empty())
-        {
-            return;
-        }
-
-        auto& ctx = unravel::engine::context();
-        auto& scripting = ctx.get_cached<unravel::script_system>();
-        for(const auto& cm : pending)
-        {
-            process_manifold(scripting, cm);
-        }
-    }
-
-    /**
-     * @brief Re-applies the contact policy to a body's existing pairs.
-     *
-     * The policy is latched per pair at insert so the hot paths never read a component.
-     * Changing the flags at runtime therefore has to walk that one body's list - O(k),
-     * and only when the dirty flag says the flags actually moved. Pairs that are no
-     * longer tracked at all are dropped silently; pairs that become trackable are
-     * picked up by touch_pair on the next step, which re-tests the gate anyway.
-     */
-    void refresh_contact_policy_for(entt::handle entity)
-    {
-        contacts.visit(entity,
-                       [&](uint32_t id, contact_slot& slot)
-                       {
-                           const auto flags = effective_contact_flags(slot.a, slot.b, slot.payload.type);
-
-                           if(!should_track_contact(flags, slot.payload.type))
-                           {
-                               contacts.erase(id);
-                           }
-                           else
-                           {
-                               contacts.set_flush_on_destroy(id, should_flush_on_destroy(flags, slot.payload.type));
-                           }
-
-                           return false;
-                       });
-    }
-
-    void clear_contacts()
-    {
-        contacts.clear();
-        to_enter.clear();
-        to_exit.clear();
-    }
-
-    static void copy_manifold_points(btPersistentManifold* m,
-                                     std::vector<unravel::manifold_point>& out,
-                                     bool swap_sides)
-    {
-        const int count = m->getNumContacts();
-        out.clear();
-        out.reserve(static_cast<size_t>(count));
-
-        for(int j = 0; j < count; ++j)
-        {
-            const auto& p = m->getContactPoint(j);
-
-            unravel::manifold_point mp;
-            if(swap_sides)
+            const auto state = contacts.get_state(self, other, kind);
+            if(state == pair_state::noted)
             {
-                mp.a = from_bullet(p.getPositionWorldOnB());
-                mp.b = from_bullet(p.getPositionWorldOnA());
-                mp.normal_on_a = from_bullet(p.m_normalWorldOnB);
-                mp.normal_on_b = -mp.normal_on_a;
+                continue;
             }
-            else
+            character_touch found(*this, self, ghost, other, state == pair_state::apart);
+            dynamics_world->contactPairTest(&ghost, body, found);
+            auto* points = found.is_touching ? contacts.touch(self, other, kind) : nullptr;
+            if(points != nullptr)
             {
-                mp.a = from_bullet(p.getPositionWorldOnA());
-                mp.b = from_bullet(p.getPositionWorldOnB());
-                mp.normal_on_b = from_bullet(p.m_normalWorldOnB);
-                mp.normal_on_a = -mp.normal_on_b;
+                points->assign(found.points.begin(), found.points.end());
             }
-            mp.impulse = p.getAppliedImpulse();
-            mp.distance = p.getDistance();
-
-            out.push_back(mp);
         }
     }
 
-    /**
-     * @brief Marks a pair as still touching, inserting and queueing it when it is new.
-     *
-     * Points are captured once, when the pair is created. Both natural and synthesized
-     * exits therefore report the geometry of the moment the overlap began; refreshing
-     * every pair every step would add a copy to the hot path for data almost nobody
-     * reads.
-     */
-    void touch_pair(btPersistentManifold* m, entt::handle a, entt::handle b, manifold_type type, bool swap_sides)
-    {
-        // Cheapest gate first: one or two sparse-set probes and out. A pile of
-        // unscripted debris never reaches the graph at all, so it costs no slots, no
-        // contact-point buffers and no per-step diffing. If a listener disappears from
-        // an already-tracked pair, skipping the refresh here lets the next sweep expire
-        // the slot.
-        if(!has_contact_listener(a, b, type))
-        {
-            return;
-        }
-
-        const uint32_t existing = find_slot_for_pair(a, b, type);
-        if(existing != unravel::contact_links::npos)
-        {
-            contacts.get(existing).seen_stamp = contacts.stamp();
-            return;
-        }
-
-        const auto flags = effective_contact_flags(a, b, type);
-        if(!should_track_contact(flags, type))
-        {
-            return;
-        }
-
-        const uint32_t id = contacts.insert(a, b, should_flush_on_destroy(flags, type));
-        if(id == unravel::contact_links::npos)
-        {
-            return;
-        }
-
-        auto& slot = contacts.get(id);
-        slot.payload.type = type;
-        slot.payload.event = event_type::enter;
-        slot.payload.reason = unravel::contact_end_reason::separated;
-        slot.payload.a = a;
-        slot.payload.b = b;
-        copy_manifold_points(m, slot.payload.contacts, swap_sides);
-
-        to_enter.push_back(slot_ref{id, slot.generation});
-    }
-
-    void process_manifolds()
+    /// Reports the contacts that began and ended in the last step.
+    void report_contacts(unravel::ecs& ec)
     {
         APP_SCOPE_PERF("Physics/Bullet/Process Manifolds");
-        auto& ctx = unravel::engine::context();
-        auto& scripting = ctx.get_cached<unravel::script_system>();
-        auto& ec = ctx.get_cached<unravel::ecs>();
-
-        auto* dispatcher = dynamics_world->getDispatcher();
-        const int nm = dispatcher->getNumManifolds();
-
-        // Opening a step is a counter bump. Pairs seen during it record the stamp;
-        // anything still carrying an older one has separated. Replaces a full pass over
-        // every live contact just to clear a flag.
-        const uint32_t stamp = contacts.advance_stamp();
-
-        to_enter.clear();
-        to_exit.clear();
-
-        // Nothing in the scene can receive a contact callback, so there is nothing to
-        // fold in. Existing pairs still expire below, which drains the graph.
-        auto& registry = *ec.get_scene().registry;
-        const bool any_listeners = !registry.storage<unravel::script_component>().empty();
-
-        // Phase 1: fold every current manifold into the graph.
-        for(int i = 0; any_listeners && i < nm; ++i)
+        const bool are_collisions_heard = contacts.may_anyone_hear(unravel::contact_kind::collision);
+        contacts.begin_step();
+        if(are_collisions_heard || contacts.may_anyone_hear(unravel::contact_kind::sensor))
         {
-            auto* m = dispatcher->getManifoldByIndexInternal(i);
-            if(m->getNumContacts() == 0)
+            auto* manifolds = dynamics_world->getDispatcher();
+            for(int i = 0; i < manifolds->getNumManifolds(); ++i)
             {
-                continue;
-            }
-
-            const auto* obj_a = m->getBody0();
-            const auto* obj_b = m->getBody1();
-            const bool is_sensor_a = (obj_a->getCollisionFlags() & btCollisionObject::CF_NO_CONTACT_RESPONSE) != 0;
-            const bool is_sensor_b = (obj_b->getCollisionFlags() & btCollisionObject::CF_NO_CONTACT_RESPONSE) != 0;
-
-            auto entity_a = get_entity_from_user_index(ec, obj_a->getUserIndex());
-            auto entity_b = get_entity_from_user_index(ec, obj_b->getUserIndex());
-            if(!entity_a || !entity_b)
-            {
-                continue;
-            }
-
-            if(is_sensor_a || is_sensor_b)
-            {
-                // Sensor pairs are directional - the sensor is always the `a` side,
-                // and two overlapping sensors each report the other.
-                if(is_sensor_a)
+                const auto* manifold = manifolds->getManifoldByIndexInternal(i);
+                if(manifold->getNumContacts() != 0)
                 {
-                    touch_pair(m, entity_a, entity_b, manifold_type::sensor, false);
+                    note_manifold(ec, *manifold);
                 }
-                if(is_sensor_b)
+            }
+        }
+        if(are_collisions_heard)
+        {
+            ec.get_scene().registry->view<character_controller>().each(
+                [&](auto entity, auto&& cc)
                 {
-                    touch_pair(m, entity_b, entity_a, manifold_type::sensor, true);
-                }
-                continue;
-            }
-
-            touch_pair(m, entity_a, entity_b, manifold_type::collision, false);
+                    if(cc.ghost)
+                    {
+                        note_character_contacts(ec, ec.get_scene().create_handle(entity), *cc.ghost);
+                    }
+                });
         }
-
-        // Phase 2: whatever was not seen has separated. Walking backwards keeps the
-        // swap-and-pop inside contact_graph::erase from skipping an entry.
-        const auto& live = contacts.live();
-        for(size_t i = live.size(); i != 0; --i)
-        {
-            const uint32_t id = live[i - 1];
-            auto& slot = contacts.get(id);
-            if(slot.seen_stamp == stamp)
-            {
-                continue;
-            }
-
-            if(slot.enter_dispatched)
-            {
-                // Moved, not copied: the slot is freed on the next line, so its contact
-                // buffer can be handed over instead of duplicated.
-                to_exit.push_back(std::move(slot.payload));
-                to_exit.back().event = event_type::exit;
-                to_exit.back().reason = unravel::contact_end_reason::separated;
-            }
-
-            contacts.erase(id);
-        }
-
-        // Phase 3: dispatch. Script code called here may destroy entities, which frees
-        // slots via release_contacts_for, so every queued enter is revalidated against
-        // the slot generation before use. Exits carry their own copy and cannot dangle.
-        for(const auto& ref : to_enter)
-        {
-            if(!contacts.is_live(ref.slot, ref.generation))
-            {
-                continue;
-            }
-
-            auto& slot = contacts.get(ref.slot);
-            slot.enter_dispatched = true;
-            process_manifold(scripting, slot.payload);
-        }
-
-        for(const auto& cm : to_exit)
-        {
-            process_manifold(scripting, cm);
-        }
+        contacts.end_step();
     }
 
     void simulate(btScalar dt, btScalar fixed_time_step = 1.0 / 60.0, int max_subs_steps = 10)
@@ -2640,7 +2412,7 @@ void destroy_phyisics_body(bullet::world& world, entt::handle entity, bool from_
         // dropping the event, so it takes the same path.
         const bool notify = !scene::is_destroy_suppressed();
 
-        world.release_contacts_for(entity, unravel::contact_end_reason::other_disabled, notify);
+        world.contacts.release(entity, unravel::contact_end_reason::other_disabled, notify);
 
         if(body->internal)
         {
@@ -2693,7 +2465,7 @@ void sync_physics_body(bullet::world& world, physics_component& comp, bool force
 
             if(comp.is_property_dirty(physics_property::contact_events))
             {
-                world.refresh_contact_policy_for(owner);
+                world.contacts.refresh_policy(owner);
             }
 
             if(comp.is_property_dirty(physics_property::constraints))
@@ -2999,7 +2771,7 @@ void destroy_character_controller_body(bullet::world& world,
         // reported them. See destroy_phyisics_body.
         const bool notify = !scene::is_destroy_suppressed();
 
-        world.release_contacts_for(entity, unravel::contact_end_reason::other_disabled, notify);
+        world.contacts.release(entity, unravel::contact_end_reason::other_disabled, notify);
 
         cc->pending_displacement = math::vec3{0.0f};
         if(cc->controller)
@@ -3441,6 +3213,10 @@ void finish_character_step(bullet::world& world,
     cc.jump_drift = grounded ? math::vec3{0.0f} : cc.jump_drift * damping_factor;
     add_kept_velocity(cc, comp.get_kept_velocity(grounded));
     comp.set_ground(grounded, grounded ? find_character_ground(world, comp, cc) : character_ground{});
+    if(grounded)
+    {
+        comp.meet_surface(comp.get_ground_normal(), comp.get_ground_velocity());
+    }
 }
 
 /// Gives a character a speed of its own. The controller takes only the vertical part: it would stop a sideways one at
@@ -3467,6 +3243,7 @@ auto to_physics_cc(bullet::world& world,
     }
     // Flush pending Move() once for this fixed step (before simulate).
     cc->step_move = cc->pending_displacement + (cc->jump_drift + comp.get_knockback()) * dt;
+    const float rise = cc->controller->getLinearVelocity().y();
     cc->controller->setWalkDirection(bullet::to_bullet(cc->step_move));
     cc->pending_displacement = math::vec3{0.0f};
     const bool is_placed = transform_dirty || cc_dirty;
@@ -3477,6 +3254,7 @@ auto to_physics_cc(bullet::world& world,
         btTransform bt_trans(bullet::to_bullet(q), bullet::to_bullet(p + comp.get_center()));
         cc->ghost->setWorldTransform(bt_trans);
     }
+    comp.add_approach(cc->step_move / dt, comp.get_ride().step_move / dt + math::vec3{0.0f, rise, 0.0f});
     // The sync has placed the ground where the step takes it.
     carry_along(world, comp, *cc);
     cc->step_start = bullet::from_bullet(cc->ghost->getWorldTransform().getOrigin());
@@ -3649,6 +3427,35 @@ void bullet_backend::on_destroy_bullet_rigidbody_component(entt::registry& r, en
     }
 }
 
+namespace
+{
+/// Wakes the dynamic bodies touching @p going: Bullet leaves a body asleep when what holds it goes, where Box3D wakes
+/// it. Bodies near one that do not touch it sleep on.
+void wake_bodies_touching(btDynamicsWorld& world, std::vector<const btCollisionObject*> going)
+{
+    std::sort(going.begin(), going.end());
+    auto* dispatcher = world.getDispatcher();
+    for(int index = 0; index < dispatcher->getNumManifolds(); ++index)
+    {
+        const auto* manifold = dispatcher->getManifoldByIndexInternal(index);
+        if(manifold->getNumContacts() == 0)
+        {
+            continue;
+        }
+        for(const auto& [held, other] : {std::make_pair(manifold->getBody0(), manifold->getBody1()),
+                                         std::make_pair(manifold->getBody1(), manifold->getBody0())})
+        {
+            if(std::binary_search(going.begin(), going.end(), held) && !other->isStaticOrKinematicObject())
+            {
+                // Bullet hands a manifold's bodies out as const; waking one changes only its activation.
+                const_cast<btCollisionObject*>(other)->activate(true);
+            }
+        }
+    }
+}
+
+} // namespace
+
 void bullet_backend::set_terrain_colliders(entt::handle entity, const physical_terrain& terrain)
 {
     remove_terrain_colliders(entity);
@@ -3706,6 +3513,7 @@ void bullet_backend::set_terrain_colliders(entt::handle entity, const physical_t
             body->setUserIndex2(bullet::encode_combine_modes(material.friction_combine, material.restitution_combine));
             body->setWorldTransform(btTransform(btQuaternion::getIdentity(), bullet::to_bullet(centre)));
             body->setUserIndex(int(entity.entity()));
+            body->setUserIndex3(bullet::hidden_from_sensors);
             body->setUserPointer(world);
             world->dynamics_world->addRigidBody(body.get(), group, -1);
             colliders.shapes.push_back(std::move(shape));
@@ -3726,8 +3534,12 @@ void bullet_backend::remove_terrain_colliders(entt::handle entity)
     {
         return;
     }
-    // Pairs with the terrain end with its bodies; teardown owes no exits for them.
-    world->release_contacts_for(entity, contact_end_reason::self_destroyed, false);
+    std::vector<const btCollisionObject*> going;
+    for(const auto& body : found->second.bodies)
+    {
+        going.push_back(body.get());
+    }
+    wake_bodies_touching(*world->dynamics_world, std::move(going));
     for(const auto& body : found->second.bodies)
     {
         world->dynamics_world->removeRigidBody(body.get());
@@ -3851,30 +3663,6 @@ namespace
 /// The plant bodies of a Foliage component, by plant id.
 using foliage_plants = std::unordered_map<uint32_t, bullet::world::foliage_collider>;
 
-/// Wakes the dynamic bodies touching @p going (sorted): Bullet leaves a body asleep when what holds it goes, where Box3D
-/// wakes it. Bodies near a plant that do not touch it sleep on.
-void wake_bodies_touching(btDynamicsWorld& world, const std::vector<const btCollisionObject*>& going)
-{
-    auto* dispatcher = world.getDispatcher();
-    for(int index = 0; index < dispatcher->getNumManifolds(); ++index)
-    {
-        const auto* manifold = dispatcher->getManifoldByIndexInternal(index);
-        if(manifold->getNumContacts() == 0)
-        {
-            continue;
-        }
-        for(const auto& [plant, other] : {std::make_pair(manifold->getBody0(), manifold->getBody1()),
-                                          std::make_pair(manifold->getBody1(), manifold->getBody0())})
-        {
-            if(std::binary_search(going.begin(), going.end(), plant) && !other->isStaticOrKinematicObject())
-            {
-                // Bullet hands a manifold's bodies out as const; waking one changes only its activation.
-                const_cast<btCollisionObject*>(other)->activate(true);
-            }
-        }
-    }
-}
-
 /// Takes the bodies of the plants @p removed (by id) of @p plants out of @p world, waking what rested on them.
 void remove_plant_bodies(bullet::world& world, foliage_plants& plants, const std::vector<uint32_t>& removed)
 {
@@ -3890,8 +3678,7 @@ void remove_plant_bodies(bullet::world& world, foliage_plants& plants, const std
     {
         return;
     }
-    std::sort(going.begin(), going.end());
-    wake_bodies_touching(*world.dynamics_world, going);
+    wake_bodies_touching(*world.dynamics_world, std::move(going));
     for(const uint32_t id : removed)
     {
         if(const auto found = plants.find(id); found != plants.end())
@@ -3931,6 +3718,7 @@ auto make_plant_body(bullet::world& world, entt::handle entity, const physical_f
     body->setUserIndex2(bullet::encode_combine_modes(surface.friction_combine, surface.restitution_combine));
     body->setWorldTransform(plant * local);
     body->setUserIndex(int(entity.entity()));
+    body->setUserIndex3(bullet::hidden_from_sensors);
     body->setUserPointer(&world);
     world.dynamics_world->addRigidBody(body.get(), group, -1);
     wake_bodies_around(*world.dynamics_world, *body);
@@ -3976,9 +3764,6 @@ void bullet_backend::remove_foliage_colliders(entt::handle entity)
     {
         return;
     }
-    // The contact graph tracks a pair only between entities that both have a body (find_contact_links): a Foliage
-    // entity has none of its own, so no pair with its plants is owed an exit. On an entity that has a body, its pairs end
-    // at the next step, or by the destroy funnel when the entity is destroyed.
     std::vector<uint32_t> every;
     for(const auto& plant : found->second)
     {
@@ -4099,28 +3884,6 @@ void bullet_backend::set_character_linear_velocity(character_controller_componen
     comp.replace_velocity(velocity);
 }
 
-void bullet_backend::on_pre_destroy_entity(entt::registry& r, entt::entity e)
-{
-    auto world = r.ctx().find<bullet::world>();
-    if(world == nullptr)
-    {
-        return;
-    }
-
-    entt::handle entity(r, e);
-
-    // The fast path the whole design exists to protect. A body with no tracked pairs,
-    // or whose pairs all opted out of exit-on-destroy, leaves after one compare - no
-    // graph walk, no component reads, no allocation.
-    auto* links = bullet::find_contact_links(entity);
-    if(links == nullptr || links->flush_pending == 0)
-    {
-        return;
-    }
-
-    world->release_contacts_for(entity, contact_end_reason::other_destroyed, true);
-}
-
 void bullet_backend::on_create_active_component(entt::registry& r, entt::entity e)
 {
     auto world = r.ctx().find<bullet::world>();
@@ -4161,7 +3924,7 @@ void bullet_backend::on_destroy_active_component(entt::registry& r, entt::entity
         // it is raised only for the duration of entt::registry::destroy, and script
         // code must not run from in there.
         const bool notify = !scene::is_destroy_suppressed();
-        world->release_contacts_for(entity, contact_end_reason::other_disabled, notify);
+        world->contacts.release(entity, contact_end_reason::other_disabled, notify);
 
         auto body = entity.try_get<bullet::rigidbody>();
         if(body)
@@ -4571,7 +4334,8 @@ void bullet_backend::on_destroy_destructible_component(entt::registry& r, entt::
 {
     if(auto* world = r.ctx().find<bullet::world>())
     {
-        world->release_contacts_for(entt::handle(r, e), contact_end_reason::other_disabled, !scene::is_destroy_suppressed());
+        const bool notify = !scene::is_destroy_suppressed();
+        world->contacts.release(entt::handle(r, e), contact_end_reason::other_disabled, notify);
         remove_bullet_destructible(*world, e);
     }
 }
@@ -4773,15 +4537,12 @@ void bullet_backend::on_play_begin(rtti::context& ctx)
     auto& registry = *scn.registry;
 
     auto& world = registry.ctx().emplace<bullet::world>(bullet::create_dynamics_world());
+    world.contacts.start(registry, get_contact_listener());
 
     registry.on_destroy<bullet::rigidbody>().connect<&on_destroy_bullet_rigidbody_component>();
     registry.on_destroy<bullet::character_controller>().connect<&on_destroy_bullet_cc_component>();
     registry.on_construct<active_component>().connect<&on_create_active_component>();
     registry.on_destroy<active_component>().connect<&on_destroy_active_component>();
-
-    // Connected only for the duration of play, so scene::destroy_entity finds an empty
-    // signal in edit mode and skips its subtree walk entirely.
-    on_pre_destroy(registry).connect<&on_pre_destroy_entity>();
 
     registry.view<physics_component>().each(
         [&](auto e, auto&& comp)
@@ -4822,8 +4583,8 @@ void bullet_backend::on_play_end(rtti::context& ctx)
     auto& world = registry.ctx().get<bullet::world>();
 
     // Drop the whole graph before the bodies go. Play end is a bulk teardown, so no
-    // exits are owed, and clearing first keeps the per-body destroy assert honest.
-    world.clear_contacts();
+    // exits are owed.
+    world.contacts.stop();
 
     registry.view<character_controller_component>().each(
         [&](auto e, auto&& comp)
@@ -4836,7 +4597,6 @@ void bullet_backend::on_play_end(rtti::context& ctx)
             bullet::destroy_phyisics_body(world, comp.get_owner(), true);
         });
 
-    on_pre_destroy(registry).disconnect<&on_pre_destroy_entity>();
     registry.on_construct<active_component>().disconnect<&on_create_active_component>();
     registry.on_destroy<active_component>().disconnect<&on_destroy_active_component>();
     registry.on_destroy<bullet::character_controller>().disconnect<&on_destroy_bullet_cc_component>();
@@ -4933,6 +4693,8 @@ void bullet_backend::simulate(delta_t step_dt)
         }
     }
 
+    world.dynamics_world->set_keeps_approach(world.contacts.may_anyone_hear(contact_kind::collision));
+
     const float dt = step_dt.count();
     world.simulate(dt, dt, 1);
     registry.view<character_controller_component, bullet::character_controller, active_component>().each(
@@ -4966,7 +4728,7 @@ void bullet_backend::dispatch_contacts(rtti::context& ctx)
     auto& ec = ctx.get_cached<ecs>();
     auto& registry = *ec.get_scene().registry;
     auto& world = registry.ctx().get<bullet::world>();
-    world.process_manifolds();
+    world.report_contacts(ec);
 }
 
 void bullet_backend::draw_system_gizmos(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd)

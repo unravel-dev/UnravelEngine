@@ -107,6 +107,34 @@ auto terrain_component::sample_layer(const math::vec3& position) const -> hpp::o
     return data_->sample_layer(math::vec2(position.x - origin.x, position.z - origin.z));
 }
 
+auto terrain_component::get_layer_physics_material(uint32_t layer) const -> const asset_handle<physics_material>&
+{
+    // The handle says whether a material is set: get() hands out an empty one for none.
+    const bool has_own = layer < layers_.size() && layers_[layer].physics;
+    return has_own ? layers_[layer].physics : physics_material_;
+}
+
+auto terrain_component::get_layer_surfaces() const -> std::vector<physics_material>
+{
+    const bool any_own = std::any_of(layers_.begin(),
+                                     layers_.end(),
+                                     [](const terrain_layer& layer)
+                                     {
+                                         return layer.physics.is_valid();
+                                     });
+    if(!any_own)
+    {
+        return {};
+    }
+    std::vector<physics_material> surfaces;
+    surfaces.reserve(layers_.size());
+    for(uint32_t layer = 0; layer < uint32_t(layers_.size()); ++layer)
+    {
+        surfaces.push_back(*get_layer_physics_material(layer).get());
+    }
+    return surfaces;
+}
+
 auto terrain_component::sample_normal(const math::vec3& position) const -> math::vec3
 {
     if(!data_)

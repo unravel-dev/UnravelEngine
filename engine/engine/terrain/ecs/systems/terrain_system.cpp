@@ -61,30 +61,6 @@ auto get_collider_signature(const physical_terrain& terrain, uint32_t layers) ->
     }
     return signature != 0 ? signature : 1;
 }
-
-/// Per layer of @p layers, its physics material, @p fallback for one without; empty when none has its own.
-auto make_layer_materials(const std::vector<terrain_layer>& layers, const physics_material& fallback)
-    -> std::vector<physics_material>
-{
-    const bool any_own = std::any_of(layers.begin(),
-                                     layers.end(),
-                                     [](const terrain_layer& layer)
-                                     {
-                                         return layer.physics.get() != nullptr;
-                                     });
-    if(!any_own)
-    {
-        return {};
-    }
-    std::vector<physics_material> materials;
-    materials.reserve(layers.size());
-    for(const auto& layer : layers)
-    {
-        const auto own = layer.physics.get();
-        materials.push_back(own ? *own : fallback);
-    }
-    return materials;
-}
 } // namespace
 
 auto terrain_system::find_terrain_near(entt::registry& registry, const math::vec3& at) -> const terrain_component*
@@ -333,7 +309,7 @@ void terrain_system::sync_colliders(rtti::context& ctx, terrain_component& terra
         {
             terrain_body.material = *material;
         }
-        terrain_body.layer_materials = make_layer_materials(terrain.get_layers(), terrain_body.material);
+        terrain_body.layer_materials = terrain.get_layer_surfaces();
         const uint32_t layers = owner.all_of<layer_component>() ? owner.get<layer_component>().layers.mask : 0u;
         wanted = get_collider_signature(terrain_body, layers);
     }

@@ -13,6 +13,7 @@
  */
 
 #include "../tests.h"
+#include "contact_recorder.h"
 
 #include <engine/assets/asset_manager.h>
 #include <engine/engine.h>
@@ -27,6 +28,7 @@
 #include <engine/physics/ecs/systems/kinematic_steps.h>
 #include <engine/physics/ecs/systems/physics_system.h>
 #include <engine/physics/physics_types.h>
+#include <engine/physics/surface_material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/settings/settings.h>
 #include <graphics/vertex_decl.h>
@@ -3995,6 +3997,353 @@ void run_backend_parity_tests(rtti::context& ctx, physics_backend_type backend)
     test_kinematic_bodies_are_placed(ctx, backend);
 }
 
+/// A crate that falls on a plate is one contact, told to whoever hears either of them: where the two touch, which way
+/// each surface faces, how fast they came at each other and the push that stopped them. It ends as the crate leaves.
+void test_a_landing_is_reported(rtti::context& ctx, physics_backend_type backend, bool is_crate_heard)
+{
+    std::printf("test_a_landing_is_reported\n");
+    const std::string name = backend_name(backend) + (is_crate_heard ? ", the crate hears: " : ", the ground hears: ");
+    contact_recorder heard;
+    sim_fixture fx(ctx, backend);
+    fx.backend->set_contact_listener(heard);
+    auto ground = fx.spawn_ground();
+    auto crate = fx.spawn_box("crate", {0.0f, 2.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+    auto bystander = fx.spawn_box("bystander", {5.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+    heard.hear(is_crate_heard ? crate : ground);
+    fx.begin();
+    fx.step(settle_steps);
+
+    // Bullet pushes a crate that sank into the ground back out, which can lift it off once more.
+    const auto landings = heard.find(crate, ground, false);
+    const int hops = heard.count_ended(crate, ground);
+    check(int(landings.size()) == 1 + hops && hops <= (backend == physics_backend_type::box3d ? 0 : 1),
+          name + "a crate that lands and rests is in one contact that goes on");
+    check(hops == 0 || contact_recorder::get_speed(landings.back()) < 1.0f, name + "and a hop is no second impact");
+    check_eq(heard.count_begun(bystander, ground), is_crate_heard ? 0 : 1, name + "a pair nobody hears is silent");
+    if(!landings.empty())
+    {
+        const auto& landing = landings.front();
+        check(landing.kind == contact_kind::collision && !landing.points.empty(), name + "a collision with points");
+        // Two metres of fall.
+        check_near(contact_recorder::get_speed(landing), std::sqrt(2.0f * 9.81f * 2.0f), 0.4f,
+                   name + "its speed is the one the crate fell at");
+        float impulse = 0.0f;
+        bool are_placed = true;
+        for(const auto& point : landing.points)
+        {
+            impulse += point.impulse;
+            const auto& on_crate = landing.a == crate ? point.normal_on_a : point.normal_on_b;
+            const auto& on_ground = landing.a == crate ? point.normal_on_b : point.normal_on_a;
+            const bool is_between = std::abs(point.a.y) < 0.2f && std::abs(point.a.x) < 0.6f;
+            are_placed = are_placed && is_between && on_crate.y < -0.99f && on_ground.y > 0.99f;
+        }
+        check(are_placed, name + "the points lie between the two, each side's normal pointing at the other");
+        check(landing.points.front().impulse > 0.0f, name + "the first one took part in stopping it");
+        check(impulse > 3.0f, name + "the impulse is what stopped the crate");
+    }
+
+    crate.get<transform_component>().set_position_global({0.0f, 10.0f, 0.0f});
+    fx.step(2);
+    const auto partings = heard.find(crate, ground, true);
+    check_eq(int(partings.size()), 1 + hops, name + "taking the crate away ends the contact");
+    check(!partings.empty() && partings.back().reason == contact_end_reason::separated, name + "as separated");
+}
+
+/// Touching is no impact: a crate that already stands on the ground, or is slid along a wall, meets it at no speed.
+void test_a_gentle_touch_has_no_speed(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_gentle_touch_has_no_speed\n");
+    const std::string name = backend_name(backend) + ": ";
+    contact_recorder heard;
+    sim_fixture fx(ctx, backend);
+    fx.backend->set_contact_listener(heard);
+    auto ground = fx.spawn_ground();
+    auto standing = fx.spawn_box("standing", {0.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+    heard.hear(standing);
+    fx.begin();
+    fx.step(30);
+    const auto touches = heard.find(standing, ground, false);
+    check_eq(int(touches.size()), 1, name + "a crate standing on the ground touches it once");
+    check(!touches.empty() && contact_recorder::get_speed(touches.front()) < 0.3f, name + "at no speed to speak of");
+}
+
+/// A character meets what it lands on at its fall and what it walks into at its walk, whichever side hears of it.
+void test_a_character_tells_how_hard_it_hits(rtti::context& ctx, physics_backend_type backend, bool is_character_heard)
+{
+    std::printf("test_a_character_tells_how_hard_it_hits\n");
+    const std::string name =
+        backend_name(backend) + (is_character_heard ? ", the character hears: " : ", the scene hears: ");
+    contact_recorder heard;
+    sim_fixture fx(ctx, backend);
+    fx.backend->set_contact_listener(heard);
+    auto ground = fx.spawn_ground();
+    auto wall = fx.spawn_box("wall", {4.0f, 2.0f, 0.0f}, {1.0f, 4.0f, 4.0f}, rigidbody_type::static_body);
+    auto hero = fx.spawn_character("hero", {0.0f, 3.0f, 0.0f});
+    if(is_character_heard)
+    {
+        heard.hear(hero);
+    }
+    else
+    {
+        heard.hear(ground);
+        heard.hear(wall);
+    }
+    fx.begin();
+    fx.step(120);
+    const auto landings = heard.find(hero, ground, false);
+    check_eq(int(landings.size()), 1, name + "a landing is one contact");
+    if(!landings.empty())
+    {
+        // Two metres of fall.
+        check_near(contact_recorder::get_speed(landings.front()), std::sqrt(2.0f * 9.81f * 2.0f), 0.6f,
+                   name + "at the speed the character fell at");
+    }
+
+    const float walk_speed = 4.0f;
+    auto& cc = hero.get<character_controller_component>();
+    for(int i = 0; i < 90; ++i)
+    {
+        fx.backend->move_character(cc, {walk_speed * step_seconds, 0.0f, 0.0f});
+        fx.step(1);
+    }
+    const auto hits = heard.find(hero, wall, false);
+    check_eq(int(hits.size()), 1, name + "a wall walked into is one contact");
+    check(!hits.empty() && std::abs(contact_recorder::get_speed(hits.front()) - walk_speed) < 0.3f,
+          name + "at the speed the character walked at");
+    check_eq(heard.count_begun(hero, ground), 1, name + "walking on is no new contact with the ground");
+}
+
+/// A character that stands still is hit at the speed of what flies at it, whichever side hears of it.
+void test_a_character_is_told_how_hard_it_is_hit(rtti::context& ctx,
+                                                 physics_backend_type backend,
+                                                 bool is_character_heard)
+{
+    std::printf("test_a_character_is_told_how_hard_it_is_hit\n");
+    const std::string name =
+        backend_name(backend) + (is_character_heard ? ", the character hears: " : ", the crate hears: ");
+    contact_recorder heard;
+    sim_fixture fx(ctx, backend);
+    fx.backend->set_contact_listener(heard);
+    fx.spawn_box("ground", {0.0f, -0.5f, 0.0f}, {40.0f, 1.0f, 100.0f}, rigidbody_type::static_body);
+    // Each crate is a little closer than the one before, so they arrive at every part of a step.
+    std::vector<std::pair<entt::handle, entt::handle>> pairs;
+    for(int i = 0; i < 24; ++i)
+    {
+        const float z = -36.0f + 3.0f * float(i);
+        auto hero = fx.spawn_character("hero", {0.0f, 1.1f, z});
+        auto crate = fx.spawn_box("crate", {-4.0f + 0.01f * float(i), 1.2f, z}, {0.5f, 0.5f, 0.5f},
+                                  rigidbody_type::dynamic);
+        crate.get<physics_component>().set_is_using_gravity(false);
+        heard.hear(is_character_heard ? hero : crate);
+        pairs.emplace_back(hero, crate);
+    }
+    fx.begin();
+    fx.step(20);
+    const float speed = 10.0f;
+    for(const auto& [hero, crate] : pairs)
+    {
+        fx.backend->apply_force(crate.get<physics_component>(), {speed, 0.0f, 0.0f}, force_mode::velocity_change);
+    }
+    fx.step(60);
+    int met = 0;
+    float slowest = speed;
+    float fastest = 0.0f;
+    for(const auto& [hero, crate] : pairs)
+    {
+        const auto hits = heard.find(hero, crate, false);
+        met += hits.empty() ? 0 : 1;
+        const float hit_speed = hits.empty() ? speed : contact_recorder::get_speed(hits.front());
+        slowest = std::min(slowest, hit_speed);
+        fastest = std::max(fastest, hit_speed);
+    }
+    check_eq(met, int(pairs.size()), name + "every crate that flies at a character is a contact");
+    check(slowest > speed - 0.5f && fastest < speed + 0.5f,
+          name + "at the speed the crate flew at, but " + std::to_string(slowest) + " to " + std::to_string(fastest));
+}
+
+/// A fall ends once: a character that lands beside the seam of two floors and walks over it falls on the first alone.
+void test_a_landing_is_not_told_twice(rtti::context& ctx, physics_backend_type backend, bool is_landing_heard)
+{
+    std::printf("test_a_landing_is_not_told_twice\n");
+    const std::string name =
+        backend_name(backend) + (is_landing_heard ? ", both floors hear: " : ", the second floor hears: ");
+    contact_recorder heard;
+    sim_fixture fx(ctx, backend);
+    fx.backend->set_contact_listener(heard);
+    const math::vec3 floor_size{20.0f, 1.0f, 100.0f};
+    auto first = fx.spawn_box("first", {-10.0f, -0.5f, 0.0f}, floor_size, rigidbody_type::static_body);
+    auto second = fx.spawn_box("second", {10.0f, -0.5f, 0.0f}, floor_size, rigidbody_type::static_body);
+    if(is_landing_heard)
+    {
+        heard.hear(first);
+    }
+    heard.hear(second);
+    // Each lands a little closer to the seam than the one before, so some meet the second floor a step later.
+    std::vector<entt::handle> heroes;
+    for(int i = 0; i < 40; ++i)
+    {
+        heroes.push_back(fx.spawn_character("hero", {-2.4f + 0.02f * float(i), 2.0f, -40.0f + 2.0f * float(i)}));
+    }
+    fx.begin();
+    const float walk_speed = 4.0f;
+    std::vector<int> landed_at(heroes.size(), -1);
+    int crossed_next = 0;
+    float hardest = 0.0f;
+    for(int step = 0; step < 60; ++step)
+    {
+        for(auto hero : heroes)
+        {
+            fx.backend->move_character(hero.get<character_controller_component>(),
+                                       {walk_speed * step_seconds, 0.0f, 0.0f});
+        }
+        const size_t known = heard.reports.size();
+        fx.step(1);
+        for(size_t i = known; i < heard.reports.size(); ++i)
+        {
+            const auto& report = heard.reports[i];
+            const auto hero = std::find_if(heroes.begin(),
+                                           heroes.end(),
+                                           [&](entt::handle candidate)
+                                           {
+                                               return report.a == candidate || report.b == candidate;
+                                           });
+            const int landed = hero != heroes.end() ? landed_at[size_t(hero - heroes.begin())] : -1;
+            const bool is_second = report.a == second || report.b == second;
+            if(!report.has_ended && is_second && landed >= 0)
+            {
+                crossed_next += landed == step - 1 ? 1 : 0;
+                hardest = std::max(hardest, contact_recorder::get_speed(report));
+            }
+        }
+        for(size_t i = 0; i < heroes.size(); ++i)
+        {
+            const bool is_grounded = heroes[i].get<character_controller_component>().is_grounded();
+            landed_at[i] = landed_at[i] < 0 && is_grounded ? step : landed_at[i];
+        }
+    }
+    check(crossed_next > 0, name + "some characters reach the second floor one step after they landed on the first");
+    check(hardest < 0.1f, name + "and none is told it fell on it, but " + std::to_string(hardest) + " m/s");
+}
+
+/// To pass by is not to touch, however large the boxes around the two are.
+void test_a_character_passes_by_a_wall(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_character_passes_by_a_wall\n");
+    const std::string name = backend_name(backend) + ": ";
+    contact_recorder heard;
+    sim_fixture fx(ctx, backend);
+    fx.backend->set_contact_listener(heard);
+    fx.spawn_ground();
+    auto hero = fx.spawn_character("hero", {0.0f, 1.1f, 0.0f});
+    // Turned by 45 degrees, its face 0.2 m from the character's side.
+    const math::vec3 toward = math::normalize(math::vec3{1.0f, 0.0f, 1.0f});
+    auto wall = fx.spawn_box("wall",
+                             toward * (0.5f + 0.2f + 0.5f) + math::vec3{0.0f, 1.0f, 0.0f},
+                             {1.0f, 2.0f, 6.0f},
+                             rigidbody_type::static_body);
+    wall.get<transform_component>().set_rotation_global(
+        math::angleAxis(math::radians(-45.0f), math::vec3{0.0f, 1.0f, 0.0f}));
+    heard.hear(hero);
+    fx.begin();
+    fx.step(30);
+    check_eq(heard.count_begun(hero, wall), 0, name + "a wall 0.2 m away is not touched");
+    for(int i = 0; i < 10; ++i)
+    {
+        fx.backend->move_character(hero.get<character_controller_component>(), toward * 3.0f * step_seconds);
+        fx.step(1);
+    }
+    check_eq(heard.count_begun(hero, wall), 1, name + "walked up to, it is");
+}
+
+/// What a sensor is told of a visitor that does not leave by itself: whose doing the end was.
+void test_a_sensor_is_told_why_a_visit_ended(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_sensor_is_told_why_a_visit_ended\n");
+    const std::string name = backend_name(backend) + ": ";
+    contact_recorder heard;
+    sim_fixture fx(ctx, backend);
+    fx.backend->set_contact_listener(heard);
+    auto zone = fx.spawn_box("zone", {0.0f, 1.0f, 0.0f}, {12.0f, 2.0f, 2.0f}, rigidbody_type::static_body);
+    zone.get<physics_component>().set_is_sensor(true);
+    const auto spawn_visitor = [&](const std::string& visitor, float x)
+    {
+        auto e = fx.spawn_box(visitor, {x, 1.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+        e.get<physics_component>().set_is_using_gravity(false);
+        return e;
+    };
+    auto destroyed = spawn_visitor("destroyed", -3.0f);
+    auto disabled = spawn_visitor("disabled", 0.0f);
+    auto leaving = spawn_visitor("leaving", 3.0f);
+    heard.hear(zone);
+    fx.begin();
+    fx.step(5);
+    check(heard.count_begun(zone, destroyed) == 1 && heard.count_begun(zone, disabled) == 1 &&
+              heard.count_begun(zone, leaving) == 1,
+          name + "a sensor hears of each visitor once");
+    for(const auto& report : heard.reports)
+    {
+        check(report.kind == contact_kind::sensor && report.a == zone && !report.points.empty() &&
+                  contact_recorder::get_speed(report) == 0.0f,
+              name + "as the sensor's side of a contact without a speed");
+    }
+
+    const auto get_end = [&](entt::handle visitor)
+    {
+        const auto ends = heard.find(zone, visitor, true);
+        return ends.size() == 1 ? ends.front().reason : contact_end_reason::self_destroyed;
+    };
+    leaving.get<transform_component>().set_position_global({30.0f, 1.0f, 0.0f});
+    fx.step(2);
+    check(get_end(leaving) == contact_end_reason::separated, name + "a visitor that leaves has separated");
+    disabled.remove<active_component>();
+    fx.step(2);
+    check(get_end(disabled) == contact_end_reason::other_disabled, name + "one turned off ends as the other disabled");
+    // The report comes while the visitor is still whole; its handle is only compared.
+    const auto destroyed_entity = destroyed.entity();
+    fx.forget(destroyed);
+    scene::destroy_entity(destroyed);
+    const auto gone = std::find_if(heard.reports.begin(),
+                                   heard.reports.end(),
+                                   [&](const contact_report& report)
+                                   {
+                                       return report.has_ended && report.b.entity() == destroyed_entity;
+                                   });
+    check(gone != heard.reports.end() && gone->reason == contact_end_reason::other_destroyed,
+          name + "one destroyed ends as the other destroyed");
+}
+
+/// The surface material of a body is its own at every point; an entity without colliders of its own has none.
+void test_surface_material_of_bodies(rtti::context& ctx)
+{
+    std::printf("test_surface_material_of_bodies\n");
+    sim_fixture fx(ctx);
+    const std::string key = "runtime:/tests/surface_metal.phyrmat";
+    auto& am = ctx.get_cached<asset_manager>();
+    const auto metal = am.get_asset_from_instance<physics_material>(key, std::make_shared<physics_material>());
+    auto plate = fx.spawn_box("plate", {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::static_body);
+    check(!get_surface_material(plate, {}), "a body without a material has none");
+    plate.get<physics_component>().set_material(metal);
+    check(get_surface_material(plate, {0.0f, 0.5f, 0.0f}) == metal, "a body's surface is of its physics material");
+    check(!get_surface_material(fx.spawn("empty", {}), {}), "an entity without a body has none");
+    check(!get_surface_material({}, {}), "and so has no entity");
+    am.unload_asset<physics_material>(key);
+}
+
+void run_contact_tests(rtti::context& ctx, physics_backend_type backend)
+{
+    RUN_CASE(test_a_landing_is_reported(ctx, backend, true));
+    RUN_CASE(test_a_landing_is_reported(ctx, backend, false));
+    RUN_CASE(test_a_gentle_touch_has_no_speed(ctx, backend));
+    RUN_CASE(test_a_character_tells_how_hard_it_hits(ctx, backend, true));
+    RUN_CASE(test_a_character_tells_how_hard_it_hits(ctx, backend, false));
+    RUN_CASE(test_a_character_is_told_how_hard_it_is_hit(ctx, backend, true));
+    RUN_CASE(test_a_character_is_told_how_hard_it_is_hit(ctx, backend, false));
+    RUN_CASE(test_a_landing_is_not_told_twice(ctx, backend, true));
+    RUN_CASE(test_a_landing_is_not_told_twice(ctx, backend, false));
+    RUN_CASE(test_a_character_passes_by_a_wall(ctx, backend));
+    RUN_CASE(test_a_sensor_is_told_why_a_visit_ended(ctx, backend));
+}
+
 void run_box3d_suite(rtti::context& ctx)
 {
     RUN_CASE(test_dynamic_bodies_settle(ctx));
@@ -4032,6 +4381,11 @@ void run_box3d_suite(rtti::context& ctx)
     run_backend_parity_tests(ctx, physics_backend_type::box3d);
     std::printf("backend parity: Bullet\n");
     run_backend_parity_tests(ctx, physics_backend_type::bullet);
+    std::printf("contacts: Box3D\n");
+    run_contact_tests(ctx, physics_backend_type::box3d);
+    std::printf("contacts: Bullet\n");
+    run_contact_tests(ctx, physics_backend_type::bullet);
+    RUN_CASE(test_surface_material_of_bodies(ctx));
     RUN_CASE(test_bullet_sleepless_body_stays_awake(ctx));
     RUN_CASE(test_bullet_world_stats(ctx));
 }

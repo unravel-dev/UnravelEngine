@@ -317,16 +317,22 @@ struct script_system
                               const std::string& method,
                               const std::vector<script_argument>& arguments) const -> std::string;
 
-    /// The authoring hooks a script type overrides, as bits (get_authoring_hooks): callbacks called while scenes are
-    /// authored, never in a deployed game.
-    struct authoring_hook
+    /// Callbacks a script type may override, as bits (get_script_hooks). What one costs - finding what to tell, handing
+    /// it to C# - is paid only for scripts that override it.
+    struct script_hook
     {
-        /// OnDrawGizmos, called on the scripts of every active entity.
+        /// OnDrawGizmos, called on the scripts of every active entity. This one and the next two are called while
+        /// scenes are authored, never in a deployed game.
         static constexpr int draw_gizmos = 1;
         /// OnDrawGizmosSelected, called on the scripts of the selected entities.
         static constexpr int draw_gizmos_selected = 2;
         /// OnValidate, called after the script's values change.
         static constexpr int validate = 4;
+        /// OnCollisionEnter and the ones after it: contacts (script_component::mark_hearing).
+        static constexpr int collision_enter = 8;
+        static constexpr int collision_exit = 16;
+        static constexpr int sensor_enter = 32;
+        static constexpr int sensor_exit = 64;
     };
 
     /// What draw_gizmos is asked to call in a frame.
@@ -351,8 +357,10 @@ struct script_system
      */
     void draw_gizmos(scene& scn, const gizmo_draw_request& request);
 
-    /// The authoring hooks @p type overrides (authoring_hook bits), 0 for a type that is not a script component.
-    auto get_authoring_hooks(const dotnet::type& type) const -> int;
+    /// The callbacks @p type overrides (script_hook bits), 0 for a type that is not a script component.
+    auto get_script_hooks(const dotnet::type& type) const -> int;
+    /// The callbacks @p script overrides, kept in its state from the first time on.
+    auto get_script_hooks(const script_component::script_object& script) const -> int;
 
     /**
      * @brief Turns on the marks validate_marked_scripts reads: where scripts are validated, a load of a script's values
@@ -642,7 +650,7 @@ private:
     /// Lists the commands of the loaded libraries (get_script_commands).
     auto collect_script_commands() const -> script_command_list;
 
-    /// Calls @p hook (an authoring_hook gizmo bit) on the scripts of gizmo_entities_ in @p registry that override it.
+    /// Calls @p hook (a script_hook gizmo bit) on the scripts of gizmo_entities_ in @p registry that override it.
     void call_gizmo_hook(entt::registry& registry, int hook);
     /// Calls @p hook on @p comp's scripts that override it and did not throw since the gizmo epoch began.
     void draw_script_gizmos(const script_component& comp, int hook);
@@ -721,8 +729,8 @@ private:
     mutable std::map<std::string, library_sources> library_sources_;
     /// get_script_source_file's answers by type handle; a handle is valid while its library is loaded.
     mutable std::unordered_map<const void*, fs::path> source_files_by_type_;
-    /// get_authoring_hooks's answers by type handle, kept while the libraries stay loaded.
-    mutable std::unordered_map<const void*, int> authoring_hooks_by_type_;
+    /// get_script_hooks's answers by type handle, kept while the libraries stay loaded.
+    mutable std::unordered_map<const void*, int> script_hooks_by_type_;
     /// Rises when the hooks that threw are called again: after an edit, at play start.
     uint64_t gizmo_epoch_{1};
     /// The edit revision draw_gizmos saw last.

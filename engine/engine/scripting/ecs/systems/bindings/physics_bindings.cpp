@@ -4,6 +4,7 @@
 #include "../script_interop.h"
 
 #include <engine/physics/ecs/systems/physics_system.h>
+#include <engine/physics/surface_material.h>
 
 #include <algorithm>
 
@@ -299,6 +300,17 @@ auto internal_m2n_physics_shape_overlap_non_alloc(entt::entity* results,
                          capacity);
 }
 
+auto internal_m2n_physics_get_surface_material(entt::entity id, const math::vec3& point) -> hpp::uuid
+{
+    const auto entity = get_entity_from_id(id);
+    if(!entity)
+    {
+        raise_invalid_entity_exception(id);
+        return {};
+    }
+    return get_surface_material(entity, point).uid();
+}
+
 } // namespace
 
 void register_physics_script_bindings()
@@ -321,6 +333,7 @@ void register_physics_script_bindings()
     UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_physics_shape_cast_non_alloc);
     UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_physics_shape_overlap);
     UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_physics_shape_overlap_non_alloc);
+    UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_physics_get_surface_material);
 }
 
 } // namespace unravel

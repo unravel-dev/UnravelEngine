@@ -323,6 +323,25 @@ auto character_controller_component::get_ride() noexcept -> character_ride&
     return ride_;
 }
 
+void character_controller_component::add_approach(const math::vec3& walk, const math::vec3& rest) noexcept
+{
+    approach_.add_step(walk + rest);
+    fall_approach_.add_step(rest);
+}
+
+void character_controller_component::meet_surface(const math::vec3& normal,
+                                                  const math::vec3& surface_velocity) noexcept
+{
+    approach_.meet(normal, surface_velocity);
+    fall_approach_.meet(normal, surface_velocity);
+}
+
+auto character_controller_component::get_approach(const math::vec3& normal) const noexcept -> const approach_motion&
+{
+    const bool is_ground = normal.y >= math::cos(math::radians(slope_limit_));
+    return is_ground ? fall_approach_ : approach_;
+}
+
 void character_controller_component::end_ride() noexcept
 {
     ride_ = {};
@@ -332,6 +351,8 @@ void character_controller_component::end_ride() noexcept
 void character_controller_component::end_knockback_and_ride() noexcept
 {
     knockback_ = {};
+    approach_ = {};
+    fall_approach_ = {};
     end_ride();
 }
 

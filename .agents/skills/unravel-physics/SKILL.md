@@ -158,16 +158,26 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 - Box3D's character controller is a capsule mover (`b3World_CastMover`,
   `b3World_CollideMover`, `b3SolvePlanes`) with a kinematic proxy body, so sensors and
   dynamic bodies still see it.
-- Contact bookkeeping lives in `engine/engine/physics/backend/contact_graph.h`;
-  `contact_event_flags` on the component choose what a body reports. `dispatch_contacts` hands
-  events to `script_system` (`on_collision_enter`, `on_sensor_enter`, `on_joint_break`, ...) after
-  the step.
+- Both backends hand what touches in a step to `contact_events`
+  (`engine/engine/physics/backend/contact_events.h`), which holds the rules: which pairs are tracked
+  (`contact_event_flags` on the component), which begin and end, and the ends owed when a side goes away.
+  Only entities marked `hears_collisions` or `hears_sensors` are told, and a backend looks for nothing while
+  no entity has the mark: a script component sets it while a script overrides such a callback. An entity that is
+  turned off begins no contact, though a terrain's or a plant's colliders stand until their system takes them away.
+  It reports to a `contact_listener`: the scripts' (`script_system::on_collision_enter`,
+  `on_sensor_enter`, ...), or a recorder in the suites (`physics_backend::set_contact_listener`).
+  `dispatch_contacts` runs it after the step, and `on_joint_break` beside it.
+- A contact point's `speed` is how fast the two came at each other before the step stopped them. A character
+  has no velocity to read, so its side is what it tried to move at in this step (`add_approach`) or, where no
+  surface stopped that yet (`meet_surface`), in the one before. Ground it can stand on stops its fall, not its
+  walk: the seams of a level floor are no impacts.
 - Static colliders that have no `physics_component` come from their systems while the simulation
   runs (`physics_system::find_running_backend`): terrain tiles (`set_terrain_colliders`) and
   plants (`update_foliage_colliders`, by plant id). Plants collide only near bodies that may move,
   sleeping ones included (distances in `engine/engine/foliage/foliage_collision.h`), so a ray far
-  from every body passes through a forest. Rays and casts report the owning entity; no collision
-  callback is raised, because the owner has no body. Removing a plant wakes the bodies around it.
+  from every body passes through a forest. Rays, casts and contacts report the owning entity.
+  An entity has one contact with another however many of its tiles, plants or parts touch. Sensors report neither
+  terrain nor plants. Removing a plant wakes the bodies around it.
   Both are removed when their component goes and reset at play begin and end.
 
 ## Procedures

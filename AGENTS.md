@@ -65,6 +65,9 @@ where each kind of knowledge goes: `.agents/README.md`.
 - A compile's by-products stay in the compiled cache beside the compiled file; `data/`
   folders hold only files people write.
 - Engine version comparisons use all four parts: `1.2.0-320` is newer than `1.2.0-319`.
+- Nothing is paid for what nobody uses: work done only for a callback, an event or an option (finding
+  it, tracking it, computing its data, calling into C#) runs only while something takes it. What a
+  script overrides is read once per type (`script_system::get_script_hooks`).
 - Thread hand-overs never make either side wait. Use the project's concurrent queues
   (`engine/core/concurrency/`) before writing a new one.
 

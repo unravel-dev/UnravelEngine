@@ -239,7 +239,8 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Called when this entity begins a collision with another entity.
+        /// Called when this entity begins a collision with another entity: a body, a character, a terrain, the plants
+        /// of a Foliage or a destructible.
         /// </summary>
         /// <param name="collision">Details of the collision, including the other entity and contact points.</param>
         public virtual void OnCollisionEnter(Collision collision)

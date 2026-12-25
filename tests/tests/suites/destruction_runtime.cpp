@@ -10,6 +10,7 @@
  */
 
 #include "../tests.h"
+#include "contact_recorder.h"
 #include "destruction_test_meshes.h"
 
 #include <asset_compiler/fracture/destructible_build.h>
@@ -722,6 +723,29 @@ void test_parts_knocked_out_of_a_wall_leave_through_its_back(rtti::context& ctx)
     }
     // The parts leave through the wall's back, not sideways into the bricks around them, where they would wedge.
     check(through >= 3, "the bricks the ball knocks loose fly out of the back of the wall");
+}
+
+void test_a_destructible_hears_what_hits_it(rtti::context& ctx, physics_backend_type type)
+{
+    const std::string name = type == physics_backend_type::box3d ? "Box3D: " : "Bullet: ";
+    contact_recorder heard;
+    destruction_fixture fx(ctx, type);
+    fx.backend->set_contact_listener(heard);
+    auto ground = fx.spawn_ground();
+    const auto made = make_wall(fx);
+    auto wall = fx.spawn_destructible("wall", {0.0f, 0.0f, 0.0f}, made, destructible_anchors::bottom);
+    wall.get<destructible_component>().set_impact_damage(false);
+    auto ball = fx.spawn_box("ball", {0.0f, 1.0f, 2.0f}, {0.4f, 0.4f, 0.4f}, rigidbody_type::dynamic);
+    ball.get<physics_component>().set_is_using_gravity(false);
+    heard.hear(wall);
+    fx.begin();
+    fx.step(2);
+    fx.backend->apply_force(ball.get<physics_component>(), {0.0f, 0.0f, -5.0f}, force_mode::velocity_change);
+    fx.step(60);
+    const auto hits = heard.find(wall, ball, false);
+    check(!hits.empty(), name + "a destructible hears of what hits it");
+    check(!hits.empty() && std::abs(contact_recorder::get_speed(hits.front()) - 5.0f) < 0.5f, name + "and how hard");
+    check(heard.count_begun(wall, ground) <= 1, name + "its pieces are one side of a contact, however many touch");
 }
 
 void test_an_unanchored_object_falls_as_one(rtti::context& ctx)
@@ -1596,6 +1620,8 @@ void run_destruction_runtime_suite(rtti::context& ctx)
     RUN_CASE(test_the_parts_pushed_through_a_thick_wall_leave_together(ctx));
     RUN_CASE(test_the_parts_a_blow_breaks_off_share_its_push(ctx));
     RUN_CASE(test_what_breaks_through_a_held_wall_moves_on(ctx));
+    RUN_CASE(test_a_destructible_hears_what_hits_it(ctx, physics_backend_type::box3d));
+    RUN_CASE(test_a_destructible_hears_what_hits_it(ctx, physics_backend_type::bullet));
     RUN_CASE(test_parts_knocked_out_of_a_wall_leave_through_its_back(ctx));
     RUN_CASE(test_an_unanchored_object_falls_as_one(ctx));
     RUN_CASE(test_shatter_breaks_every_bond(ctx));

@@ -134,6 +134,7 @@ struct manifold_point
 	vector3 normal{};
 	float distance{};
 	float impulse{};
+	float speed{};
 };
 
 /// Managed ParticleEvent: something that happened to a particle (ps_soa::particle_event).

@@ -25,11 +25,13 @@
  */
 
 #include "../tests.h"
+#include "contact_recorder.h"
 
 #include <engine/ecs/components/id_component.h>
 #include <engine/ecs/components/tag_component.h>
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/scene.h>
+#include <engine/physics/backend/contact_events.h>
 #include <engine/physics/backend/contact_graph.h>
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/meta/physics/physics_material.hpp>
@@ -41,8 +43,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace unravel::test;
@@ -364,7 +368,7 @@ void test_graph_erase_during_visit()
     graph_fixture fx;
     test_graph graph(&resolve_test_links);
 
-    // This is exactly how release_contacts_for drains a body: erase the slot it was
+    // This is exactly how contact_events::release drains a body: erase the slot it was
     // just handed, and keep walking.
     auto hub = fx.spawn_body();
     for(int i = 0; i < 6; ++i)
@@ -384,6 +388,268 @@ void test_graph_erase_during_visit()
     check_eq(visited, 6, "erasing during the walk still visits every pair exactly once");
     check_eq(fx.links_of(hub).tracked, 0, "the hub is empty afterwards");
     check_eq(graph.live().size(), 0, "no slots leak");
+}
+
+// ---------------------------------------------------------------------------------
+// contact_events
+// ---------------------------------------------------------------------------------
+
+/// What becomes contacts in a registry of its own, and who is told.
+struct events_fixture
+{
+    explicit events_fixture(contact_listener& listener) : registry(std::make_unique<entt::registry>())
+    {
+        contacts.start(*registry, listener);
+    }
+    ~events_fixture()
+    {
+        contacts.stop();
+    }
+
+    auto spawn() -> entt::handle
+    {
+        entt::handle entity(*registry, registry->create());
+        entity.emplace<active_component>();
+        return entity;
+    }
+
+    /// The contacts an entity is in.
+    static auto count_tracked(entt::handle entity) -> int
+    {
+        const auto* participant = entity.try_get<contact_participant>();
+        return participant != nullptr ? participant->links.tracked : 0;
+    }
+
+    std::unique_ptr<entt::registry> registry;
+    contact_events contacts;
+};
+
+/// Notes one step's touching pairs, each with one point.
+void step_contacts(contact_events& contacts,
+                   const std::vector<std::pair<entt::handle, entt::handle>>& pairs,
+                   contact_kind kind = contact_kind::collision)
+{
+    contacts.begin_step();
+    for(const auto& [a, b] : pairs)
+    {
+        if(auto* points = contacts.touch(a, b, kind))
+        {
+            points->emplace_back();
+        }
+    }
+    contacts.end_step();
+}
+
+void test_events_begin_once_and_end()
+{
+    std::printf("test_events_begin_once_and_end\n");
+    contact_recorder heard;
+    events_fixture fx(heard);
+    auto crate = fx.spawn();
+    auto ground = fx.spawn();
+    auto silent = fx.spawn();
+    heard.hear(crate);
+    // Both sides may find the pair, and several of their shapes.
+    step_contacts(fx.contacts, {{crate, ground}, {crate, ground}, {ground, crate}, {silent, ground}});
+    check_eq(heard.reports.size(), 1, "a pair is one contact however often and from whichever side it is found");
+    check(!heard.reports.empty() && heard.reports[0].points.size() == 2 && heard.reports[0].a == crate,
+          "with every point stated from the side named first");
+
+    step_contacts(fx.contacts, {{ground, crate}});
+    check_eq(heard.reports.size(), 1, "a contact that goes on is not reported again");
+    step_contacts(fx.contacts, {});
+    check(heard.reports.size() == 2 && heard.reports[1].has_ended && heard.reports[1].points.size() == 2 &&
+              heard.reports[1].reason == contact_end_reason::separated,
+          "it ends as separated, with the points it began with");
+    check(fx.count_tracked(crate) == 0 && fx.count_tracked(ground) == 0, "and is tracked no more");
+
+    fx.contacts.begin_step();
+    if(auto* points = fx.contacts.touch(crate, ground, contact_kind::collision))
+    {
+        points->resize(3);
+        (*points)[1].impulse = 4.0f;
+        (*points)[2].impulse = 2.0f;
+    }
+    fx.contacts.end_step();
+    const auto& points = heard.reports.back().points;
+    check(points.size() == 3 && points.front().impulse == 4.0f, "the point that pressed hardest comes first");
+}
+
+/// What nobody hears costs nothing: no pair, no component and nothing for a backend to look for.
+void test_events_track_only_what_is_heard()
+{
+    std::printf("test_events_track_only_what_is_heard\n");
+    contact_recorder heard;
+    events_fixture fx(heard);
+    auto crate = fx.spawn();
+    auto ground = fx.spawn();
+    auto zone = fx.spawn();
+    const auto is_untracked = [&](entt::handle one, entt::handle other)
+    {
+        return !one.all_of<contact_participant>() && !other.all_of<contact_participant>();
+    };
+    check(!fx.contacts.may_anyone_hear(contact_kind::collision) && !fx.contacts.may_anyone_hear(contact_kind::sensor),
+          "an entity without a mark hears nothing");
+    step_contacts(fx.contacts, {{crate, ground}});
+    check(is_untracked(crate, ground), "and its contacts leave no trace");
+
+    zone.emplace<hears_sensors>();
+    check(fx.contacts.may_anyone_hear(contact_kind::sensor) && !fx.contacts.may_anyone_hear(contact_kind::collision),
+          "who hears of sensors asks for no collisions");
+    step_contacts(fx.contacts, {{crate, ground}, {crate, zone}});
+    check(is_untracked(crate, zone), "so a collision with it is not tracked");
+    step_contacts(fx.contacts, {{crate, zone}}, contact_kind::sensor);
+    check(is_untracked(crate, zone), "nor what is inside a sensor that hears nothing, though the visitor would");
+    step_contacts(fx.contacts, {{zone, crate}}, contact_kind::sensor);
+    check_eq(heard.reports.size(), 1, "its own visitors are");
+
+    zone.remove<hears_sensors>();
+    step_contacts(fx.contacts, {{zone, crate}}, contact_kind::sensor);
+    check(fx.count_tracked(zone) == 0 && !fx.contacts.may_anyone_hear(contact_kind::sensor),
+          "and the pair goes once nobody hears of it");
+}
+
+/// A body that turned its collisions off hears none from what has no such setting: a terrain, plants, a character.
+void test_events_respect_a_body_that_opted_out()
+{
+    std::printf("test_events_respect_a_body_that_opted_out\n");
+    contact_recorder heard;
+    events_fixture fx(heard);
+    auto crate = fx.spawn();
+    auto terrain = fx.spawn();
+    heard.hear(crate);
+    crate.emplace<physics_component>().set_collision_events_enabled(false);
+    step_contacts(fx.contacts, {{crate, terrain}, {terrain, crate}});
+    check(heard.reports.empty(), "a body that turned its collision events off hears nothing of a terrain");
+    heard.hear(terrain);
+    step_contacts(fx.contacts, {{crate, terrain}});
+    check_eq(heard.reports.size(), 1, "a terrain that hears for itself is told of the body");
+}
+
+/// The colliders of a terrain turned off stand until its system takes them away.
+void test_events_leave_out_what_is_turned_off()
+{
+    std::printf("test_events_leave_out_what_is_turned_off\n");
+    contact_recorder heard;
+    events_fixture fx(heard);
+    auto crate = fx.spawn();
+    auto terrain = fx.spawn();
+    heard.hear(crate);
+    terrain.remove<active_component>();
+    step_contacts(fx.contacts, {{crate, terrain}, {terrain, crate}});
+    check(heard.reports.empty(), "nothing meets an entity that is turned off");
+    terrain.emplace<active_component>();
+    step_contacts(fx.contacts, {{crate, terrain}});
+    check_eq(heard.reports.size(), 1, "it is met once it is on again");
+}
+
+void test_events_say_what_is_known_of_a_pair()
+{
+    std::printf("test_events_say_what_is_known_of_a_pair\n");
+    using pair_state = contact_events::pair_state;
+    contact_recorder heard;
+    events_fixture fx(heard);
+    auto crate = fx.spawn();
+    auto ground = fx.spawn();
+    heard.hear(crate);
+    // The ground's list is the longer one.
+    std::vector<std::pair<entt::handle, entt::handle>> pairs;
+    for(int i = 0; i < 5; ++i)
+    {
+        pairs.emplace_back(fx.spawn(), ground);
+        heard.hear(pairs.back().first);
+    }
+    step_contacts(fx.contacts, pairs);
+    const auto get_state = [&](entt::handle a, entt::handle b)
+    {
+        return fx.contacts.get_state(a, b, contact_kind::collision);
+    };
+    fx.contacts.begin_step();
+    check(get_state(crate, ground) == pair_state::apart, "two that never touched are apart");
+    fx.contacts.touch(crate, ground, contact_kind::collision);
+    check(get_state(crate, ground) == pair_state::noted && get_state(ground, crate) == pair_state::noted,
+          "noted in this step, whichever side asks");
+    check(get_state(pairs[3].first, ground) == pair_state::going_on, "an old pair not noted yet goes on");
+    fx.contacts.end_step();
+    check_eq(fx.count_tracked(ground), 1, "and ends when it is not");
+}
+
+void test_events_tell_each_side_why_it_ended()
+{
+    std::printf("test_events_tell_each_side_why_it_ended\n");
+    for(const bool is_first_released : {true, false})
+    {
+        contact_recorder heard;
+        events_fixture fx(heard);
+        auto sensor = fx.spawn();
+        auto visitor = fx.spawn();
+        heard.hear(sensor);
+        step_contacts(fx.contacts, {{sensor, visitor}}, contact_kind::sensor);
+        fx.contacts.release(is_first_released ? sensor : visitor, contact_end_reason::other_destroyed, true);
+        // The reason is relative to a, the sensor.
+        using end_reason = contact_end_reason;
+        const auto expected = is_first_released ? end_reason::self_destroyed : end_reason::other_destroyed;
+        check(heard.reports.size() == 2 && heard.reports[1].has_ended && heard.reports[1].reason == expected,
+              is_first_released ? "a sensor destroyed itself is told so" : "a sensor is told its visitor went");
+        check_eq(fx.count_tracked(sensor), 0, "the pair is gone");
+    }
+
+    contact_recorder heard;
+    events_fixture fx(heard);
+    auto crate = fx.spawn();
+    auto ground = fx.spawn();
+    heard.hear(crate);
+    step_contacts(fx.contacts, {{crate, ground}});
+    fx.contacts.release(ground, contact_end_reason::other_destroyed, true);
+    check_eq(heard.reports.size(), 1, "a collision owes no end when a side is destroyed, unless a body asks for it");
+}
+
+void test_events_survive_a_listener_that_destroys()
+{
+    std::printf("test_events_survive_a_listener_that_destroys\n");
+    /// Releases an entity at the first report, as a script that destroys it does through the destroy funnel.
+    struct destroying_listener final : contact_listener
+    {
+        void on_contact(const contact_report&) override
+        {
+            ++reports;
+            if(victim)
+            {
+                contacts->release(std::exchange(victim, {}), contact_end_reason::other_destroyed, true);
+            }
+        }
+        contact_events* contacts{};
+        entt::handle victim{};
+        int reports{0};
+    };
+    destroying_listener listener;
+    events_fixture fx(listener);
+    listener.contacts = &fx.contacts;
+    auto sensor = fx.spawn();
+    sensor.emplace<hears_sensors>();
+    listener.victim = fx.spawn();
+    const auto victim = listener.victim;
+    step_contacts(fx.contacts, {{sensor, fx.spawn()}, {sensor, victim}, {sensor, fx.spawn()}}, contact_kind::sensor);
+    check_eq(listener.reports, 2, "a contact whose side went before it was reported neither begins nor ends");
+    check(fx.count_tracked(sensor) == 2 && fx.count_tracked(victim) == 0, "the others stay");
+}
+
+/// A pair goes with either of its entities, also one destroyed past scene::destroy_entity.
+void test_events_forget_an_entity_that_goes()
+{
+    std::printf("test_events_forget_an_entity_that_goes\n");
+    contact_recorder heard;
+    events_fixture fx(heard);
+    auto sensor = fx.spawn();
+    auto visitor = fx.spawn();
+    heard.hear(sensor);
+    step_contacts(fx.contacts, {{sensor, visitor}}, contact_kind::sensor);
+    visitor.destroy();
+    check(heard.reports.size() == 2 && heard.reports[1].reason == contact_end_reason::other_destroyed,
+          "the sensor is told its visitor went");
+    check_eq(fx.count_tracked(sensor), 0, "and holds nothing of it");
+    fx.contacts.stop();
+    check(!sensor.all_of<contact_participant>(), "play leaves nothing on an entity");
 }
 
 void test_graph_generation_guard()
@@ -1338,6 +1604,14 @@ void run_physics_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_graph_body_on_both_sides());
     RUN_CASE(test_graph_flush_counters());
     RUN_CASE(test_graph_erase_during_visit());
+    RUN_CASE(test_events_begin_once_and_end());
+    RUN_CASE(test_events_track_only_what_is_heard());
+    RUN_CASE(test_events_respect_a_body_that_opted_out());
+    RUN_CASE(test_events_leave_out_what_is_turned_off());
+    RUN_CASE(test_events_say_what_is_known_of_a_pair());
+    RUN_CASE(test_events_tell_each_side_why_it_ended());
+    RUN_CASE(test_events_survive_a_listener_that_destroys());
+    RUN_CASE(test_events_forget_an_entity_that_goes());
     RUN_CASE(test_graph_generation_guard());
     RUN_CASE(test_graph_live_list());
     RUN_CASE(test_graph_step_stamp());

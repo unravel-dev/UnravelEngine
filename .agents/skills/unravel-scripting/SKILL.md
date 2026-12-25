@@ -61,8 +61,11 @@ Glue and API:
   "scene change recorder"). Scene loads are refused while a record runs.
 - In edit mode the editor runs the scripts' OnValidate and gizmo hooks
   (`editing_manager::on_frame_run_script_hooks`, last in the frame update; the gizmo hooks in play
-  too), menu commands, and editor scripts. Which hooks a type overrides is read from its declared
-  methods (`script_system::get_authoring_hooks`), never by calling it.
+  too), menu commands, and editor scripts. Which callbacks a type overrides is read from its declared
+  methods (`script_system::get_script_hooks`), never by calling it.
+- A callback that costs something to serve gets a `script_system::script_hook` bit, and the engine does its work
+  only for scripts that override it. Contacts go through marks a script component keeps on its entity
+  (`script_component::mark_hearing`), so the physics step sees who listens without asking C#.
 
 Script members:
 

@@ -280,6 +280,13 @@ public:
     /// character goes on moving it.
     auto get_leaving_velocity() const noexcept -> math::vec3;
     auto get_ride() noexcept -> character_ride&;
+    /// Notes what a step tries to move the character at, in m/s: its own walk, and what a fall and its ground add.
+    void add_approach(const math::vec3& walk, const math::vec3& rest) noexcept;
+    /// Notes a surface the step met; the next one meets nothing at the speed this one stopped.
+    /// @param normal The surface's normal, unit length, toward the character.
+    void meet_surface(const math::vec3& normal, const math::vec3& surface_velocity) noexcept;
+    /// How the character met a surface with this normal. Ground it can stand on stops a fall, not the walk over it.
+    auto get_approach(const math::vec3& normal) const noexcept -> const approach_motion&;
     /// Ends what carried the character, as a teleport does.
     void end_ride() noexcept;
     /// Ends all that moves the character beside its walk: a play, an activation and a warp begin without.
@@ -343,6 +350,9 @@ private:
     math::vec3 knockback_{};
     character_ground ground_{};
     character_ride ride_{};
+    approach_motion approach_{};
+    /// The same without the character's own walk.
+    approach_motion fall_approach_{};
     bool grounded_{false};
 
     bool interpolate_{true};

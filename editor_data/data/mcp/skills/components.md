@@ -992,8 +992,9 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   convex is the convex hull of the mesh (rocks, stumps; not a set of separate
   stones, which one hull would join). The colliders are made only near
   dynamic bodies, characters and falling ragdolls, and released when they
-  leave; a ray or cast that hits a plant reports the Foliage entity (a body
-  touching one raises no collision callback, as with a terrain), a ray far
+  leave; a ray, a cast or a collision callback that meets a plant reports the
+  Foliage entity (a body among several of its plants has one contact with it),
+  sensors do not report plants, a ray far
   from every body passes through the plants, a plant hidden while playing
   collides no more from the next frame, and the plants Around Camera rules
   grow never collide.

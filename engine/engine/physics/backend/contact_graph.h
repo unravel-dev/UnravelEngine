@@ -3,6 +3,7 @@
 #include <engine/engine_export.h>
 
 #include <entt/entity/handle.hpp>
+#include <entt/entity/registry.hpp>
 
 #include <cstdint>
 #include <utility>
@@ -15,8 +16,8 @@ namespace unravel
  * @struct contact_links
  * @brief Head of one body's intrusive contact list, plus the counters that gate removal.
  *
- * Lives on whatever per-body component the backend already keeps, so resolving it from
- * an entity is a single sparse-set probe.
+ * Lives on a component of the body, so resolving it from an entity is a single
+ * sparse-set probe.
  */
 struct contact_links
 {

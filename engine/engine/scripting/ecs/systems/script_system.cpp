@@ -1890,7 +1890,7 @@ struct script_gizmo_pass_guard
 /// The C# name of a gizmo hook.
 auto get_gizmo_hook_name(int hook) -> const char*
 {
-    return hook == script_system::authoring_hook::draw_gizmos_selected ? "OnDrawGizmosSelected" : "OnDrawGizmos";
+    return hook == script_system::script_hook::draw_gizmos_selected ? "OnDrawGizmosSelected" : "OnDrawGizmos";
 }
 } // namespace
 
@@ -1919,12 +1919,12 @@ void script_system::draw_gizmos(scene& scn, const gizmo_draw_request& request)
         {
             gizmo_entities_.push_back(entity);
         }
-        call_gizmo_hook(registry, authoring_hook::draw_gizmos);
+        call_gizmo_hook(registry, script_hook::draw_gizmos);
     }
     if(request.selected_objects)
     {
         gizmo_entities_.assign(request.selected.begin(), request.selected.end());
-        call_gizmo_hook(registry, authoring_hook::draw_gizmos_selected);
+        call_gizmo_hook(registry, script_hook::draw_gizmos_selected);
     }
 }
 
@@ -1957,11 +1957,7 @@ void script_system::draw_script_gizmos(const script_component& comp, int hook)
         }
         auto& state = *script.state;
         const auto obj = script.pinned->get_object();
-        if(state.authoring_hooks < 0)
-        {
-            state.authoring_hooks = get_authoring_hooks(obj.get_type());
-        }
-        if((state.authoring_hooks & hook) == 0)
+        if((get_script_hooks(script) & hook) == 0)
         {
             continue;
         }
@@ -1975,7 +1971,7 @@ void script_system::draw_script_gizmos(const script_component& comp, int hook)
         }
         try
         {
-            cache_.draw_gizmos_invoker(obj, hook == authoring_hook::draw_gizmos_selected ? 1 : 0);
+            cache_.draw_gizmos_invoker(obj, hook == script_hook::draw_gizmos_selected ? 1 : 0);
         }
         catch(const dotnet::exception& e)
         {
@@ -2004,15 +2000,70 @@ auto script_system::get_script_scene() const -> scene&
     return script_scene_ != nullptr ? *script_scene_ : engine::context().get_cached<ecs>().get_scene();
 }
 
-auto script_system::get_authoring_hooks(const dotnet::type& type) const -> int
+namespace
+{
+/// The callback @p method overrides (a script_hook bit); 0 for any other method.
+auto get_overridden_hook(const dotnet::method& method) -> int
+{
+    using script_hook = script_system::script_hook;
+    struct hook_method
+    {
+        hpp::string_view name;
+        /// The type of its one parameter; empty for a method without one.
+        hpp::string_view parameter;
+        int hook{};
+    };
+    static const std::array<hook_method, 7> hook_methods{{
+        {"OnDrawGizmos", "", script_hook::draw_gizmos},
+        {"OnDrawGizmosSelected", "", script_hook::draw_gizmos_selected},
+        {"OnValidate", "", script_hook::validate},
+        {"OnCollisionEnter", "Collision", script_hook::collision_enter},
+        {"OnCollisionExit", "Collision", script_hook::collision_exit},
+        {"OnSensorEnter", "Collision", script_hook::sensor_enter},
+        {"OnSensorExit", "Collision", script_hook::sensor_exit},
+    }};
+    const std::string name = method.get_name();
+    const auto found = std::find_if(hook_methods.begin(),
+                                    hook_methods.end(),
+                                    [&](const hook_method& candidate)
+                                    {
+                                        return candidate.name == name;
+                                    });
+    if(found == hook_methods.end() || method.is_static())
+    {
+        return 0;
+    }
+    const auto parameters = method.get_param_types();
+    const bool is_override = found->parameter.empty()
+                                 ? parameters.empty()
+                                 : parameters.size() == 1 && parameters.front().get_name() == found->parameter;
+    return is_override ? found->hook : 0;
+}
+} // namespace
+
+auto script_system::get_script_hooks(const script_component::script_object& script) const -> int
+{
+    if(!script.state || !script.pinned)
+    {
+        return 0;
+    }
+    int& hooks = script.state->hooks;
+    if(hooks < 0)
+    {
+        hooks = get_script_hooks(script.pinned->get_object().get_type());
+    }
+    return hooks;
+}
+
+auto script_system::get_script_hooks(const dotnet::type& type) const -> int
 {
     if(!type.valid() || !cache_.script_component_type.valid())
     {
         return 0;
     }
     const auto* handle = static_cast<const void*>(type.get_internal_ptr());
-    const auto cached = authoring_hooks_by_type_.find(handle);
-    if(cached != authoring_hooks_by_type_.end())
+    const auto cached = script_hooks_by_type_.find(handle);
+    if(cached != script_hooks_by_type_.end())
     {
         return cached->second;
     }
@@ -2028,14 +2079,7 @@ auto script_system::get_authoring_hooks(const dotnet::type& type) const -> int
             {
                 for(const auto& method : current.get_methods(false))
                 {
-                    if(method.is_static() || !method.get_param_types().empty())
-                    {
-                        continue;
-                    }
-                    const auto name = method.get_name();
-                    hooks |= name == "OnDrawGizmos" ? authoring_hook::draw_gizmos : 0;
-                    hooks |= name == "OnDrawGizmosSelected" ? authoring_hook::draw_gizmos_selected : 0;
-                    hooks |= name == "OnValidate" ? authoring_hook::validate : 0;
+                    hooks |= get_overridden_hook(method);
                 }
             }
         }
@@ -2044,7 +2088,7 @@ auto script_system::get_authoring_hooks(const dotnet::type& type) const -> int
     {
         log_exception(e);
     }
-    authoring_hooks_by_type_.emplace(handle, hooks);
+    script_hooks_by_type_.emplace(handle, hooks);
     return hooks;
 }
 
@@ -2435,11 +2479,7 @@ void script_system::validate_script(entt::handle owner, const script_component::
     {
         return;
     }
-    if(state.authoring_hooks < 0)
-    {
-        state.authoring_hooks = get_authoring_hooks(obj.get_type());
-    }
-    if((state.authoring_hooks & authoring_hook::validate) == 0)
+    if((get_script_hooks(script) & script_hook::validate) == 0)
     {
         return;
     }
@@ -2683,7 +2723,7 @@ void script_system::forget_library_sources(const std::string& protocol)
 {
     library_sources_.erase(protocol);
     source_files_by_type_.clear();
-    authoring_hooks_by_type_.clear();
+    script_hooks_by_type_.clear();
     logged_gizmo_failures_.clear();
     logged_validation_problems_.clear();
 }

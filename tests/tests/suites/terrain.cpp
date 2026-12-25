@@ -30,6 +30,7 @@
  */
 
 #include "../tests.h"
+#include "contact_recorder.h"
 
 #include <engine/assets/asset_manager.h>
 #include <engine/ecs/components/transform_component.h>
@@ -38,6 +39,7 @@
 #include <engine/foliage/foliage_far_canopy.h>
 #include <engine/physics/backend/physics_backend.h>
 #include <engine/physics/ecs/components/physics_component.h>
+#include <engine/physics/surface_material.h>
 #include <engine/rendering/camera.h>
 #include <engine/settings/settings.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
@@ -1355,6 +1357,7 @@ void test_colliders_hold_a_sphere(rtti::context& ctx, physics_backend_type type,
     const math::vec3 origin(-20.0f, 3.0f, 10.0f);
     auto terrain_entity = scene::create_entity(registry, "terrain");
     terrain_entity.get<transform_component>().set_position_global(origin);
+    (void)terrain_entity.get_or_emplace<active_component>();
     auto spawn_sphere = [&](const char* sphere_name, const math::vec2& local)
     {
         auto e = scene::create_entity(registry, sphere_name);
@@ -1372,6 +1375,15 @@ void test_colliders_hold_a_sphere(rtti::context& ctx, physics_backend_type type,
     };
     auto resting = spawn_sphere("resting", math::vec2(70.0f, 40.0f));
     auto falling = spawn_sphere("falling", math::vec2(155.0f, 75.0f));
+    auto zone = spawn_sphere("zone", math::vec2(70.0f, 40.0f));
+    zone.get<transform_component>().set_position_global(origin + math::vec3(70.0f, 23.0f, 40.0f));
+    zone.get<transform_component>().set_scale_global(math::vec3(8.0f));
+    zone.get<physics_component>().set_body_type(rigidbody_type::static_body);
+    zone.get<physics_component>().set_is_sensor(true);
+    contact_recorder heard;
+    heard.hear(terrain_entity);
+    heard.hear(zone);
+    backend->set_contact_listener(heard);
 
     backend->on_play_begin(ctx);
     physical_terrain terrain;
@@ -1379,13 +1391,17 @@ void test_colliders_hold_a_sphere(rtti::context& ctx, physics_backend_type type,
     terrain.origin = origin;
     backend->set_terrain_colliders(terrain_entity, terrain);
     const delta_t dt(1.0f / 60.0f);
-    for(int i = 0; i < 600; ++i)
+    const auto step = [&](int count)
     {
-        backend->sync_to_physics(ctx, dt);
-        backend->simulate(dt);
-        backend->sync_from_physics(ctx);
-        backend->dispatch_contacts(ctx);
-    }
+        for(int i = 0; i < count; ++i)
+        {
+            backend->sync_to_physics(ctx, dt);
+            backend->simulate(dt);
+            backend->sync_from_physics(ctx);
+            backend->dispatch_contacts(ctx);
+        }
+    };
+    step(600);
     const math::vec3 rest = resting.get<transform_component>().get_position_global();
     const auto ground = data->sample_height(math::vec2(rest.x - origin.x, rest.z - origin.z));
     check(ground.has_value(), std::string(name) + ": the resting sphere is over the terrain");
@@ -1403,12 +1419,96 @@ void test_colliders_hold_a_sphere(rtti::context& ctx, physics_backend_type type,
         check(fell.y > origin.y, std::string(name) + ": a backend without holes holds a sphere over one");
     }
 
+    const auto landings = heard.find(terrain_entity, resting, false);
+    check(!landings.empty(), std::string(name) + ": a terrain hears of what lands on it");
+    // About 37 m of fall to the plateau.
+    check(!landings.empty() && contact_recorder::get_speed(landings.front()) > 20.0f,
+          std::string(name) + ": and how hard it landed");
+    const int ended = heard.count_ended(terrain_entity, resting);
+    check_eq(int(landings.size()) - ended, 1, std::string(name) + ": the sphere at rest still touches it");
+    check(heard.count_begun(zone, resting) >= 1, std::string(name) + ": a sensor on the terrain hears of the sphere");
+    check_eq(heard.count_begun(zone, terrain_entity), 0, std::string(name) + ": but not of the terrain it stands in");
+
+    // Turned off, its colliders stand until its system takes them away.
+    terrain_entity.remove<active_component>();
+    step(2);
+    check_eq(heard.count_begun(terrain_entity, resting), int(landings.size()),
+             std::string(name) + ": nothing meets a terrain that is turned off");
+    (void)terrain_entity.get_or_emplace<active_component>();
+    step(1);
+    check_eq(heard.count_begun(terrain_entity, resting), int(landings.size()) + 1,
+             std::string(name) + ": and what rests on it meets it once it is on again");
+
+    // Made again as they were, as an edit of the terrain does.
+    backend->set_terrain_colliders(terrain_entity, terrain);
+    step(1);
+    check_eq(heard.count_ended(terrain_entity, resting), ended,
+             std::string(name) + ": terrain colliders made again keep what rests on them");
+
     backend->remove_terrain_colliders(terrain_entity);
+    step(1);
+    const auto partings = heard.find(terrain_entity, resting, true);
+    check(int(partings.size()) == ended + 1 && partings.back().reason == contact_end_reason::separated,
+          std::string(name) + ": taking them away ends the contact");
+    step(60);
+    check(resting.get<transform_component>().get_position_global().y < rest.y - 1.0f,
+          std::string(name) + ": and what slept on them falls");
     backend->on_play_end(ctx);
+    check(!terrain_entity.all_of<contact_participant>(), std::string(name) + ": play leaves nothing on the terrain");
+    scene::destroy_entity(zone);
     scene::destroy_entity(resting);
     scene::destroy_entity(falling);
     scene::destroy_entity(terrain_entity);
     backend->deinit();
+}
+
+/// The ground is of the material of the layer painted most there, and of the terrain's own where that layer has none.
+void test_surface_material_follows_the_paint(rtti::context& ctx)
+{
+    std::printf("test_surface_material_follows_the_paint\n");
+    auto& am = ctx.get_cached<asset_manager>();
+    const auto make_material = [&](const std::string& name, float friction)
+    {
+        auto material = std::make_shared<physics_material>();
+        material->friction = friction;
+        return am.get_asset_from_instance<physics_material>("runtime:/tests/" + name + ".phyrmat", material);
+    };
+    const auto soil = make_material("surface_soil", 0.9f);
+    const auto rock = make_material("surface_rock", 0.1f);
+    terrain_area painted;
+    painted.min = math::vec2(70.0f, 10.0f);
+    painted.max = math::vec2(120.0f, 60.0f);
+    terrain_paint_settings paint;
+    paint.layer = 1;
+    const auto data = bake_flat_with(5.0f, {std::make_shared<terrain_paint_op>(nullptr, painted, paint)});
+    require(data && data->is_complete(), "the painted bake is complete");
+
+    auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
+    auto ground = scene::create_entity(registry, "ground");
+    auto& terrain = ground.emplace<terrain_component>();
+    terrain.set_layout(data->layout);
+    terrain.set_physics_material(soil);
+    std::vector<terrain_layer> layers(2);
+    layers[1].physics = rock;
+    terrain.set_layers(layers);
+    terrain.set_data(data);
+    const math::vec3 origin = terrain.get_origin();
+    check(get_surface_material(ground, origin + math::vec3(95.0f, 5.0f, 35.0f)) == rock, "the painted layer's own");
+    check(get_surface_material(ground, origin + math::vec3(20.0f, 5.0f, 20.0f)) == soil,
+          "the terrain's own where the layer painted has none");
+    check(get_surface_material(ground, origin + math::vec3(-50.0f, 5.0f, 20.0f)) == soil, "and past its edge");
+
+    // What bodies slide on is what the query names.
+    const auto surfaces = terrain.get_layer_surfaces();
+    check(surfaces.size() == 2 && surfaces[0].friction == soil.get()->friction &&
+              surfaces[1].friction == rock.get()->friction,
+          "the colliders' surface of a layer without a material is the terrain's");
+    layers[1].physics = {};
+    terrain.set_layers(layers);
+    check(terrain.get_layer_surfaces().empty(), "no layer with a material of its own leaves the terrain's everywhere");
+    scene::destroy_entity(ground);
+    am.unload_asset<physics_material>(soil.id());
+    am.unload_asset<physics_material>(rock.id());
 }
 
 void test_select_level_covers_the_terrain_once()
@@ -2436,6 +2536,7 @@ void run_terrain_suite(rtti::context& ctx)
     RUN_CASE(test_sun_shadow_reader());
     RUN_CASE(test_sun_shadow_shader_constants());
     RUN_CASE(test_modifiers_go_to_the_terrain_under_them());
+    RUN_CASE(test_surface_material_follows_the_paint(ctx));
     RUN_CASE(test_colliders_hold_a_sphere(ctx, physics_backend_type::box3d, "Box3D"));
     RUN_CASE(test_colliders_hold_a_sphere(ctx, physics_backend_type::bullet, "Bullet"));
 }

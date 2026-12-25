@@ -43,6 +43,12 @@ namespace Unravel.Core
         public int part;
 
         /// <summary>
+        /// What the surface is made of where the cast hit it, as <see cref="Physics.GetSurfaceMaterial"/> tells it.
+        /// Null when it has no physics material.
+        /// </summary>
+        public PhysicsMaterial material => Physics.GetSurfaceMaterial(entity, point);
+
+        /// <summary>
         /// Returns a string representation of the raycast hit.
         /// </summary>
         /// <returns>A string that represents the raycast hit.</returns>
