@@ -52,6 +52,8 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   changed kind, or enabled again. Bullet has the same rule and limits. Its `dynamics_world_t` moves the
   body inside the step: contacts are solved at the old pose with the speed to the new one, since at the
   new pose a lift would push its load ahead of itself.
+- Box3D reuses a contact until its bodies have moved or turned enough. Kinematic bodies have that off
+  (`may_keep_contacts`): on a platform that turns, what lies on it would drift outward.
 - Box3D kinematic bodies never sleep. A body a moving kinematic body touches gets its sleep
   count restarted (`restart_sleep_count`), as `set_body_awake(true)` (C# `WakeUp`) does;
   without that, a crate a platform lets go of falls asleep in the air.

@@ -3215,16 +3215,11 @@ void test_a_platform_takes_crates_along(rtti::context& ctx, physics_backend_type
     {
         platform.set_rotation_global(math::angleAxis(0.5f * ease_in(time, 2.0f), math::vec3{0.0f, 1.0f, 0.0f}));
     };
-    std::vector<platform_case> cases{{"sideways", slide({1.0f, 0.0f, 0.0f}, 3.0f)},
-                                     {"to and fro", swing},
-                                     {"up", slide({0.0f, 1.0f, 0.0f}, 2.0f)},
-                                     {"down", slide({0.0f, -1.0f, 0.0f}, 2.0f)}};
-    // Box3D keeps a contact as it was until its bodies have turned by some degrees, and friction there leads a crate
-    // outward.
-    if(backend == physics_backend_type::bullet)
-    {
-        cases.push_back({"around", turn});
-    }
+    const std::vector<platform_case> cases{{"sideways", slide({1.0f, 0.0f, 0.0f}, 3.0f)},
+                                           {"to and fro", swing},
+                                           {"up", slide({0.0f, 1.0f, 0.0f}, 2.0f)},
+                                           {"down", slide({0.0f, -1.0f, 0.0f}, 2.0f)},
+                                           {"around", turn}};
     // A crate goes straight on in a step, which takes it outward by about 7 cm on the platform that turns.
     constexpr float tolerance = 0.08f;
     for(const auto& ride : cases)

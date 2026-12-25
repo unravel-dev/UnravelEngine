@@ -2013,6 +2013,13 @@ void rebuild_shapes(box3d::world& world, box3d::rigidbody& body, physics_compone
     update_rigidbody_mass_and_inertia(body, comp);
 }
 
+/// Whether the contacts of a body may stay as they are while it moves and turns a little, which saves their update. On
+/// a platform that turns, friction at places a step or more old leads what lies on it outward.
+auto may_keep_contacts(const physics_component& comp) -> bool
+{
+    return comp.get_body_type() != rigidbody_type::kinematic;
+}
+
 void update_rigidbody_kind(box3d::rigidbody& body, physics_component& comp)
 {
     if(!b3Body_IsValid(body.body))
@@ -2027,6 +2034,7 @@ void update_rigidbody_kind(box3d::rigidbody& body, physics_component& comp)
         // A body made kinematic where it stands (an arrow that sticks) is placed, not moved, by the pose it is given.
         body.placed = false;
     }
+    b3Body_EnableContactRecycling(body.body, may_keep_contacts(comp));
     switch(comp.get_body_type())
     {
         case rigidbody_type::static_body:
@@ -2238,6 +2246,7 @@ void make_rigidbody(box3d::world& world, entt::handle entity, physics_component&
     def.angularDamping = comp.get_angular_damping();
     def.isBullet = comp.get_body_type() == rigidbody_type::dynamic && comp.is_continuous();
     def.enableSleep = comp.get_body_type() != rigidbody_type::kinematic && comp.can_sleep();
+    def.enableContactRecycling = may_keep_contacts(comp);
     def.isAwake = true;
     def.isEnabled = entity.all_of<active_component>();
     def.position = b3ToPos(b3Vec3_zero);
