@@ -1623,6 +1623,7 @@ void shadowmap_generator::update(const camera& cam, const light& l, const math::
     uniforms_.m_YOffset = currentSmSettings->m_yOffset;
     uniforms_.m_showSmCoverage = float(settings_.m_showSmCoverage);
     uniforms_.m_numSplits = float(settings_.m_numSplits);
+    uniforms_.m_shadowStrength = l.shadow_params.strength;
     uniforms_.m_lightPtr = (LightType::DirectionalLight == settings_.m_lightType) ? &directional_light_ : &point_light_;
 
     uniforms_.m_cascadeFadeStart = get_cascade_fade_start(currentSmSettings->m_far, settings_.m_lastBorder);

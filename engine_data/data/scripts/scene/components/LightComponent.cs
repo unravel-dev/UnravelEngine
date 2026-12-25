@@ -23,8 +23,7 @@ namespace Unravel.Core
     {
         /// <summary>
         /// Whether the light shines. A disabled light renders no light and no shadows and adds
-        /// nothing to the global illumination, while its entity stays active. Intensity 0 is not
-        /// "off": the light still renders its shadow maps.
+        /// nothing to the global illumination, while its entity stays active.
         /// </summary>
         public bool enabled
         {
@@ -39,6 +38,26 @@ namespace Unravel.Core
         {
             get => internal_m2n_light_get_color(owner);
             set => internal_m2n_light_set_color(owner, value);
+        }
+
+        /// <summary>
+        /// Whether the light has the color of its <see cref="temperature"/>, which <see cref="color"/> then tints.
+        /// </summary>
+        public bool useTemperature
+        {
+            get => internal_m2n_light_get_use_temperature(owner);
+            set => internal_m2n_light_set_use_temperature(owner, value);
+        }
+
+        /// <summary>
+        /// Color temperature in Kelvin, from 1000 to 15000: a candle is about 1900, a warm light bulb 2700,
+        /// daylight 6500 (white) and a clear blue sky above 10000. It changes the color and not the brightness, and
+        /// only while <see cref="useTemperature"/> is on.
+        /// </summary>
+        public float temperature
+        {
+            get => internal_m2n_light_get_temperature(owner);
+            set => internal_m2n_light_set_temperature(owner, value);
         }
 
         /// <summary>
@@ -88,6 +107,16 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// How dark the shadows are, from 0 to 1: at 0.7 a shadowed place still gets 30% of the light. At 0 the
+        /// light casts no shadows.
+        /// </summary>
+        public float shadowStrength
+        {
+            get => internal_m2n_light_get_shadow_strength(owner);
+            set => internal_m2n_light_set_shadow_strength(owner, value);
+        }
+
+        /// <summary>
         /// Range for point and spot lights.
         /// </summary>
         public float range
@@ -132,6 +161,25 @@ namespace Unravel.Core
         {
             get => internal_m2n_light_get_source_length(owner);
             set => internal_m2n_light_set_source_length(owner, value);
+        }
+
+        /// <summary>
+        /// Metres from the camera to a point or spot light beyond which the light is off, with its shadows and what it
+        /// bounces (0 = no limit). Reflection probes keep the light at any distance.
+        /// </summary>
+        public float maxDrawDistance
+        {
+            get => internal_m2n_light_get_max_draw_distance(owner);
+            set => internal_m2n_light_set_max_draw_distance(owner, value);
+        }
+
+        /// <summary>
+        /// Metres before <see cref="maxDrawDistance"/> over which the light fades out.
+        /// </summary>
+        public float drawDistanceFade
+        {
+            get => internal_m2n_light_get_draw_distance_fade(owner);
+            set => internal_m2n_light_set_draw_distance_fade(owner, value);
         }
 
         [MethodImpl(MethodImplOptions.InternalCall)]
@@ -205,5 +253,35 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void internal_m2n_light_set_source_length(Entity eid, float length);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern bool internal_m2n_light_get_use_temperature(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_light_set_use_temperature(Entity eid, bool useTemperature);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern float internal_m2n_light_get_temperature(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_light_set_temperature(Entity eid, float temperature);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern float internal_m2n_light_get_shadow_strength(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_light_set_shadow_strength(Entity eid, float strength);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern float internal_m2n_light_get_max_draw_distance(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_light_set_max_draw_distance(Entity eid, float distance);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern float internal_m2n_light_get_draw_distance_fade(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_light_set_draw_distance_fade(Entity eid, float distance);
     }
 }

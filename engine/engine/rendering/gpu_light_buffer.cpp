@@ -3,7 +3,10 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/ecs.h>
 #include <engine/profiler/profiler.h>
+#include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/ecs/components/light_component.h>
+
+#include <algorithm>
 
 namespace unravel
 {
@@ -22,6 +25,17 @@ auto get_vec4_buffer_layout() -> const bgfx::VertexLayout&
     }();
     return layout;
 }
+}
+
+/// How much of @p l, at @p position, the camera of @p eyes that is nearest to it sees (light::compute_draw_fade).
+auto compute_nearest_draw_fade(const light& l, const math::vec3& position, hpp::span<const math::vec3> eyes) -> float
+{
+    float fade = eyes.empty() ? 1.0f : 0.0f;
+    for(size_t i = 0; i < eyes.size() && fade < 1.0f; ++i)
+    {
+        fade = math::max(fade, l.compute_draw_fade(position, eyes[i]));
+    }
+    return fade;
 }
 
 auto to_gpu_light_type(light_type type) -> gpu_light_buffer::gpu_light_type
@@ -67,6 +81,56 @@ constexpr uint64_t fnv_offset_basis = 1469598103934665603ull;
 constexpr uint64_t fnv_prime = 1099511628211ull;
 } // namespace
 
+void light_eyes::ask(const void* viewer, const math::vec3& eye, uint64_t frame)
+{
+    const auto known = std::find_if(viewers_.begin(),
+                                    viewers_.end(),
+                                    [&](const viewer_eye& entry)
+                                    {
+                                        return entry.viewer == viewer;
+                                    });
+    if(known == viewers_.end())
+    {
+        viewers_.push_back({viewer, eye, frame, 1});
+        return;
+    }
+    if(known->frame != frame)
+    {
+        known->interval = frame - known->frame;
+        known->frame = frame;
+    }
+    known->eye = eye;
+}
+
+auto light_eyes::collect(uint64_t frame) -> hpp::span<const math::vec3>
+{
+    // A camera that does not count yet stays known for as long as one may wait between two renders: its next ask tells
+    // how far apart they are.
+    constexpr uint64_t forgotten_after = uint64_t(camera_component::MAX_RENDER_EVERY) * 2u;
+    viewers_.erase(std::remove_if(viewers_.begin(),
+                                  viewers_.end(),
+                                  [&](const viewer_eye& entry)
+                                  {
+                                      return frame - entry.frame > forgotten_after;
+                                  }),
+                   viewers_.end());
+    eyes_.clear();
+    for(const auto& entry : viewers_)
+    {
+        if(frame - entry.frame <= entry.interval * 2u)
+        {
+            eyes_.push_back(entry.eye);
+        }
+    }
+    return eyes_;
+}
+
+void light_eyes::clear()
+{
+    viewers_.clear();
+    eyes_.clear();
+}
+
 void gpu_light_buffer::ensure_capacity(uint32_t required_vec4)
 {
     if(bgfx::isValid(buffer_) && required_vec4 <= capacity_vec4_)
@@ -87,7 +151,7 @@ void gpu_light_buffer::ensure_capacity(uint32_t required_vec4)
     buffer_uploaded_ = false;
 }
 
-void gpu_light_buffer::update(scene& scn, intensity_kind kind)
+void gpu_light_buffer::update(scene& scn, intensity_kind kind, hpp::span<const math::vec3> eyes)
 {
     APP_SCOPE_PERF("Rendering/GPU Light Buffer");
     data_.clear();
@@ -101,11 +165,17 @@ void gpu_light_buffer::update(scene& scn, intensity_kind kind)
             // A light that adds nothing (disabled, or for the GI an indirect intensity of 0) keeps a record
             // with zero intensity and no shadows: the record order and count stay stable, so turning
             // a light on or off relights only its own reach instead of the whole scene.
-            const float intensity = kind == intensity_kind::indirect ? light.intensity * light.indirect_intensity
-                                                                      : light.intensity;
-            const bool contributes = light_comp.is_enabled() && intensity > 0.0f;
             const auto world_transform = light_component::get_light_frame(transform_comp.get_transform_global());
             const auto position = world_transform.get_position();
+            float fade = compute_nearest_draw_fade(light, position, eyes);
+            float intensity = light.intensity;
+            if(kind == intensity_kind::indirect)
+            {
+                intensity *= light.indirect_intensity;
+                fade = math::round(fade * indirect_fade_steps) / indirect_fade_steps;
+            }
+            intensity *= fade;
+            const bool contributes = light_comp.is_enabled() && intensity > 0.0f;
             const auto direction = world_transform.z_unit_axis();
             const auto source_axis = light.compute_source_axis(world_transform.y_unit_axis());
             const auto type = to_gpu_light_type(light.type);
@@ -145,8 +215,9 @@ void gpu_light_buffer::update(scene& scn, intensity_kind kind)
             dst[13] = cos_outer;
             // The emitter, as the direct pass gets it in u_light_source.
             dst[14] = light.type == light_type::directional ? 0.0f : light.source_radius;
-            // 1 when the light casts shadows: GI traces their visibility, as the direct lighting pass shadows them.
-            dst[15] = contributes && light.casts_shadows ? 1.0f : 0.0f;
+            // The share of the light its shadows take away, 0 for a light that casts none: GI traces their visibility,
+            // as the direct lighting pass shadows them.
+            dst[15] = contributes && light.casts_shadows ? light.shadow_params.strength : 0.0f;
             dst[16] = source_axis.x;
             dst[17] = source_axis.y;
             dst[18] = source_axis.z;

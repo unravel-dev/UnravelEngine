@@ -201,6 +201,7 @@ struct Uniforms
     {
         m_ambientPass = 1.0f;
         m_lightingPass = 1.0f;
+        m_shadowStrength = 1.0f;
 
         m_shadowMapBias = 0.003f;
         m_shadowMapOffset = 0.0f;
@@ -379,7 +380,8 @@ struct Uniforms
         {
             float m_ambientPass;
             float m_lightingPass;
-            float m_unused00;
+            /// The share of the light its shadows take away (light::shadowmap_params::strength).
+            float m_shadowStrength;
             float m_numSplits;
         };
 
@@ -845,6 +847,12 @@ public:
 
     /// What @p l asks the atlas for in a view it reaches with @p importance (shadow_atlas_request::importance).
     auto make_atlas_request(const light& l, float importance) const -> shadow_atlas_request;
+
+    /// The share of the light its shadows take away (light::shadowmap_params::strength), as of the last update.
+    auto get_strength() const -> float
+    {
+        return uniforms_.m_shadowStrength;
+    }
 
     /// Whether the light has a map to sample: its own, or its tile in the atlas.
     auto has_shadow_map() const -> bool;

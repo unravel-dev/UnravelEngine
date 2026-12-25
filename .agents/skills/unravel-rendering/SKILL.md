@@ -132,6 +132,11 @@ Pipeline, targets and draws:
   its source lies along +y. Every reader (lighting, shadows, fog, the GPU light list, the sun, culling, the editor's
   gizmo) goes through it. Never `reset_scale()` a light's transform: the decomposition keeps a mirror as negative
   scale, and resetting it turns the light around.
+- A reader of lights takes a light through `limit_light` and `light::fade_for_camera` (its Max Draw Distance) before it
+  tests the intensity, its color from `light_component::get_linear_color` (the temperature is in it), and mixes its
+  shadow toward 1 by `shadow_params.strength`; cloud shadows are not the light's own and stay whole. What every view of
+  a frame shares (a point light's shadow map, the GI's light list, a probe capture) never drops a light for one camera's
+  distance: a pipeline step fades from `run_context::get_light_viewer`, which a probe capture has none of.
 - Shadow biases are in texels (`light.h`).
 - Sun shadow edges never move while the camera moves or turns: cascades keep their texel size and snap in whole texels,
   the crops are placed around the camera's view and never from the scene's boxes, and a caster's dither reads
@@ -263,6 +268,7 @@ the G-buffer never hold screen AO, and direct light takes none. Read
 | Render targets, `render_view` | "render view" |
 | Culling, batching, instancing | "render culling", "instanced draws", "skinning palettes" |
 | Material properties, change keys | "render change", "shadow caching", "material instances" |
+| Lights | "lights", "feature limits" |
 | Shadows | "shadow atlas", "shadow caching", "cascade placement", "render culling" |
 | Exposure, specular occlusion, fog | "pre-exposure", "specular occlusion", "fog" |
 | Particles | "particle motion", "particle emitter desc" |

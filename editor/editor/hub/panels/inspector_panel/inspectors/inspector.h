@@ -165,7 +165,29 @@ public:
      */
     static auto get_current() -> property_layout*;
 
+    /// Whether the rows of the current window are drawn with the label over the value, which a narrow window does.
+    static auto is_window_stacked() -> bool;
+
+    /// Where a row's value is drawn: its top left corner and the width of its room, what row_value_reserve keeps free
+    /// included.
+    struct value_cell
+    {
+        ImVec2 pos{};
+        float width{};
+    };
+    /// The value cell of the row drawn last since the last call; empty when none was drawn.
+    static auto take_last_value_cell() -> hpp::optional<value_cell>;
+
 private:
+    /// The sibling the row shows as its checkbox (TOGGLE_PROPERTY_ATTRIBUTE); empty for none.
+    auto find_toggle() const -> entt::meta_data;
+
+    /// Whether the prefab instance overrides what the row shows: its property, or the row's checkbox.
+    auto is_prefab_overridden() const -> bool;
+
+    /// Reverts what is_prefab_overridden finds to the prefab's.
+    void revert_to_prefab() const;
+
     /// Opens the row's table, its label column sized to the window's divider, and drags the divider.
     void begin_columns();
 
@@ -224,6 +246,10 @@ private:
     /// The items the row's label menu lists after its own; empty for none.
     std::function<void()> menu_items_;
 };
+
+/// The width the values of the rows leave free at their right, for what an object's inspector draws beside several of
+/// its rows. Set with an inspected_context_scope.
+inline float row_value_reserve = 0.0f;
 
 /**
  * @brief A tinted note above an object's values: @p icon in @p color, a bold @p title over a muted, wrapped

@@ -148,7 +148,9 @@ vec3 GiCardLightIrradiance(GpuLight light, int light_index, vec3 position, vec3 
 	{
 		return vec3_splat(0.0);
 	}
-	float visibility = is_local ? 1.0 : CloudShadow(position, to_light);
+	float cloud_shadow = is_local ? 1.0 : CloudShadow(position, to_light);
+	float unshadowed = light.intensity * attenuation * n_dot_l * cloud_shadow;
+	float visibility = 1.0;
 #if GI_CARD_DETAIL_SUN_SHADOW
 	// The sun of the mask: the meshes and the terrains past them shadow it there, the canopy on the way.
 	BRANCH
@@ -161,7 +163,7 @@ vec3 GiCardLightIrradiance(GpuLight light, int light_index, vec3 position, vec3 
 			visibility *= GiCanopyTransmittance(rt_make_ray(position, to_light, 0.0, GI_DIRECTIONAL_SHADOW_DISTANCE),
 			                                    GI_DIRECTIONAL_SHADOW_DISTANCE, 0.5);
 		}
-		return light.color * (light.intensity * attenuation * n_dot_l * visibility);
+		return light.color * (unshadowed * mix(1.0, visibility, light.shadow_strength));
 	}
 #else
 	// The scene's sun: the terrains past the distance field's stretch of the shadow ray, across the ground, shadow it
@@ -172,11 +174,11 @@ vec3 GiCardLightIrradiance(GpuLight light, int light_index, vec3 position, vec3 
 	}
 #endif
 	BRANCH
-	if(light.casts_shadows && visibility > 0.0)
+	if(light.shadow_strength > 0.0 && visibility * cloud_shadow > 0.0)
 	{
 		visibility *= GiShadowVisibility(position, normal, to_light, light_distance, is_local);
 	}
-	return light.color * (light.intensity * attenuation * n_dot_l * visibility);
+	return light.color * (unshadowed * mix(1.0, visibility, light.shadow_strength));
 }
 
 /// Whether light @p index can light a point of the box (@p tile_min, @p tile_max): a directional light always, a
@@ -185,6 +187,11 @@ bool GiLightReachesTile(int index, vec3 tile_min, vec3 tile_max)
 {
 	uint base = uint(index) * uint(GPU_LIGHT_STRIDE);
 	vec4 l0 = b_gpu_lights[base + 0u];
+	// A light that is off keeps a record without intensity (gpu_light_buffer).
+	if(b_gpu_lights[base + 2u].w <= 0.0)
+	{
+		return false;
+	}
 	if(int(l0.w) == GPU_LIGHT_TYPE_DIRECTIONAL)
 	{
 		return true;

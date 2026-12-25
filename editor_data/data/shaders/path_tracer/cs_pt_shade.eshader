@@ -374,10 +374,11 @@ pt_light_sample pt_sample_sky(pt_bxdf s, vec3 facing_normal, vec3 V, pt_sampler 
 }
 
 /**
- * What the scene's lights bring the surface @p s at @p position, seen from @p V: the lights that cast no shadow at
- * once (returned), and one of those that do or the sky (pt_sample_sky), chosen by the luminance it would bring
- * unshadowed and weighted by its chance, as the shadow ray of path @p path (its light still to be multiplied by what
- * the path carries). Writes the shadow ray and gives true when there is one.
+ * What the scene's lights bring the surface @p s at @p position, seen from @p V: what no shadow takes away at once
+ * (returned: the lights that cast none, and the share the others' Shadow Strength leaves), and the rest of one of the
+ * lights or the sky (pt_sample_sky), chosen by the luminance it would bring unshadowed and weighted by its chance, as
+ * the shadow ray of path @p path (its light still to be multiplied by what the path carries). Writes the shadow ray and
+ * gives true when there is one.
  * @param facing_normal The geometric normal on the side the path arrived from.
  */
 vec3 pt_sample_lights(uint path, pt_bxdf s, vec3 position, vec3 facing_normal, vec3 V, vec3 weight, pt_sampler numbers,
@@ -397,11 +398,8 @@ vec3 pt_sample_lights(uint path, pt_bxdf s, vec3 position, vec3 facing_normal, v
             continue;
         }
         pt_light_sample candidate = pt_sample_light(source, uint(index), s, position, facing_normal, V, numbers);
-        if(!source.casts_shadows)
-        {
-            unshadowed += candidate.reflected;
-            continue;
-        }
+        unshadowed += candidate.reflected * (1.0 - source.shadow_strength);
+        candidate.reflected *= source.shadow_strength;
         float luminance = Luminance(candidate.reflected);
         if(luminance <= 0.0)
         {

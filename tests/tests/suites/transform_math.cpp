@@ -49,29 +49,6 @@ using namespace unravel;
 namespace
 {
 
-// The harness's scalar check_near beside this file's vector one.
-using unravel::test::check_near;
-
-void check_near(const math::vec3& actual, const math::vec3& expected, float tolerance, const std::string& what)
-{
-    if(math::length(actual - expected) <= tolerance)
-    {
-        check(true, what);
-        return;
-    }
-    char values[200];
-    std::snprintf(values,
-                  sizeof(values),
-                  " (got (%.6f, %.6f, %.6f), expected (%.6f, %.6f, %.6f))",
-                  actual.x,
-                  actual.y,
-                  actual.z,
-                  expected.x,
-                  expected.y,
-                  expected.z);
-    check(false, what + values);
-}
-
 void check_finite(const math::vec3& v, const std::string& what)
 {
     check(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z), what);
@@ -1386,12 +1363,6 @@ auto get_matrix_axis(const math::transform& t, const math::vec3& axis) -> math::
     return math::normalize(math::vec3(t.get_matrix() * math::vec4(axis, 0.0f)));
 }
 
-void check_near_vec3(const math::vec3& actual, const math::vec3& expected, float tolerance, const std::string& what)
-{
-    const float off = math::distance(actual, expected);
-    check(off <= tolerance, what + " (off by " + std::to_string(off) + ")");
-}
-
 auto make_rotation(float x, float y, float z) -> math::mat4
 {
     return math::mat4_cast(math::quat(math::radians(math::vec3(x, y, z))));
@@ -1458,7 +1429,7 @@ void test_distance_scale()
         return largest;
     };
     const auto straight = math::get_distance_scale(make_rotation(20.0f, 35.0f, 10.0f) * make_scale(3.0f, 0.5f, -2.0f));
-    check_near_vec3(straight.axes, math::vec3(3.0f, 0.5f, 2.0f), 1e-5f, "without shear: the axes' lengths");
+    check_near(straight.axes, math::vec3(3.0f, 0.5f, 2.0f), 1e-5f, "without shear: the axes' lengths");
     check_near(straight.smallest, 0.5f, 1e-5f, "without shear: the shortest axis");
     const math::mat4 slanted[] = {
         make_scale(3.0f, 1.0f, 1.0f) * make_rotation(0.0f, 0.0f, 45.0f),
@@ -1480,7 +1451,7 @@ void test_distance_scale()
     const float huge = math::get_distance_scale(make_scale(5000.0f, 1.0f, 1.0f) * make_rotation(0.0f, 45.0f, 0.0f)).smallest;
     check_near(huge, 1.0f, 0.02f, "nor does one that stretches it five thousand times");
     const auto flat = math::get_distance_scale(make_scale(2.0f, 0.0f, 3.0f));
-    check_near_vec3(flat.axes, math::vec3(2.0f, 0.0f, 3.0f), 1e-6f, "a flattened axis leans on none");
+    check_near(flat.axes, math::vec3(2.0f, 0.0f, 3.0f), 1e-6f, "a flattened axis leans on none");
 }
 
 void test_placed_box_radius()
@@ -1513,15 +1484,15 @@ void test_light_frame_follows_the_global_axes()
     {
         const math::transform global = parent * child;
         const auto frame = light_component::get_light_frame(global);
-        check_near_vec3(frame.z_unit_axis(),
-                        get_matrix_axis(global, math::vec3(0.0f, 0.0f, 1.0f)),
-                        1e-4f,
-                        "the light shines where " + name + " sends its +z");
-        check_near_vec3(frame.y_unit_axis(),
-                        get_matrix_axis(global, math::vec3(0.0f, 1.0f, 0.0f)),
-                        1e-4f,
-                        "its source axis follows its +y under " + name);
-        check_near_vec3(frame.get_position(), global.get_position(), 1e-5f, "it stays where it is under " + name);
+        check_near(frame.z_unit_axis(),
+                   get_matrix_axis(global, math::vec3(0.0f, 0.0f, 1.0f)),
+                   1e-4f,
+                   "the light shines where " + name + " sends its +z");
+        check_near(frame.y_unit_axis(),
+                   get_matrix_axis(global, math::vec3(0.0f, 1.0f, 0.0f)),
+                   1e-4f,
+                   "its source axis follows its +y under " + name);
+        check_near(frame.get_position(), global.get_position(), 1e-5f, "it stays where it is under " + name);
         const auto scale = math::abs(frame.get_scale());
         check_near(scale.x + scale.y + scale.z, 3.0f, 1e-5f, "its frame has a unit scale under " + name);
     };

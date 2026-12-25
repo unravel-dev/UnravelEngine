@@ -25,6 +25,9 @@ struct editing_manager
 {
     undo_redo_stack undo_stack;
     std::vector<std::shared_ptr<editing_action_t>> pending_actions; // Actions waiting to be executed
+    class undo_group;
+    /// The undo step the actions done now go into; null while each is a step of its own.
+    undo_group* open_undo_group{};
     std::stack<bool> undo_stack_enabled;
 
     struct selection
@@ -468,11 +471,32 @@ struct editing_manager
     private:
         editing_manager* em_{};
     };
+
+    /**
+     * @brief Makes one undo step, named after the first, of the actions done while it lives. With no manager it does
+     * nothing, for callers that group only at times.
+     */
+    class undo_group
+    {
+    public:
+        explicit undo_group(editing_manager* manager);
+        ~undo_group();
+        undo_group(const undo_group&) = delete;
+        auto operator=(const undo_group&) -> undo_group& = delete;
+
+    private:
+        friend struct editing_manager;
+        editing_manager* em_{};
+        undo_group* outer_{};
+        std::vector<std::shared_ptr<editing_action_t>> steps_;
+    };
     
     // Execute all pending actions (called automatically each frame)
     void execute_actions();
     /// Executes one action now: runs it, notifies, and moves it to the undo stack if undoable.
     void execute_action(std::shared_ptr<editing_action_t>& action);
+    /// Gives @p action, which ran, to the undo group being made, or to the undo stack without one.
+    void add_undo_step(std::shared_ptr<editing_action_t> action);
     /// Rebuilds the armatures the just-executed @p action left pending (a mesh change) and
     /// replaces @p action with one undo step holding it and the node changes.
     void fold_armature_rebuilds(std::shared_ptr<editing_action_t>& action);

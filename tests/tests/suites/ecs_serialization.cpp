@@ -1890,6 +1890,56 @@ void test_light_source_shape_round_trip()
           "fields the old data lacks keep their values");
 }
 
+/// A light loaded from the document @p saved is written to.
+template<typename OutputArchive, typename InputArchive>
+auto save_and_load_light(const light& saved) -> light
+{
+    std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
+    {
+        OutputArchive ar(stream);
+        try_save(ar, ser20::make_nvp("light", saved));
+    }
+    light loaded;
+    InputArchive ar(stream);
+    check(try_load(ar, ser20::make_nvp("light", loaded)), "the light loads");
+    return loaded;
+}
+
+void test_light_color_shadow_and_distance_round_trip()
+{
+    begin_test("a light's temperature, shadow strength and draw distance round-trip in JSON and binary documents");
+
+    light saved;
+    saved.type = light_type::point;
+    saved.use_temperature = true;
+    saved.temperature = 2700.0f;
+    saved.shadow_params.strength = 0.7f;
+    saved.max_draw_distance = 80.0f;
+    saved.draw_distance_fade = 12.0f;
+    const auto check_loaded = [&](const light& loaded, const std::string& document)
+    {
+        check(loaded.use_temperature && loaded.temperature == saved.temperature,
+              "the temperature loads from " + document);
+        check(loaded.shadow_params.strength == saved.shadow_params.strength,
+              "the shadow strength loads from " + document);
+        check(loaded.max_draw_distance == saved.max_draw_distance &&
+                  loaded.draw_distance_fade == saved.draw_distance_fade,
+              "the draw distance and its fade load from " + document);
+    };
+    check_loaded(save_and_load_light<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(saved), "JSON");
+    check_loaded(save_and_load_light<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(saved), "a binary document");
+
+    // A document from before these settings leaves a light as it was: white, with whole shadows, at any distance.
+    std::stringstream old(R"({"light": {"type": 1, "intensity": 8.0, "shadow_params": {"resolution": 1}}})");
+    light from_old;
+    {
+        ser20::iarchive_associative_t ar(old);
+        check(try_load(ar, ser20::make_nvp("light", from_old)), "an older light loads");
+    }
+    check(!from_old.use_temperature && from_old.shadow_params.strength == 1.0f && from_old.max_draw_distance == 0.0f,
+          "it has no temperature, whole shadows and no draw distance");
+}
+
 void test_light_cascade_splits_round_trip()
 {
     begin_test("a directional light's cascade splits and last border round-trip in JSON and binary documents");
@@ -9522,6 +9572,7 @@ void run_ecs_serialization_cases()
         RUN_CASE(test_absent_components_do_not_throw());
         RUN_CASE(test_failed_load_leaves_siblings_readable());
         RUN_CASE(test_light_source_shape_round_trip());
+        RUN_CASE(test_light_color_shadow_and_distance_round_trip());
         RUN_CASE(test_light_cascade_splits_round_trip());
         RUN_CASE(test_auto_exposure_settings_start_fresh_without_version());
         RUN_CASE(test_prefab_asset_does_not_store_prefab_component());

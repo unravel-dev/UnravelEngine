@@ -10,6 +10,7 @@
 #include <chrono>
 #include <set>
 #include <unordered_set>
+#include <utility>
 #include <hpp/string_view.hpp>
 #include <engine/ecs/components/id_component.h>
 #include <engine/ecs/components/prefab_component.h>
@@ -1303,6 +1304,56 @@ void editing_manager::pop_undo_stack_enabled()
     undo_stack_enabled.pop();
 }
 
+namespace
+{
+/// One undo step of @p steps, which ran already, named after the first.
+auto make_executed_undo_step(std::vector<std::shared_ptr<editing_action_t>> steps) -> std::shared_ptr<editing_action_t>
+{
+    auto combined = std::make_shared<sequence_action_t>();
+    const auto& first = steps.front();
+    combined->name = first->name;
+    combined->undoable = first->undoable;
+    combined->merge_key = first->merge_key;
+    combined->execution_count = first->execution_count;
+    combined->first_run_done = true;
+    combined->sub_actions = std::move(steps);
+    return combined;
+}
+} // namespace
+
+editing_manager::undo_group::undo_group(editing_manager* manager) : em_(manager)
+{
+    if(em_ != nullptr)
+    {
+        outer_ = std::exchange(em_->open_undo_group, this);
+    }
+}
+
+editing_manager::undo_group::~undo_group()
+{
+    if(em_ == nullptr)
+    {
+        return;
+    }
+    em_->open_undo_group = outer_;
+    if(steps_.empty())
+    {
+        return;
+    }
+    // A step alone stays what it is, so a drag still merges into it.
+    em_->add_undo_step(steps_.size() == 1 ? std::move(steps_.front()) : make_executed_undo_step(std::move(steps_)));
+}
+
+void editing_manager::add_undo_step(std::shared_ptr<editing_action_t> action)
+{
+    if(open_undo_group != nullptr)
+    {
+        open_undo_group->steps_.push_back(std::move(action));
+        return;
+    }
+    undo_stack.push_if_undoable(std::move(action));
+}
+
 void editing_manager::execute_action(std::shared_ptr<editing_action_t>& action)
 {
     if(!action)
@@ -1316,7 +1367,7 @@ void editing_manager::execute_action(std::shared_ptr<editing_action_t>& action)
     // Moved to the undo stack if undoable; merging is handled there, now that it has run.
     if(action->is_undoable())
     {
-        undo_stack.push_if_undoable(std::move(action));
+        add_undo_step(std::move(action));
     }
 }
 
@@ -1329,15 +1380,9 @@ void editing_manager::fold_armature_rebuilds(std::shared_ptr<editing_action_t>& 
     }
     // One undo step for the change and the node entities it replaced: undo puts the old nodes
     // back before the old mesh rebinds them by name.
-    auto combined = std::make_shared<sequence_action_t>();
-    combined->name = action->name;
-    combined->undoable = action->undoable;
-    combined->merge_key = action->merge_key;
-    combined->execution_count = action->execution_count;
-    combined->first_run_done = true;
-    combined->sub_actions.push_back(std::move(action));
-    combined->sub_actions.insert(combined->sub_actions.end(), steps.begin(), steps.end());
-    action = std::move(combined);
+    std::vector<std::shared_ptr<editing_action_t>> all{std::move(action)};
+    all.insert(all.end(), steps.begin(), steps.end());
+    action = make_executed_undo_step(std::move(all));
 }
 
 void editing_manager::execute_actions()

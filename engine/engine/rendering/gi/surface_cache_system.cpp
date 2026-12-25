@@ -1146,7 +1146,7 @@ void surface_cache_system::update_global_lighting_state(scene& scn)
     global_sky_ = sky;
 }
 
-void surface_cache_system::update_world(scene& scn)
+void surface_cache_system::update_world(scene& scn, const void* viewer, const math::vec3& eye)
 {
     APP_SCOPE_PERF("GI/SurfaceCache/Update World");
     // An unsupported backend runs no dispatch that could consume what this uploads.
@@ -1160,7 +1160,11 @@ void surface_cache_system::update_world(scene& scn)
     const uint64_t frame = uint64_t(gfx::get_render_frame());
     if(world_frame_ == frame)
     {
-        if(world_scene_ != &scn && !has_warned_second_scene_)
+        if(world_scene_ == &scn)
+        {
+            light_eyes_.ask(viewer, eye, frame);
+        }
+        else if(!has_warned_second_scene_)
         {
             has_warned_second_scene_ = true;
             APPLOG_WARNING("[SurfaceCache] Two scenes asked for global illumination in one frame. The GI describes the "
@@ -1168,6 +1172,11 @@ void surface_cache_system::update_world(scene& scn)
         }
         return;
     }
+    if(world_scene_ != &scn)
+    {
+        light_eyes_.clear();
+    }
+    light_eyes_.ask(viewer, eye, frame);
     world_frame_ = frame;
     world_scene_ = &scn;
     // Before anything is placed: if the atlas ran out since the last frame, drop the whole scene a
@@ -1204,7 +1213,7 @@ void surface_cache_system::update_world(scene& scn)
     release_unused_fields();
     sweep_tracked_placements();
     // The lights the surface cache's direct lighting reads.
-    light_buffer_.update(scn, gpu_light_buffer::intensity_kind::indirect);
+    light_buffer_.update(scn, gpu_light_buffer::intensity_kind::indirect, light_eyes_.collect(frame));
     update_global_lighting_state(scn);
     atlas_.flush();
     const bool are_instances_changed = pack_instances();

@@ -45,6 +45,12 @@ auto limit_light(const light& source, const feature_limits& limits) -> light
     {
         limited.contact_shadow.enabled = false;
     }
+    if(limited.casts_shadows && !limited.draws_shadows())
+    {
+        // Shadows that take no light away are not drawn.
+        limited.casts_shadows = false;
+        limited.contact_shadow.enabled = false;
+    }
     return limited;
 }
 

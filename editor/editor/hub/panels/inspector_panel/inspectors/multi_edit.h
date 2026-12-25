@@ -70,6 +70,22 @@ public:
 /// Whether an edit of a row drawn now is carried to the other selected entities.
 auto covers_edit() -> bool;
 
+/// While it lives, an edit gives every selected entity the drawn entity's value at one more row as well: the checkbox
+/// of the row edited, which may be off on some of them. Each records the overrides of what changed on it.
+class carried_row_scope
+{
+public:
+    /// @param row_path The row, as its saved document names it; empty for none.
+    explicit carried_row_scope(const std::string& row_path);
+    ~carried_row_scope();
+
+    carried_row_scope(const carried_row_scope&) = delete;
+    auto operator=(const carried_row_scope&) -> carried_row_scope& = delete;
+
+private:
+    std::string outer_;
+};
+
 /**
  * @brief Tells that a drag field's value changed this frame. While the mouse drags it, the edit moves each selected
  *        entity's value by the same amount, as the gizmo does; a typed value, a slider and every other widget give

@@ -192,6 +192,14 @@ struct light
     /// The color of the light. Pure white by default: warmth is an artistic choice
     /// per light, and a tinted default skews every material's perceived albedo.
     math::color color = math::color(255, 255, 255, 255);
+    /// Whether the light shines with the color of a glowing body at @ref temperature, tinted by @ref color.
+    bool use_temperature = false;
+    /// The color temperature, in Kelvin (min_temperature to max_temperature): a candle glows at about 1900, a light
+    /// bulb at 2700, daylight is 6500 (white) and a clear blue sky goes past 10000. It changes the color alone, never
+    /// how bright the light is.
+    float temperature = 6500.0f;
+    static constexpr float min_temperature = 1000.0f;
+    static constexpr float max_temperature = 15000.0f;
     /// The intensity of the light. Directional: the illuminance on a surface facing the light, outside the
     /// atmosphere when the light is the sky's atmosphere sun (skylight_component::get_atmosphere_sun). Point and spot: the luminous intensity, so the
     /// illuminance at distance d (world units) is intensity / d^2 (inverse-squared falloff), cut to zero at the
@@ -215,9 +223,44 @@ struct light
     /// the fog scale with it; 0 leaves the light out of the fog. Point and spot lights reach only the volumetric
     /// fog.
     float volumetric_intensity = 1.0f;
+    /// Distance, in metres, from the camera to a point or spot light beyond which the light is off for that camera: it
+    /// lights nothing there and its shadow map is not drawn. Reflection probes, which every camera reads, capture the
+    /// light at any distance. 0 = no limit. A directional light has none.
+    float max_draw_distance = 0.0f;
+    /// Metres before max_draw_distance over which the light fades out. 0 = it switches off at once.
+    float draw_distance_fade = 10.0f;
 
     /// Whether the light casts shadows.
     bool casts_shadows{true};
+
+    /**
+     * @brief The color the light shines with, linear: the picker color, times the color of its temperature when it uses
+     * one.
+     */
+    auto get_linear_color() const -> math::vec3;
+
+    /**
+     * @brief The color the light shines with as a screen shows it, sRGB-encoded, with the picker color's alpha. A color
+     * with a channel above 1 is dimmed until its brightest channel is 1, so it keeps its hue.
+     */
+    auto get_display_color() const -> math::color;
+
+    /**
+     * @brief Whether the light draws shadows: it casts them, and they take some of its light away.
+     */
+    auto draws_shadows() const -> bool;
+
+    /**
+     * @brief How much of the light a camera at @p eye sees when the light stands at @p position: 1 up to where the
+     * light starts to fade, 0 from its draw distance on, always 1 for a light without one.
+     */
+    auto compute_draw_fade(const math::vec3& position, const math::vec3& eye) const -> float;
+
+    /**
+     * @brief Dims the light to what a camera at @p eye sees of it when it stands at @p position (compute_draw_fade): a
+     * light past its draw distance is left with intensity 0.
+     */
+    void fade_for_camera(const math::vec3& position, const math::vec3& eye);
 
     /**
      * @brief World-space bounding sphere of the volume the light reaches.
@@ -250,6 +293,9 @@ struct light
         sm_impl type = sm_impl::pcf;
         /// Resolution of the shadow map.
         sm_resolution resolution = sm_resolution::high;
+        /// How dark the shadows are, 0..1: the share of the light they take away. At 0.7 a shadowed place keeps 30 % of
+        /// the light. A light whose shadows take nothing away casts none (limit_light).
+        float strength{1.0f};
         /// Near plane distance for shadow mapping.
         float near_plane{0.2f};
         /// Far plane distance for shadow mapping. For directional lights this is the shadow

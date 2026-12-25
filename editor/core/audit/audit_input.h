@@ -242,11 +242,11 @@ struct collider_emitter_use
     double casts_per_second{};
 };
 
-/// The particle emitters of one document whose particles collide with scene surfaces.
-struct scene_surface_emitter_use
+/// The entities of one document that a rule reports together.
+struct document_entities
 {
     std::string document;
-    /// The emitters' entity paths, in document order.
+    /// Their entity paths, in document order.
     std::vector<std::string> entities;
 };
 
@@ -415,6 +415,8 @@ struct document_scan
     std::vector<camera_use> target_cameras;
     /// The cameras without a Target that draw over part of another camera.
     std::vector<camera_use> overlay_cameras;
+    /// Each scene's and prefab's point and spot lights that cast shadows and have no Max Draw Distance.
+    std::vector<document_entities> shadow_lights_without_distance;
     /// Each scene's and prefab's entity with the largest coordinate.
     std::vector<far_content> far_entities;
     std::vector<document_problem> unreadable;
@@ -459,7 +461,7 @@ struct document_scan
     /// Each scene's and prefab's particle emitters that collide with physics colliders.
     std::vector<collider_emitter_use> collider_emitters;
     /// Each scene's and prefab's particle emitters whose particles collide with scene surfaces.
-    std::vector<scene_surface_emitter_use> scene_surface_emitters;
+    std::vector<document_entities> scene_surface_emitters;
     /// The emitters whose Collide With is Scene Surfaces and that ask for what such a contact does not give; each
     /// message is the issue's (make_scene_contact_message).
     std::vector<entity_problem> unreported_scene_contacts;

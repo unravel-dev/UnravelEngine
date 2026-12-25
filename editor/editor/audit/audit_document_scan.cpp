@@ -34,6 +34,7 @@
 #include <engine/physics/shape_fit.h>
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/ecs/components/gi_component.h>
+#include <engine/rendering/ecs/components/light_component.h>
 #include <engine/rendering/ecs/components/line_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/ecs/components/particle_emitter_component.h>
@@ -708,8 +709,7 @@ void add_emitter_collisions(entt::registry& registry, const std::string& documen
 {
     audit::collider_emitter_use colliders;
     colliders.document = document;
-    audit::scene_surface_emitter_use scene_surfaces;
-    scene_surfaces.document = document;
+    audit::document_entities scene_surfaces{document, {}};
     for(const auto entity : registry.view<particle_emitter_component>())
     {
         const entt::handle handle(registry, entity);
@@ -991,6 +991,29 @@ void add_target_cameras(entt::registry& registry, const std::string& document, a
     }
 }
 
+/// The point and spot lights that cast shadows however far from the camera they are.
+void add_shadow_lights_without_distance(entt::registry& registry,
+                                        const std::string& document,
+                                        audit::document_scan& out)
+{
+    audit::document_entities lights{document, {}};
+    for(const auto entity : registry.view<light_component, active_component>())
+    {
+        const entt::handle handle(registry, entity);
+        const auto& component = handle.get<light_component>();
+        const auto& settings = component.get_light();
+        if(component.is_enabled() && settings.type != light_type::directional && settings.draws_shadows() &&
+           settings.max_draw_distance <= 0.0f)
+        {
+            lights.entities.push_back(make_audit_entity_path(handle));
+        }
+    }
+    if(!lights.entities.empty())
+    {
+        out.shadow_lights_without_distance.push_back(std::move(lights));
+    }
+}
+
 /// The screen a document's cameras are laid out on. A camera's rect is in shares of the screen, so its size only
 /// rounds their edges.
 const usize32_t AUDIT_SCREEN_SIZE{1920, 1080};
@@ -1133,6 +1156,7 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
     add_camera_depth_ranges(registry, document.key, out);
     add_target_cameras(registry, document.key, out);
     add_overlay_cameras(scratch, document.key, out);
+    add_shadow_lights_without_distance(registry, document.key, out);
     add_far_content(registry, document.key, out);
     scratch.unload();
 }

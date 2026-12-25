@@ -1035,6 +1035,33 @@ void check_overlay_cameras(rule_context& context, const document_scan& scan)
     }
 }
 
+/// The scenes and prefabs with more lights that cast shadows at any distance than a profile's platform allows.
+void check_shadow_lights_without_distance(rule_context& context, const document_scan& scan)
+{
+    for(const auto& use : scan.shadow_lights_without_distance)
+    {
+        auto item = context.make(rules::SHADOW_LIGHTS_WITHOUT_DISTANCE,
+                                 make_document_subject(use.document, {}, {}),
+                                 fmt::format("{} point and spot lights cast shadows and have no Max Draw Distance.",
+                                             use.entities.size()));
+        for(const auto& profile : context.get_input().profiles)
+        {
+            const auto limit = context.get_threshold(rules::SHADOW_LIGHTS_WITHOUT_DISTANCE,
+                                                     thresholds::MAX_SHADOW_LIGHTS,
+                                                     profile.platform);
+            if(limit > 0 && use.entities.size() > std::size_t(limit) && is_shipped_by(profile, use.document))
+            {
+                item.profiles.push_back(profile.name);
+            }
+        }
+        if(!item.profiles.empty())
+        {
+            item.details = list_entities(use.entities);
+            context.add(std::move(item));
+        }
+    }
+}
+
 void check_camera_depth_ranges(rule_context& context, const document_scan& scan)
 {
     for(const auto& range : scan.cameras)
@@ -1183,6 +1210,7 @@ check_features(context, scan);
     check_target_cameras(context, scan);
     check_transparent_scene_light_cameras(context, scan);
     check_overlay_cameras(context, scan);
+    check_shadow_lights_without_distance(context, scan);
     check_far_content(context, scan);
 }
 

@@ -107,11 +107,19 @@ auto get_shadow_importance(const camera& camera, const math::bsphere& reach) -> 
     const float distance = math::distance(camera.get_position(), reach.position);
     return reach.radius / math::max(distance, math::max(reach.radius, 1e-4f));
 }
+
+/// Whether a run draws no shadows of @p l, which stands at @p position, because the light is past its draw distance
+/// from the run's @p viewer (run_context::get_light_viewer). The shadow coverage view shows them at any distance.
+auto is_past_draw_distance(const light& l, const math::vec3& position, const hpp::optional<math::vec3>& viewer) -> bool
+{
+    return viewer && !l.shadow_params.show_coverage && l.compute_draw_fade(position, *viewer) <= 0.0f;
+}
 } // namespace
 
 void deferred::reserve_shadow_atlas_tiles(scene& scn, const camera& camera, const feature_limits& limits)
 {
     shadow_atlas_requests_.clear();
+    const auto viewer = current_run_->get_light_viewer();
     scn.registry->view<transform_component, light_component, active_component>().each(
         [&](auto e, auto&& transform_comp, auto&& light_comp, auto&& active)
         {
@@ -122,6 +130,10 @@ void deferred::reserve_shadow_atlas_tiles(scene& scn, const camera& camera, cons
                 return;
             }
             const auto world_transform = light_component::get_light_frame(transform_comp.get_transform_global());
+            if(is_past_draw_distance(light, world_transform.get_position(), viewer))
+            {
+                return;
+            }
             const auto light_sphere = light_comp.get_world_bounds_sphere(world_transform);
             if(!camera.get_frustum().test_sphere(light_sphere))
             {
@@ -146,6 +158,7 @@ void deferred::build_shadows(scene& scn,
     reserve_shadow_atlas_tiles(scn, camera, limits);
 
     bool queried = false;
+    const auto viewer = current_run_->get_light_viewer();
 
     scn.registry->view<transform_component, light_component>().each(
         [&](auto e, auto&& transform_comp, auto&& light_comp)
@@ -172,6 +185,14 @@ void deferred::build_shadows(scene& scn,
             APP_SCOPE_PERF("Rendering/Shadow Generation Pass Per Light");
 
             const auto world_transform = light_component::get_light_frame(transform_comp.get_transform_global());
+
+            // Camera DEPENDENT, so not a resolution: a later view of this frame may stand nearer to the light. A light
+            // that casts nothing any more goes on, to give its maps back.
+            if(is_active && light.casts_shadows &&
+               is_past_draw_distance(light, world_transform.get_position(), viewer))
+            {
+                return;
+            }
 
             generator.update(camera, light, world_transform, is_active);
 

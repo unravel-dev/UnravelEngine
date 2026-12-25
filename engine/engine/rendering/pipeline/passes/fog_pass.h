@@ -145,6 +145,8 @@ public:
         std::uint32_t shadow_cascades = 0;
         /// Depth the cascades store at a receiver beyond its own (0.5 for linear-depth maps, see the lit particles).
         float shadow_depth_offset = 0.0f;
+        /// The share of its light the sun's shadows take away (light::shadowmap_params::strength).
+        float shadow_strength = 1.0f;
         /// The terrains' sun shadow map the volumetric fog reads past what the cascades hold, and outside them; null
         /// without one.
         const terrain_sun_shadow::map* terrain_shadow = nullptr;
@@ -180,8 +182,9 @@ public:
     /**
      * @brief Writes the shadow record of a light (light_shadow_vec4s vec4s at @p record) as the fog and the translucency
      * pass read it: (the map's rect in the shadow atlas, uv), (0 unshadowed, 1 spot, 2 point; 1 for a linear-depth map;
-     * half a texel of the map in its own uv; 0), then the world -> map matrix of each map by columns (one for a spot
-     * light, four for a point light's faces). A null @p shadow, or one without a tile, writes an unshadowed record.
+     * half a texel of the map in its own uv; the shadow's strength), then the world -> map matrix of each map by
+     * columns (one for a spot light, four for a point light's faces). A null @p shadow, or one without a tile, writes
+     * an unshadowed record.
      * The matrices take positions as offsets from @p view_origin (gfx::set_view_origin; 0: absolute positions).
      */
     static void pack_light_shadow(const shadow::shadowmap_generator* shadow,

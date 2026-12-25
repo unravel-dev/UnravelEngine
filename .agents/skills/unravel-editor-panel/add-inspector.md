@@ -26,7 +26,7 @@ structs. Most needs are met by attributes on the field's `.data<>` registration
 | `tooltip` | row tooltip, written in full sentences |
 | `hint` | `property_predicate_t<std::string>`: a warning line drawn under the row while non-empty; on a path field a plain string, shown while the field is empty |
 | `min`, `max`, `step` | numeric widget limits and drag speed |
-| `format` | numeric display (`"size"` with `data_format` shows a byte size) |
+| `format` | numeric display: a printf format with the value's unit (`"%.0f m"`), which also rounds what a drag sets, or `"size"`, which with `data_format` shows a byte size |
 | `predicate` | `property_predicate_t<bool>`: the row shows only while it returns true |
 | `readonly_predicate` | `property_predicate_t<bool>`: the row is read-only while it returns true |
 | `header` | a section title row above the property |
@@ -40,6 +40,8 @@ structs. Most needs are met by attributes on the field's `.data<>` registration
 | `paired_property` | names a sibling array drawn under each element (one list; no add, remove or move) |
 | `multiline`, `wrap` | string fields; `min_lines` / `max_lines` let the box grow with its text, `type` `"code"` fills the room left |
 | `example` | a string field's button that replaces the text with this one |
+| `toggle_property` | names a sibling bool that turns the value on, drawn as a checkbox before it: the bool has no row, and the value's row answers for it (filter, mixed mark, prefab override and revert). An edit of a value turns it on in the same undo step, on every selected entity; the value's inspector reads the state with `get_row_toggle()` |
+| `type` `"color_temperature"` | a float in Kelvin: a slider over the colors from `min` to `max` and a menu of known light sources (`inspect_color_temperature`) |
 | `type`, `relative_to` | path fields: `type` `"file"` picks a file instead of a folder; `relative_to` is the root (`app:/`) a picked path is kept relative to |
 | `hdr`, `opaque` | color fields: channels above 1; no alpha shown |
 | `material_domain` | a material field offers materials of this domain and says when it holds another |

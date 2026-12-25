@@ -13,7 +13,8 @@
  *     gives a view asking for temporal AA FXAA under an FXAA limit and no AA under none, and records the
  *     limits for the passes that read them;
  *   - limit_light caps a light's shadow map resolution and cascades, filters PCSS with PCF without soft shadows and
- *     drops contact shadows without them, and leaves an allowed light as it is;
+ *     drops contact shadows without them, drops the shadows of a light whose shadow strength is 0, and leaves an
+ *     allowed light as it is;
  *   - max_shadow_filtering: hard renders every light hard, PCF 3x3 narrows wider PCF (point light faces too) and soft
  *     shadows to the 3x3 tent, PCF keeps every width, and two limits keep the narrower;
  *   - the graphics settings' render scale and limits round trip through a settings document;
@@ -194,6 +195,14 @@ void test_limited_lights()
     check(limit_light(source, limits).directional_shadow_params.num_splits == 2, "more cascades than allowed are capped");
     limits.max_shadow_cascades = 4;
     check(limit_light(source, limits).directional_shadow_params.num_splits == 3, "fewer cascades than allowed are kept");
+    light faint;
+    faint.contact_shadow.enabled = true;
+    faint.shadow_params.strength = 0.01f;
+    check(limit_light(faint, feature_limits{}).casts_shadows, "faint shadows are drawn");
+    faint.shadow_params.strength = 0.0f;
+    const auto shadowless = limit_light(faint, feature_limits{});
+    check(!shadowless.casts_shadows && !shadowless.contact_shadow.enabled,
+          "shadows without strength are not drawn, nor are the light's contact shadows");
 }
 
 void test_shadow_filtering_limit()

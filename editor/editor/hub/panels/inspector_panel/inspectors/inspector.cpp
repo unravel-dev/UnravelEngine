@@ -657,6 +657,12 @@ void draw_row_notes(const void* object, const std::string& property)
 }
 } // namespace
 
+namespace
+{
+/// property_layout::take_last_value_cell's answer.
+hpp::optional<property_layout::value_cell> last_value_cell;
+} // namespace
+
 auto property_layout::get_current() -> property_layout*
 {
     if(stack.empty())
@@ -755,6 +761,60 @@ void property_layout::set_data(const std::string& name, const std::string& toolt
     columns_ = columns;
 }
 
+auto property_layout::is_window_stacked() -> bool
+{
+    const ImGuiWindow* window = ImGui::GetCurrentWindowRead();
+    return window->WorkRect.Max.x - window->WorkRect.Min.x < STACK_BELOW_EM * ImGui::GetFontSize();
+}
+
+auto property_layout::take_last_value_cell() -> hpp::optional<value_cell>
+{
+    return std::exchange(last_value_cell, hpp::nullopt);
+}
+
+auto property_layout::find_toggle() const -> entt::meta_data
+{
+    return prop_ && object_ ? find_toggle_property(object_.type(), prop_) : entt::meta_data{};
+}
+
+auto property_layout::is_prefab_overridden() const -> bool
+{
+    auto& prefab = engine::context().get_cached<prefab_override_context>();
+    if(!prefab.is_active)
+    {
+        return false;
+    }
+    if(prefab.is_path_overridden())
+    {
+        return true;
+    }
+    const auto toggle = find_toggle();
+    if(!toggle)
+    {
+        return false;
+    }
+    const sibling_row_path_scope path(prefab, toggle);
+    return prefab.is_path_overridden();
+}
+
+void property_layout::revert_to_prefab() const
+{
+    auto& prefab = engine::context().get_cached<prefab_override_context>();
+    const auto toggle = find_toggle();
+    if(toggle)
+    {
+        const sibling_row_path_scope path(prefab, toggle);
+        if(prefab.is_path_overridden())
+        {
+            prefab.reset_override();
+        }
+    }
+    if(prefab.is_path_overridden())
+    {
+        prefab.reset_override();
+    }
+}
+
 auto property_layout::is_inside_value_cell(const property_layout* self) -> bool
 {
     return std::any_of(stack.begin(),
@@ -772,11 +832,9 @@ void property_layout::begin_columns()
         return;
     }
     const bool is_nested = is_inside_value_cell(this);
-    const ImGuiWindow* window = ImGui::GetCurrentWindowRead();
-    const float window_width = window->WorkRect.Max.x - window->WorkRect.Min.x;
     // Too narrow for two columns: the label takes the first line, the value the next, both the full width. The
     // group is the row, for its override mark.
-    if(!is_nested && window_width < STACK_BELOW_EM * ImGui::GetFontSize())
+    if(!is_nested && is_window_stacked())
     {
         stacked_ = true;
         has_gutter_ = true;
@@ -978,15 +1036,14 @@ void property_layout::draw_label_menu_and_tooltip(bool show_help_marker, bool is
             const property_override_plain_scope plain(engine::context().get_cached<property_override_view>());
 
             auto& ctx = engine::context();
-            auto& override_ctx = ctx.get_cached<prefab_override_context>();
 
             bool has_items = false;
-            if(override_ctx.is_path_overridden())
+            if(is_prefab_overridden())
             {
                 has_items = true;
                 if(ImGui::MenuItem(fmt::format("Reset {} to default", name_).c_str()))
                 {
-                    override_ctx.reset_override();
+                    revert_to_prefab();
                 }
             }
             const auto& profile_overrides = ctx.get_cached<property_override_view>();
@@ -1060,12 +1117,25 @@ void property_layout::prepare_for_item()
     }
 
     ImGui::PushID(name_.c_str());
-    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
+    const float room = ImGui::GetContentRegionAvail().x;
+    last_value_cell = value_cell{ImGui::GetCursorScreenPos(), room};
+    ImGui::PushItemWidth(ImMax(room - row_value_reserve, 1.0f));
 }
 
 auto property_layout::push_mixed_mark(const std::string& path) -> bool
 {
-    if(!is_forced_mixed_ && !multi_edit::is_row_mixed(path))
+    const auto is_toggle_mixed = [&]() -> bool
+    {
+        const auto toggle = multi_edit::covers_edit() ? find_toggle() : entt::meta_data{};
+        if(!toggle)
+        {
+            return false;
+        }
+        auto& prefab = engine::context().get_cached<prefab_override_context>();
+        const sibling_row_path_scope sibling(prefab, toggle);
+        return multi_edit::is_row_mixed(prefab.get_row_path());
+    };
+    if(!is_forced_mixed_ && !multi_edit::is_row_mixed(path) && !is_toggle_mixed())
     {
         return false;
     }
@@ -1187,17 +1257,16 @@ void property_layout::draw_override_gutter()
 {
     auto& ctx = engine::context();
     const auto& view = ctx.get_cached<property_override_view>();
-    auto& prefab = ctx.get_cached<prefab_override_context>();
     // A settings profile's or a material instance's override is the more specific one.
     const bool is_view_overridden = view.get_current_mark() == override_mark::overridden;
-    const bool is_prefab_overridden = !is_view_overridden && prefab.is_active && prefab.is_path_overridden();
-    if(!is_view_overridden && !is_prefab_overridden)
+    const bool is_prefab_mark = !is_view_overridden && is_prefab_overridden();
+    if(!is_view_overridden && !is_prefab_mark)
     {
         return;
     }
     ImVec4 color = view.get_marker_color();
     std::string revert_label = view.get_revert_label();
-    if(is_prefab_overridden)
+    if(is_prefab_mark)
     {
         color = imgui_style::get_accent_color();
         color.w = 1.0f;
@@ -1244,7 +1313,7 @@ void property_layout::draw_override_gutter()
         }
         else
         {
-            prefab.reset_override();
+            revert_to_prefab();
         }
     }
 }

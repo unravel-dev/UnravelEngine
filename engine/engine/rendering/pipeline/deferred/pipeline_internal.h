@@ -190,6 +190,12 @@ struct deferred::run_context
     {
         return deferred_detail::is_camera_run(params);
     }
+    /// Where the viewer stands that the lights fade away from (light::compute_draw_fade). None in a probe capture:
+    /// its image is seen from anywhere.
+    auto get_light_viewer() const -> hpp::optional<math::vec3>
+    {
+        return is_camera_run() ? hpp::optional<math::vec3>(cam.get_position()) : hpp::nullopt;
+    }
     auto runs_shadow_step() const -> bool
     {
         return runs_step(params, shadow_pass);

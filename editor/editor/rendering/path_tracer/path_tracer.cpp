@@ -987,7 +987,8 @@ auto path_tracer::render(rtti::context& ctx, const rendering::lit_image& lit) ->
     {
         return nullptr;
     }
-    lights_.update(lit.scn, gpu_light_buffer::intensity_kind::direct);
+    const math::vec3 eye = lit.cam.get_position();
+    lights_.update(lit.scn, gpu_light_buffer::intensity_kind::direct, {&eye, 1});
     trace_key key;
     // Inverted in double, as the camera inverts its own: a near plane of a centimetre leaves little to float.
     const math::mat4 view_to_clip = lit.cam.get_projection_unjittered().get_matrix() * lit.cam.get_view_relative().get_matrix();

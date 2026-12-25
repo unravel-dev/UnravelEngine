@@ -351,12 +351,6 @@ void deferred::run_assao_pass(const camera& camera,
 
 namespace
 {
-/// The luminance of a linear color (Rec. 709).
-auto get_luminance(const math::vec3& color) -> float
-{
-    return math::dot(color, math::vec3(0.2126f, 0.7152f, 0.0722f));
-}
-
 /// The directional light's luminous intensity in engine units (intensity x the luminance of
 /// its linear colour): the one knob the sun-relative Perez sky follows (perez_luminance.h).
 /// The strongest active, enabled directional light wins; 0 when the scene has none, which keeps
@@ -372,9 +366,7 @@ auto find_sun_luminous_intensity(scene& scn) -> float
             {
                 return;
             }
-            const auto color = light.color.to_linear();
-            const math::vec3 linear_color(color.value.r, color.value.g, color.value.b);
-            strongest = math::max(strongest, light.intensity * get_luminance(linear_color));
+            strongest = math::max(strongest, light.intensity * math::color::get_luminance(light.get_linear_color()));
         });
     return strongest;
 }
@@ -404,7 +396,8 @@ auto compute_flat_ambient(const skylight_component& skylight, const math::vec3& 
     const float parity = perez.sun_relative ? 1.0f : sky_ambient_cubemap_parity;
     const float irradiance = perez.horizontal_irradiance_unit * perez.exposition * compute_perez_sun_weight(-light_direction.y);
     const float level = irradiance * sky_l0_irradiance_share * parity * intensity / math::pi<float>();
-    const math::vec3 sky_color = perez.sky_luminance_rgb / math::max(get_luminance(perez.sky_luminance_rgb), math::epsilon<float>());
+    const float sky_luminance = math::color::get_luminance(perez.sky_luminance_rgb);
+    const math::vec3 sky_color = perez.sky_luminance_rgb / math::max(sky_luminance, math::epsilon<float>());
     return sky_color * tint * level;
 }
 
@@ -668,6 +661,7 @@ void deferred::run_direct_lighting_pass(scene& scn,
     // A camera's cascades hold the terrains (gather_terrain_shadow_casters); a probe capture's hold none.
     context.cascades_hold_terrains = current_run_ != nullptr && current_run_->is_camera_run();
     const auto sun = context.terrain_shadow != nullptr ? pipeline::find_scene_sun(scn, limits) : hpp::nullopt;
+    const auto viewer = current_run_->get_light_viewer();
     scn.registry->view<transform_component, light_component, active_component>().each(
         [&](auto e, auto&& transform_comp_ref, auto&& light_comp_ref, auto&& active)
         {
@@ -675,8 +669,12 @@ void deferred::run_direct_lighting_pass(scene& scn,
             {
                 return;
             }
-            const auto light = limit_light(light_comp_ref.get_light(), limits);
+            auto light = limit_light(light_comp_ref.get_light(), limits);
             const auto world_transform = light_component::get_light_frame(transform_comp_ref.get_transform_global());
+            if(viewer)
+            {
+                light.fade_for_camera(world_transform.get_position(), *viewer);
+            }
             const auto& generator = light_comp_ref.get_shadowmap_generator();
             const bool has_shadows = light.casts_shadows && apply_shadows && generator.has_shadow_map();
             const bool is_sun = sun && sun->component == &light_comp_ref;
@@ -749,9 +747,11 @@ void deferred::submit_light(const light& light,
     // The dither advances only while TAA integrates it (aa_data.x is the temporal frame
     // index, 0 without TAA); wrapped so the noise offsets stay in float range.
     const float contact_frame = std::fmod(camera.get_aa_data().x, float(ANONYMOUS::contact_shadow_dither_frames));
+    // The programs without shadow maps read no Shadow Strength: there the contact shadows take it with their opacity.
+    const float contact_shadow_strength = light.casts_shadows && !has_shadows ? light.shadow_params.strength : 1.0f;
     const float contact_shadow_uniform[4] = {light.contact_shadow.occluder_thickness,
                                              light.contact_shadow.max_distance,
-                                             light.contact_shadow.opacity,
+                                             light.contact_shadow.opacity * contact_shadow_strength,
                                              contact_frame};
 
     if(light.type == light_type::directional)
@@ -1514,6 +1514,7 @@ auto find_fog_sun(scene& scn,
     sun.shadow = has_shadow ? &generator : nullptr;
     sun.shadow_cascades = has_shadow ? std::uint32_t(light.directional_shadow_params.num_splits) : 0u;
     sun.shadow_depth_offset = light.shadow_params.depth == sm_depth::linear ? 0.5f : 0.0f;
+    sun.shadow_strength = light.shadow_params.strength;
     // The terrains' map, as the sun's direct light reads it: beside its cascades.
     sun.terrain_shadow = generator.has_shadow_map() ? terrain_shadow : nullptr;
     return sun;
@@ -1541,8 +1542,9 @@ auto gather_fog_volumes(scene& scn, const camera& camera) -> std::vector<fog_pas
     return volumes;
 }
 
-/// The enabled point and spot lights that scatter in the fog (volumetric intensity above 0).
-auto gather_fog_local_lights(scene& scn, bool use_shadow_maps) -> std::vector<fog_pass::local_light>
+/// The enabled point and spot lights that scatter in the fog @p eye looks through (volumetric intensity above 0).
+auto gather_fog_local_lights(scene& scn, const math::vec3& eye, bool use_shadow_maps)
+    -> std::vector<fog_pass::local_light>
 {
     std::vector<fog_pass::local_light> lights;
     scn.registry->view<transform_component, light_component, active_component>().each(
@@ -1555,6 +1557,11 @@ auto gather_fog_local_lights(scene& scn, bool use_shadow_maps) -> std::vector<fo
                 return;
             }
             const auto world = light_component::get_light_frame(transform_comp.get_transform_global());
+            const float fade = light.compute_draw_fade(world.get_position(), eye);
+            if(fade <= 0.0f)
+            {
+                return;
+            }
             fog_pass::local_light local;
             local.id = static_cast<std::uint32_t>(entt::to_integral(e));
             local.position = world.get_position();
@@ -1564,7 +1571,7 @@ auto gather_fog_local_lights(scene& scn, bool use_shadow_maps) -> std::vector<fo
             // Half angles, as the direct lighting gets them.
             local.cos_inner = math::cos(math::radians(light.spot_data.get_inner_angle() * 0.5f));
             local.cos_outer = math::cos(math::radians(light.spot_data.get_outer_angle() * 0.5f));
-            local.intensity = light_comp.get_linear_color() * (light.intensity * light.volumetric_intensity);
+            local.intensity = light_comp.get_linear_color() * (light.intensity * light.volumetric_intensity * fade);
             if(use_shadow_maps)
             {
                 local.shadow = fog_pass::find_light_shadow(light_comp.get_shadowmap_generator());
@@ -1608,7 +1615,7 @@ auto deferred::run_fog_pass(scene& scn,
     params.gi = fog_gi_;
     if(params.config.volumetric && params.allows_volumetric)
     {
-        params.local_lights = gather_fog_local_lights(scn, use_shadow_maps);
+        params.local_lights = gather_fog_local_lights(scn, camera.get_position(), use_shadow_maps);
         // The depth pyramid's views are made whenever the volumetric layer may run, so the views after them keep
         // their places whether or not the GI fog volume builds a pyramid this frame.
         const gfx::render_pass pyramid_generate("Fog/Hi-Z Farthest Generate");

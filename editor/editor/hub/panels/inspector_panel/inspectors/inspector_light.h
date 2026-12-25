@@ -16,6 +16,14 @@ struct inspector_light_component : public crtp_meta_type<inspector_light_compone
 REFLECT_INSPECTOR_INLINE(inspector_light_component, light_component)
 
 /**
+ * @brief The value of a color temperature's row, a number in Kelvin: a slider over the colors of its range and a menu
+ * of known light sources. In a row whose checkbox is off (row_toggle) the slider is dimmed and a click on it turns the
+ * temperature on, and so does picking a light source.
+ * @param custom The property's attributes: "min" and "max" are the range, above 0, and "format" how the number shows.
+ */
+auto inspect_color_temperature(float& kelvin, const entt::meta_custom& custom) -> inspect_result;
+
+/**
  * @brief A directional light's cascades: under the section's title, a bar over the light's Shadow Distance split into its
  * cascades in the colors of the light's coverage view, whose boundaries drag the splits and the start of the last
  * cascade's fade (Fade Distance), then the rows.

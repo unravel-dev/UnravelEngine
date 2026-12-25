@@ -40,10 +40,11 @@ writes go through the component's own setters.
 
 ## Light
 
-Light has enabled and a nested light object: color, intensity,
-indirect_intensity, type (directional | point | spot), casts_shadows,
-source_radius / source_length, point_data {range}, spot_data {range,
-inner_angle, outer_angle}, shadow_params {type, resolution, depth_bias_texels,
+Light has enabled and a nested light object: color, use_temperature,
+temperature, intensity, indirect_intensity, type (directional | point | spot),
+casts_shadows, source_radius / source_length, max_draw_distance,
+draw_distance_fade, point_data {range}, spot_data {range, inner_angle,
+outer_angle}, shadow_params {type, strength, resolution, depth_bias_texels,
 normal_bias_texels, slope_bias_texels, near_plane, far_plane, pcf / pcss / vsm /
 esm settings}, directional_shadow_params {splits (the cascade count), split_1,
 split_2, split_3 (metres where cascades 0 to 2 end), last_border (metres of
@@ -53,8 +54,15 @@ The three biases are in shadow-map texels. Example:
 {"light":{"type":"spot","intensity":15,"spot_data":{"range":10,"outer_angle":45,"inner_angle":22}}}.
 
 enabled false switches a light off without deactivating its entity: no direct
-light, no shadows, nothing in the global illumination. intensity 0 is not off -
-the light still renders its shadow maps.
+light, no shadows, nothing in the global illumination.
+
+use_temperature gives the light the color of temperature (Kelvin: candle 1900,
+warm bulb 2700, daylight 6500, blue sky above 10000), and color tints it; the
+brightness stays. shadow_params.strength is how dark the shadows are: 0.7 leaves
+30% of the light in them. max_draw_distance (metres from the camera to a point
+or spot light, 0 = no limit) turns a light off past it, with its shadows and its
+global illumination, fading over the last draw_distance_fade metres: give one to
+the lamps of a large scene. Reflection probes keep the light at any distance.
 
 Spots aim along their forward axis: rotation_euler [90,0,0] points straight
 down. Point and spot intensity is luminous intensity with an inverse-square

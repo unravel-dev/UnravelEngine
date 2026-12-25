@@ -23,9 +23,7 @@ void light_component::set_light(const light& l)
 
 auto light_component::get_linear_color() const -> math::vec3
 {
-    // Light colors are picker (sRGB) values; shading needs linear.
-    const auto linear = light_.color.to_linear();
-    return math::vec3(linear.value.r, linear.value.g, linear.value.b) * atmosphere_transmittance_;
+    return light_.get_linear_color() * atmosphere_transmittance_;
 }
 
 void light_component::set_atmosphere_transmittance(const math::vec3& transmittance)

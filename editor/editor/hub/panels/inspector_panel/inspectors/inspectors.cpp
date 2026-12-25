@@ -459,6 +459,18 @@ prefab_override_path_cut_scope::~prefab_override_path_cut_scope()
     override_ctx_.pretty_row_segments = pretty_rows_;
 }
 
+sibling_row_path_scope::sibling_row_path_scope(prefab_override_context& override_ctx, const entt::meta_data& sibling)
+    : cut_(override_ctx, override_ctx.row_segments.size() - std::min<size_t>(override_ctx.row_segments.size(), 1))
+    , override_ctx_(override_ctx)
+{
+    override_ctx_.push_segment(entt::get_name(sibling), entt::get_pretty_name(sibling));
+}
+
+sibling_row_path_scope::~sibling_row_path_scope()
+{
+    override_ctx_.pop_segment();
+}
+
 /**
  * @brief Finds the prefab root entity by traversing up the parent hierarchy
  * @param entity The entity to start searching from
@@ -1799,19 +1811,24 @@ auto make_array_pairing(const entt::meta_any& object, const meta_any_proxy& var_
     return pairing;
 }
 
-/// Whether another property of `type` draws `prop` under its own elements (PAIRED_PROPERTY_ATTRIBUTE).
-auto is_drawn_by_pair(const entt::meta_type& type, const entt::meta_data& prop) -> bool
+/// Whether another property of `type` draws `prop` in its own row: under its elements (PAIRED_PROPERTY_ATTRIBUTE), or
+/// as its checkbox (TOGGLE_PROPERTY_ATTRIBUTE).
+auto is_drawn_by_sibling(const entt::meta_type& type, const entt::meta_data& prop) -> bool
 {
     const auto name = entt::get_name(prop);
     for(auto kvp : type.data())
     {
-        if(entt::get_attribute_as<std::string>(kvp.second, PAIRED_PROPERTY_ATTRIBUTE) == name)
+        if(entt::get_attribute_as<std::string>(kvp.second, PAIRED_PROPERTY_ATTRIBUTE) == name ||
+           entt::get_attribute_as<std::string>(kvp.second, TOGGLE_PROPERTY_ATTRIBUTE) == name)
         {
             return true;
         }
     }
     return false;
 }
+
+/// get_row_toggle's answer.
+row_toggle* drawn_row_toggle = nullptr;
 
 /// How deep the inspector's filter looks into a property's values, and how many elements of an array it reads. A
 /// component's material rows are five steps down: model, instance list, instance, its material, the material's rows.
@@ -2013,7 +2030,7 @@ auto is_overridden_value(rtti::context& ctx, const std::string& component_path, 
 }
 
 /// The filter match of `prop`, whose segment the override contexts have just taken: a property drawing its sibling's
-/// elements (PAIRED_PROPERTY_ATTRIBUTE) answers for them too.
+/// elements (PAIRED_PROPERTY_ATTRIBUTE) or its checkbox (TOGGLE_PROPERTY_ATTRIBUTE) answers for them too.
 auto match_property_filter(rtti::context& ctx, entt::meta_any& object, const entt::meta_data& prop) -> filter_match
 {
     const auto& filter = get_filter(ctx);
@@ -2023,9 +2040,11 @@ auto match_property_filter(rtti::context& ctx, entt::meta_any& object, const ent
         return match;
     }
     const auto pairing = make_array_pairing(object, {}, prop);
+    const auto toggle = find_toggle_property(object.type(), prop);
     if(!filter.text.empty() && filter.matched_ancestors == 0)
     {
-        match.is_whole = holds_text(entt::get_pretty_name(prop), filter.text);
+        match.is_whole = holds_text(entt::get_pretty_name(prop), filter.text) ||
+                         (toggle && holds_text(entt::get_pretty_name(toggle), filter.text));
         const bool has_inner_match =
             contains_name(ctx, prop.get(object), filter.text, FILTER_SEARCH_DEPTH) ||
             (pairing && contains_name(ctx, pairing->var, filter.text, FILTER_SEARCH_DEPTH));
@@ -2040,12 +2059,20 @@ auto match_property_filter(rtti::context& ctx, entt::meta_any& object, const ent
         const auto& override_ctx = ctx.get_cached<prefab_override_context>();
         const std::string path = override_ctx.path_context.get_current_path_with_component_type();
         bool is_overridden = is_overridden_value(ctx, path, prop.get(object));
-        if(pairing)
+        const auto is_sibling_overridden = [&](const entt::meta_data& sibling, const entt::meta_any& value)
         {
             const std::string name = entt::get_name(prop);
-            const std::string sibling_path = path.substr(0, path.size() - std::min(path.size(), name.size())) +
-                                             entt::get_name(pairing->prop);
-            is_overridden = is_overridden || is_overridden_value(ctx, sibling_path, pairing->var);
+            const std::string sibling_path =
+                path.substr(0, path.size() - std::min(path.size(), name.size())) + entt::get_name(sibling);
+            return is_overridden_value(ctx, sibling_path, value);
+        };
+        if(pairing)
+        {
+            is_overridden = is_overridden || is_sibling_overridden(pairing->prop, pairing->var);
+        }
+        if(toggle)
+        {
+            is_overridden = is_overridden || is_sibling_overridden(toggle, toggle.get(object));
         }
         match.is_shown = is_overridden;
     }
@@ -2211,7 +2238,110 @@ auto paste_property_value(rtti::context& ctx, entt::meta_any& value, const std::
     return result;
 }
 
-auto inspect_property(rtti::context& ctx, entt::meta_any& object, const meta_any_proxy& var_proxy, const entt::meta_data& prop) -> inspect_result
+auto find_toggle_property(const entt::meta_type& type, const entt::meta_data& prop) -> entt::meta_data
+{
+    const auto name = entt::get_attribute_as<std::string>(prop, TOGGLE_PROPERTY_ATTRIBUTE);
+    return name.empty() ? entt::meta_data{} : type.data(entt::hashed_string{name.c_str()});
+}
+
+auto get_row_toggle() -> row_toggle*
+{
+    return drawn_row_toggle;
+}
+
+namespace
+{
+/// The path of @p toggle_prop, the checkbox of the row drawn now, as its saved document names it.
+auto get_toggle_row_path(prefab_override_context& override_ctx, const entt::meta_data& toggle_prop) -> std::string
+{
+    const sibling_row_path_scope path(override_ctx, toggle_prop);
+    return override_ctx.get_row_path();
+}
+
+/// The checkbox of a row, @p toggle_prop of @p object. A click on it changes @p is_on.
+void draw_row_toggle(const entt::meta_data& toggle_prop, bool& is_on, bool is_readonly)
+{
+    ImGui::BeginDisabled(is_readonly);
+    ImGui::Checkbox("##toggle", &is_on);
+    ImGui::EndDisabled();
+    ImGui::DrawItemActivityOutline();
+    ImGui::SetItemTooltipEx("%s", entt::get_attribute_as<std::string>(toggle_prop, "tooltip").c_str());
+}
+
+/// Gives @p toggle_prop of @p object, which the drawn row shows as its checkbox, the value @p is_on, as a row of its
+/// own would.
+auto write_row_toggle(rtti::context& ctx,
+                      entt::meta_any& object,
+                      const meta_any_proxy& object_proxy,
+                      const entt::meta_data& toggle_prop,
+                      bool is_on) -> inspect_result
+{
+    const auto old_value = toggle_prop.get(object);
+    toggle_prop.set(object, is_on);
+    auto& override_ctx = ctx.get_cached<prefab_override_context>();
+    const sibling_row_path_scope path(override_ctx, toggle_prop);
+    auto toggle_proxy = make_property_proxy(object_proxy, toggle_prop);
+    inspect_result edit{};
+    edit.changed = true;
+    edit.edit_finished = true;
+    add_property_action(ctx, override_ctx, edit, toggle_proxy, old_value, entt::meta_any{is_on}, toggle_prop.custom());
+    return edit;
+}
+
+/// The value of a row with a checkbox: the checkbox, which changes @p is_on, then @p value.
+auto inspect_toggled_value(rtti::context& ctx,
+                           const meta_any_proxy& object_proxy,
+                           const entt::meta_data& toggle_prop,
+                           bool& is_on,
+                           entt::meta_any& value,
+                           const meta_any_proxy& value_proxy,
+                           const var_info& info,
+                           const entt::meta_custom& custom) -> inspect_result
+{
+    const float width = ImGui::CalcItemWidth();
+    const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+    row_toggle toggle{is_on};
+    draw_row_toggle(toggle_prop, is_on, info.read_only);
+    focus_row_on_undo_redo(ctx, make_property_proxy_name(object_proxy.impl->name, toggle_prop));
+    ImGui::SameLine(0.0f, spacing);
+
+    const inspected_context_scope<row_toggle*> drawn(drawn_row_toggle, &toggle);
+    ImGui::PushItemWidth(std::max(width - ImGui::GetFrameHeight() - spacing, 1.0f));
+    const auto result = inspect_var(ctx, value, value_proxy, info, custom);
+    ImGui::PopItemWidth();
+    is_on = is_on || toggle.is_turned_on;
+    return result;
+}
+
+/// The rows of a sub-object without an inspector of its own; @p drawer, if any, takes over the ones it knows.
+auto inspect_sub_object(rtti::context& ctx,
+                        entt::meta_any& var,
+                        const meta_any_proxy& var_proxy,
+                        const var_info& info,
+                        const entt::meta_custom& custom,
+                        const sub_object_drawer& drawer) -> inspect_result
+{
+    if(!drawer)
+    {
+        return inspect_var(ctx, var, var_proxy, info, custom);
+    }
+    return inspect_var_properties(ctx,
+                                  var,
+                                  var_proxy,
+                                  info,
+                                  custom,
+                                  [&](entt::meta_any& object, const entt::meta_data& prop, inspect_result& result)
+                                  {
+                                      return drawer(object, var_proxy, prop, result);
+                                  });
+}
+} // namespace
+
+auto inspect_property(rtti::context& ctx,
+                      entt::meta_any& object,
+                      const meta_any_proxy& var_proxy,
+                      const entt::meta_data& prop,
+                      const sub_object_drawer& drawer) -> inspect_result
 {
     if(!entt::is_property_visible(object, prop))
     {
@@ -2279,6 +2409,15 @@ auto inspect_property(rtti::context& ctx, entt::meta_any& object, const meta_any
 
     auto prop_proxy = make_property_proxy(var_proxy, prop);
 
+    const auto toggle = prop_inspector ? find_toggle_property(object.type(), prop) : entt::meta_data{};
+    const bool was_on = !toggle || toggle.get(object).cast<bool>();
+    bool is_on = was_on;
+    // An edit of a value that is off turns it on: one undo step of both.
+    const editing_manager::undo_group one_step(was_on ? nullptr : &ctx.get_cached<editing_manager>());
+    // It turns the value on for the other selected entities as well, also when it is on for the drawn one already.
+    const bool carries_toggle = toggle && was_on && multi_edit::covers_edit();
+    const multi_edit::carried_row_scope toggle_row(carries_toggle ? get_toggle_row_path(override_ctx, toggle)
+                                                                  : std::string{});
 
     {
         if(is_array)
@@ -2300,7 +2439,15 @@ auto inspect_property(rtti::context& ctx, entt::meta_any& object, const meta_any
         {
             if(prop_inspector)
             {
-                result |= inspect_var(ctx, prop_var, prop_proxy, info, prop.custom());
+                result |= toggle ? inspect_toggled_value(ctx,
+                                                         var_proxy,
+                                                         toggle,
+                                                         is_on,
+                                                         prop_var,
+                                                         prop_proxy,
+                                                         info,
+                                                         prop.custom())
+                                 : inspect_var(ctx, prop_var, prop_proxy, info, prop.custom());
                 current_row_scope::draw_notes();
             }
             // A sub-object: a section titled with its name by default, a foldout when it is "foldable" (folded at
@@ -2326,7 +2473,7 @@ auto inspect_property(rtti::context& ctx, entt::meta_any& object, const meta_any
                     ImGui::PushID(pretty_name.c_str());
                     {
                         const container_widgets::body_frame body(header_x);
-                        result |= inspect_var(ctx, prop_var, prop_proxy, info, prop.custom());
+                        result |= inspect_sub_object(ctx, prop_var, prop_proxy, info, prop.custom(), drawer);
                     }
                     ImGui::PopID();
 
@@ -2343,7 +2490,7 @@ auto inspect_property(rtti::context& ctx, entt::meta_any& object, const meta_any
                 }
                 ImGui::PushID(pretty_name.c_str());
 
-                result |= inspect_var(ctx, prop_var, prop_proxy, info, prop.custom());
+                result |= inspect_sub_object(ctx, prop_var, prop_proxy, info, prop.custom(), drawer);
 
                 ImGui::PopID();
             }
@@ -2356,10 +2503,15 @@ auto inspect_property(rtti::context& ctx, entt::meta_any& object, const meta_any
         {
             result |= paste_property_value(ctx, prop_var, *pasted, pretty_name);
         }
+        is_on = is_on || result.changed;
         if(result.changed)
         {
 
             add_property_action(ctx, override_ctx, result, prop_proxy, prop_old_var, prop_var, prop.custom());
+        }
+        if(is_on != was_on)
+        {
+            result |= write_row_toggle(ctx, object, var_proxy, toggle, is_on);
         }
 
         focus_row_on_undo_redo(ctx, prop_proxy.impl->name);
@@ -2602,7 +2754,7 @@ auto inspect_var_properties_impl(rtti::context& ctx,
         for(auto kvp : properties)
         {
             const auto& prop = kvp.second;
-            if(!entt::is_property_visible(var, prop) || is_drawn_by_pair(type, prop))
+            if(!entt::is_property_visible(var, prop) || is_drawn_by_sibling(type, prop))
             {
                 continue;
             }

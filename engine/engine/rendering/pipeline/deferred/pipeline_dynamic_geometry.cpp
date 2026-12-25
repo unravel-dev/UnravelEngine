@@ -139,8 +139,11 @@ auto get_view_reach(const camera& cam, float depth) -> float
 }
 
 /// The reach of the lights of @p registry that shine and cast shadows, for the camera @p cam, into @p reach, which
-/// keeps its memory between frames.
-void find_dynamic_shadow_reach(entt::registry& registry, const camera& cam, dynamic_shadow_reach& reach)
+/// keeps its memory between frames. @p viewer is the run's (run_context::get_light_viewer).
+void find_dynamic_shadow_reach(entt::registry& registry,
+                               const camera& cam,
+                               const hpp::optional<math::vec3>& viewer,
+                               dynamic_shadow_reach& reach)
 {
     reach.camera_position = cam.get_position();
     reach.suns.clear();
@@ -149,7 +152,7 @@ void find_dynamic_shadow_reach(entt::registry& registry, const camera& cam, dyna
         [&](auto /*entity*/, auto&& transform, auto&& light_comp, auto&& /*active*/)
         {
             const auto& light = light_comp.get_light();
-            if(!light_comp.is_enabled() || !light.casts_shadows)
+            if(!light_comp.is_enabled() || !light.draws_shadows())
             {
                 return;
             }
@@ -160,7 +163,10 @@ void find_dynamic_shadow_reach(entt::registry& registry, const camera& cam, dyna
                 reach.suns.push_back({frame.z_unit_axis(), get_view_reach(cam, light.shadow_params.far_plane)});
                 return;
             }
-            reach.local_lights.push_back(light_comp.get_world_bounds_sphere(frame));
+            if(!viewer || light.compute_draw_fade(frame.get_position(), *viewer) > 0.0f)
+            {
+                reach.local_lights.push_back(light_comp.get_world_bounds_sphere(frame));
+            }
         });
 }
 
@@ -501,7 +507,7 @@ void deferred::gather_dynamic_shadow_casters(const run_context& run)
     const math::vec3 camera_position = run.cam.get_position();
     // Keeps its memory between frames.
     thread_local dynamic_shadow_reach reach;
-    find_dynamic_shadow_reach(registry, run.cam, reach);
+    find_dynamic_shadow_reach(registry, run.cam, run.get_light_viewer(), reach);
     if(reach.is_empty())
     {
         return;

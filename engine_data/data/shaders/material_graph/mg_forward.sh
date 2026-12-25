@@ -203,7 +203,8 @@ uniform vec4 u_fwd_sun_direction;
 /// rgb: the sun's irradiance (linear, lux, times the CPU's share of the pre-exposure); w: the stored depth offset of
 /// linear shadow maps.
 uniform vec4 u_fwd_sun_color;
-/// x: local lights; y: the reflection probe (0 none, 1 sphere, 2 box).
+/// x: local lights; y: the reflection probe (0 none, 1 sphere, 2 box); z: the share of its light the sun's shadows take
+/// away.
 uniform vec4 u_fwd_lighting;
 /// Per light: (position, 1 / range), (axis, cos outer half angle), (linear color x candela x the CPU's pre-exposure,
 /// 1 / (cos inner - cos outer half angle)). A point light has cos outer -2, so its cone mask is 1.
@@ -217,7 +218,8 @@ uniform mat4 u_fwd_probe_inv_world;
 #define FORWARD_LIGHT_SHADOW_VEC4S 18
 /// Per light of u_fwd_lights, in their order, the record fog_pass::pack_light_shadow writes: (the map's rect in the
 /// shadow atlas, uv), (0 unshadowed, 1 spot, 2 point; 1 for a linear-depth map; half a texel of the map in its own uv;
-/// 0), then the world -> map matrix of each map by columns (one for a spot light, four for a point light).
+/// the share of its light the shadow takes away), then the world -> map matrix of each map by columns (one for a spot
+/// light, four for a point light).
 uniform vec4 u_fwd_light_shadows[72];
 /// The point and spot lights' maps (shadow::shadow_atlas).
 SAMPLER2D(s_fwd_light_shadow_atlas, FORWARD_LIGHT_SHADOW_STAGE);
@@ -262,7 +264,7 @@ float forward_sun_visibility(vec3 position)
 	{
 		visibility = forward_cascade_visibility(s_shadowMap3, u_shadowMapMtx3, position);
 	}
-	return visibility < 0.0 ? 1.0 : visibility;
+	return visibility < 0.0 ? 1.0 : mix(1.0, visibility, u_fwd_lighting.z);
 }
 
 #if FORWARD_GI
@@ -366,7 +368,7 @@ float forward_light_visibility(int light, vec3 position, vec3 light_offset)
 	lit += step(receiver, texture2DLod(s_fwd_light_shadow_atlas, rect.xy + clamp(uv + vec2(half_texel, -half_texel), low, high) * rect.zw, 0.0).x);
 	lit += step(receiver, texture2DLod(s_fwd_light_shadow_atlas, rect.xy + clamp(uv + vec2(-half_texel, half_texel), low, high) * rect.zw, 0.0).x);
 	lit += step(receiver, texture2DLod(s_fwd_light_shadow_atlas, rect.xy + clamp(uv + vec2(half_texel, half_texel), low, high) * rect.zw, 0.0).x);
-	return lit * 0.25;
+	return mix(1.0, lit * 0.25, params.w);
 }
 
 /// The draw's reflection probe at a receiver: its capture along @p R in rgb (pre-exposed by the CPU's share), its

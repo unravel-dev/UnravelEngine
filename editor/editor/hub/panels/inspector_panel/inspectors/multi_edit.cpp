@@ -91,6 +91,8 @@ struct multi_edit_state
     entt::handle shown{};
     std::vector<entt::handle> others;
     edited_part part{};
+    /// The row an edit carries besides the edited one, within the part; empty for none.
+    std::string carried_row{};
     std::map<mixed_rows_key, mixed_rows> mixed;
     std::vector<multi_edit::asset_identity> other_assets;
     /// The frame a drag field changed its value in: an edit made then moves each entity by the same amounts, kept in
@@ -895,6 +897,17 @@ edit_scope::~edit_scope()
     get_state().part = {};
 }
 
+carried_row_scope::carried_row_scope(const std::string& row_path)
+{
+    auto& state = get_state();
+    outer_ = std::exchange(state.carried_row, strip_part_path(row_path, state.part.path));
+}
+
+carried_row_scope::~carried_row_scope()
+{
+    get_state().carried_row = std::move(outer_);
+}
+
 auto covers_edit() -> bool
 {
     const auto& state = get_state();
@@ -917,12 +930,20 @@ void record_edit(rtti::context& ctx,
         states_before.push_back(save_edited_state(target.entity, part.type, target.script_slot));
     }
     const auto path_in_part = strip_part_path(row_path, part.path);
-    const auto pretty_path_in_part = strip_part_path(pretty_row_path, get_pretty_part_path(part, targets.front()));
+    // An edit of two rows records what changed on each entity; an edit of one, the row.
+    const bool carries_row = !state.carried_row.empty();
+    const auto step_path = carries_row ? std::string{} : path_in_part;
+    const auto pretty_step_path =
+        carries_row ? std::string{} : strip_part_path(pretty_row_path, get_pretty_part_path(part, targets.front()));
 
     write();
     const auto shown_after = save_edited_state(state.shown, part.type, part.script_slot);
-    const auto changed =
+    auto changed =
         keep_row_paths(find_changed_paths(states_before.front(), shown_after, part.get_root()), path_in_part);
+    if(carries_row && !changed.empty())
+    {
+        changed.insert(state.carried_row);
+    }
     // A drag moves every entity by the same amounts; a typed or picked value is given to all of them.
     hpp::optional<edit_carrier::drag_range> drag;
     if(state.drag_frame == ImGui::GetFrameCount())
@@ -939,7 +960,7 @@ void record_edit(rtti::context& ctx,
         {
             load_part_paths(part, targets[i], carrier.make_load(states_before[i]));
         }
-        edits->add_sub_action(make_part_step(part, targets[i], states_before[i], path_in_part, pretty_path_in_part));
+        edits->add_sub_action(make_part_step(part, targets[i], states_before[i], step_path, pretty_step_path));
     }
     // Named after the row, so undo and redo point at it.
     edits->name = step_name;

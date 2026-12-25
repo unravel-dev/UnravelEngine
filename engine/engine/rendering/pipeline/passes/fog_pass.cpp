@@ -314,7 +314,10 @@ void fog_pass::pack_light_shadow(const shadow::shadowmap_generator* shadow,
         return;
     }
     record[0] = shadow->get_map_uv_rect();
-    record[1] = math::vec4(is_spot ? SPOT_LIGHT_SHADOW : POINT_LIGHT_SHADOW, shadow->has_linear_depth() ? 1.0f : 0.0f, 0.5f / float(tile->size), 0.0f);
+    record[1] = math::vec4(is_spot ? SPOT_LIGHT_SHADOW : POINT_LIGHT_SHADOW,
+                           shadow->has_linear_depth() ? 1.0f : 0.0f,
+                           0.5f / float(tile->size),
+                           shadow->get_strength());
     const std::uint8_t maps = is_spot ? SPOT_SHADOW_MAPS : POINT_SHADOW_MAPS;
     for(std::uint8_t map = 0; map < maps; ++map)
     {
@@ -793,7 +796,8 @@ auto fog_pass::run_volumetric(const camera& camera, gfx::render_view& rview, con
             params.sun.shadow->submit_uniforms(LIGHTING_SHADOW_STAGE);
         }
         const float cascades = has_shadow ? float(math::min(params.sun.shadow_cascades, MAX_SHADOW_CASCADES)) : 0.0f;
-        gfx::set_uniform(volumetric_.u_fog_shadow, math::vec4(cascades, params.sun.shadow_depth_offset, 0.0f, 0.0f));
+        gfx::set_uniform(volumetric_.u_fog_shadow,
+                         math::vec4(cascades, params.sun.shadow_depth_offset, params.sun.shadow_strength, 0.0f));
         // Without a map, zero rows tell the shader there is none.
         const auto* terrain_shadow = params.sun.terrain_shadow;
         const auto terrain_params = terrain_shadow != nullptr ? get_terrain_sun_shadow_reader_params(terrain_shadow->frame)

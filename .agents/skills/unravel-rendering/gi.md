@@ -118,7 +118,10 @@ What refreshes each store:
 - Card lighting: `gi_scene::schedule_lighting` takes the oldest and nearest pages first within a tile budget for the
   direct light and one for the radiosity. Direct lighting keeps no history: a page lit since its last invalidation is
   skipped, so an input it reads must invalidate in `gi_surface_cache::collect_direct_lighting_changes`, which
-  relights a local light's reach before and after a change and every page for the changes named there.
+  relights a local light's reach before and after a change and every page for the changes named there. A light with
+  a Max Draw Distance fades in `indirect_fade_steps` steps with the nearest camera that asks for the GI, so a moving
+  camera relights its reach once a step and not every frame. `light_eyes` counts a camera that skips frames in every
+  one: a list packed for part of the cameras would switch lights on and off.
 - Radiance cache: this frame's screen probes mark the probes they read. A new probe traces the frame it appears, up to
   `GI_RADIANCE_CACHE_MAX_TRACES` a frame; the update budget re-traces the others oldest first; an unused probe keeps
   its slot `GI_RADIANCE_CACHE_KEEP_FRAMES` frames. A global lighting change (`has_global_lighting_change`) rebuilds it.

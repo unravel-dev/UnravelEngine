@@ -293,6 +293,23 @@ auto make_rules() -> std::vector<rule>
                     "a Render Texture with Render Every above 1, shown through the UI.",
                     {},
                     true});
+    list.push_back({rules::SHADOW_LIGHTS_WITHOUT_DISTANCE,
+                    "Many Shadow Lights Without a Draw Distance",
+                    severity::info,
+                    to_mask(area::gpu),
+                    rule_source::scenes,
+                    "A scene or prefab holds many point and spot lights that cast shadows and have no Max Draw "
+                    "Distance. Each one in view lights its reach and draws its shadow maps however far from the camera "
+                    "it is, and where few pixels show the difference.",
+                    "Give the lights a Max Draw Distance: past it a light is off and costs nothing to draw, and it "
+                    "fades out over the Draw Distance Fade before it. Small lights can also turn Casts Shadows off.",
+                    {{thresholds::MAX_SHADOW_LIGHTS,
+                      "Most shadow lights without a draw distance",
+                      "lights",
+                      "Scenes and prefabs with more point and spot lights than this that cast shadows at any distance "
+                      "are reported; 0 reports none.",
+                      {32, 8, 8}}},
+                    true});
     list.push_back({rules::FAR_FROM_ORIGIN,
                     "Content Far from the World Origin",
                     severity::warning,

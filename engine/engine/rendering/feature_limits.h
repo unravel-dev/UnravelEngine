@@ -105,7 +105,7 @@ struct feature_limits
 /**
  * @brief The light as `limits` let it render: its shadow map no larger than the limit, soft shadows (PCSS,
  * VSM, ESM) filtered with PCF without soft shadows, its filter no wider than max_shadow_filtering, no contact shadows
- * without them, and no more cascades than allowed.
+ * without them, and no more cascades than allowed. A light whose shadows have no strength casts none.
  *
  * The shadow pass and the lighting pass must both render the limited light, so the maps and the program
  * reading them agree.

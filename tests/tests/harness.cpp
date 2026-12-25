@@ -551,6 +551,26 @@ void check_near(float actual, float expected, float tolerance, const std::string
     }
 }
 
+void check_near(const math::vec3& actual, const math::vec3& expected, float tolerance, const std::string& what)
+{
+    get_state().checks.fetch_add(1, std::memory_order_relaxed);
+    note_progress();
+    if(!(math::distance(actual, expected) <= tolerance))
+    {
+        char values[200];
+        std::snprintf(values,
+                      sizeof(values),
+                      " (got (%.6f, %.6f, %.6f), expected (%.6f, %.6f, %.6f))",
+                      actual.x,
+                      actual.y,
+                      actual.z,
+                      expected.x,
+                      expected.y,
+                      expected.z);
+        runner::record_failure(what + values);
+    }
+}
+
 void check_eq(std::size_t actual, std::size_t expected, const std::string& what)
 {
     get_state().checks.fetch_add(1, std::memory_order_relaxed);

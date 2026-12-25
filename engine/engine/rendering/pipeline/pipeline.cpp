@@ -143,6 +143,12 @@ struct particle_scene_lighting
     /// The view origin of the passes that read this (gfx::set_view_origin): the lights' positions and the shadow
     /// matrices are packed as offsets from it.
     math::vec3 origin{0.0f};
+
+    /// The share of its light the sun's shadows take away; it matters only while @ref shadow is set.
+    auto get_sun_shadow_strength() const -> float
+    {
+        return shadow != nullptr ? shadow->get_strength() : 1.0f;
+    }
 };
 
 namespace
@@ -206,12 +212,17 @@ auto gather_particle_lighting(scene& scn,
             {
                 return;
             }
-            const auto light = limit_light(light_comp.get_light(), limits);
+            auto light = limit_light(light_comp.get_light(), limits);
             if(light.type == light_type::directional)
             {
                 return;
             }
             const auto world = light_component::get_light_frame(transform_comp.get_transform_global());
+            light.fade_for_camera(world.get_position(), origin);
+            if(light.intensity <= 0.0f)
+            {
+                return;
+            }
             const math::vec3 color = light_comp.get_linear_color() * light.intensity * pre_exposure;
             particle_scene_lighting::local_light local;
             local.candela = light.intensity;
@@ -2222,7 +2233,10 @@ void pipeline::bind_forward_lighting(const math::bbox& bounds,
     const uint32_t light_count = pick.count;
     bind_forward_light_shadow_atlas();
     const bool has_probe = probe.type != forward_probe::kind::none && bgfx::isValid(probe.cubemap);
-    const math::vec4 lighting_params(float(light_count), has_probe ? float(probe.type) : 0.0f, 0.0f, 0.0f);
+    const math::vec4 lighting_params(float(light_count),
+                                     has_probe ? float(probe.type) : 0.0f,
+                                     lighting != nullptr ? lighting->get_sun_shadow_strength() : 1.0f,
+                                     0.0f);
     gfx::set_uniform(forward_sun_direction_uniform_, lighting != nullptr ? lighting->sun_direction : math::vec4(0.0f, -1.0f, 0.0f, 0.0f));
     gfx::set_uniform(forward_sun_color_uniform_, lighting != nullptr ? lighting->sun_color : math::vec4(0.0f));
     gfx::set_uniform(forward_lighting_uniform_, lighting_params);
@@ -2415,7 +2429,10 @@ auto pipeline::bind_particle_lighting(const particle_scene_lighting& lighting, c
     }
     std::array<math::vec4, k_particle_light_vec4s> lights{};
     const uint32_t light_count = pick_particle_lights(lighting, bounds, lights);
-    const float lighting_params[4] = {float(light_count), lighting.pre_exposure, 0.0f, 0.0f};
+    const float lighting_params[4] = {float(light_count),
+                                      lighting.pre_exposure,
+                                      lighting.get_sun_shadow_strength(),
+                                      0.0f};
     gfx::set_uniform(particle_sun_direction_uniform_, lighting.sun_direction);
     gfx::set_uniform(particle_sun_color_uniform_, lighting.sun_color);
     gfx::set_uniform(particle_lighting_uniform_, lighting_params);

@@ -243,6 +243,101 @@ void internal_m2n_light_set_source_length(entt::entity id, float length)
     }
 }
 
+auto internal_m2n_light_get_use_temperature(entt::entity id) -> bool
+{
+    if(auto comp = safe_get_component<light_component>(id))
+    {
+        return comp->get_light().use_temperature;
+    }
+    return false;
+}
+
+void internal_m2n_light_set_use_temperature(entt::entity id, bool use_temperature)
+{
+    if(auto comp = safe_get_component<light_component>(id))
+    {
+        auto l = comp->get_light();
+        l.use_temperature = use_temperature;
+        comp->set_light(l);
+    }
+}
+
+auto internal_m2n_light_get_temperature(entt::entity id) -> float
+{
+    if(auto comp = safe_get_component<light_component>(id))
+    {
+        return comp->get_light().temperature;
+    }
+    return 0.0f;
+}
+
+void internal_m2n_light_set_temperature(entt::entity id, float temperature)
+{
+    if(auto comp = safe_get_component<light_component>(id))
+    {
+        auto l = comp->get_light();
+        l.temperature = math::clamp(temperature, light::min_temperature, light::max_temperature);
+        comp->set_light(l);
+    }
+}
+
+auto internal_m2n_light_get_shadow_strength(entt::entity id) -> float
+{
+    if(auto comp = safe_get_component<light_component>(id))
+    {
+        return comp->get_light().shadow_params.strength;
+    }
+    return 0.0f;
+}
+
+void internal_m2n_light_set_shadow_strength(entt::entity id, float strength)
+{
+    if(auto comp = safe_get_component<light_component>(id))
+    {
+        auto l = comp->get_light();
+        l.shadow_params.strength = math::clamp(strength, 0.0f, 1.0f);
+        comp->set_light(l);
+    }
+}
+
+auto internal_m2n_light_get_max_draw_distance(entt::entity id) -> float
+{
+    if(auto comp = safe_get_component<light_component>(id))
+    {
+        return comp->get_light().max_draw_distance;
+    }
+    return 0.0f;
+}
+
+void internal_m2n_light_set_max_draw_distance(entt::entity id, float distance)
+{
+    if(auto comp = safe_get_component<light_component>(id))
+    {
+        auto l = comp->get_light();
+        l.max_draw_distance = math::max(distance, 0.0f);
+        comp->set_light(l);
+    }
+}
+
+auto internal_m2n_light_get_draw_distance_fade(entt::entity id) -> float
+{
+    if(auto comp = safe_get_component<light_component>(id))
+    {
+        return comp->get_light().draw_distance_fade;
+    }
+    return 0.0f;
+}
+
+void internal_m2n_light_set_draw_distance_fade(entt::entity id, float distance)
+{
+    if(auto comp = safe_get_component<light_component>(id))
+    {
+        auto l = comp->get_light();
+        l.draw_distance_fade = math::max(distance, 0.0f);
+        comp->set_light(l);
+    }
+}
+
 } // namespace
 
 void register_light_component_script_bindings()
@@ -287,6 +382,26 @@ void register_light_component_script_bindings()
                           script_internal_call(internal_m2n_light_get_source_length));
     reg.add_internal_call("internal_m2n_light_set_source_length",
                           script_internal_call(internal_m2n_light_set_source_length));
+    reg.add_internal_call("internal_m2n_light_get_use_temperature",
+                          script_internal_call(internal_m2n_light_get_use_temperature));
+    reg.add_internal_call("internal_m2n_light_set_use_temperature",
+                          script_internal_call(internal_m2n_light_set_use_temperature));
+    reg.add_internal_call("internal_m2n_light_get_temperature",
+                          script_internal_call(internal_m2n_light_get_temperature));
+    reg.add_internal_call("internal_m2n_light_set_temperature",
+                          script_internal_call(internal_m2n_light_set_temperature));
+    reg.add_internal_call("internal_m2n_light_get_shadow_strength",
+                          script_internal_call(internal_m2n_light_get_shadow_strength));
+    reg.add_internal_call("internal_m2n_light_set_shadow_strength",
+                          script_internal_call(internal_m2n_light_set_shadow_strength));
+    reg.add_internal_call("internal_m2n_light_get_max_draw_distance",
+                          script_internal_call(internal_m2n_light_get_max_draw_distance));
+    reg.add_internal_call("internal_m2n_light_set_max_draw_distance",
+                          script_internal_call(internal_m2n_light_set_max_draw_distance));
+    reg.add_internal_call("internal_m2n_light_get_draw_distance_fade",
+                          script_internal_call(internal_m2n_light_get_draw_distance_fade));
+    reg.add_internal_call("internal_m2n_light_set_draw_distance_fade",
+                          script_internal_call(internal_m2n_light_set_draw_distance_fade));
 }
 
 } // namespace unravel

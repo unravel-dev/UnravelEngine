@@ -1,4 +1,5 @@
 #include "inspector_coretypes.h"
+#include "inspector_light.h"
 #include "multi_edit.h"
 #include "editor/format/format_bytes.h"
 #include "imgui/imgui.h"
@@ -222,6 +223,10 @@ auto inspect_scalar(rtti::context& ctx,
                 ImGui::DrawItemActivityOutline();
                 return result;
             }
+            if(format == nullptr)
+            {
+                format = fmt.c_str();
+            }
         }
 
         bool is_range = has_min && has_max;
@@ -306,6 +311,10 @@ auto inspector_float::inspect(rtti::context& ctx,
                                   const var_info& info,
                                   const entt::meta_custom& custom) -> inspect_result
 {
+    if(entt::get_attribute_as<std::string>(custom, "type") == "color_temperature")
+    {
+        return inspect_color_temperature(var.cast<float&>(), custom);
+    }
     return inspect_scalar<float>(ctx, var, info, custom);
 }
 

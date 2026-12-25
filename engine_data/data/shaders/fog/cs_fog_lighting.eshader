@@ -72,7 +72,8 @@ uniform vec4 u_fog_jitter;
 uniform mat4 u_fog_prev_view_proj;
 /// xyz = camera position - last frame's camera position, w unused.
 uniform vec4 u_fog_prev_offset;
-/// x = the sun's shadow cascades (0 = unshadowed), y = depth a linear-depth cascade stores beyond its receiver.
+/// x = the sun's shadow cascades (0 = unshadowed), y = depth a linear-depth cascade stores beyond its receiver, z = the
+/// share of its light the sun's shadows take away.
 uniform vec4 u_fog_shadow;
 /// x = the GI's diffuse intensity, by which the GI fog volume lights the froxels; y = how much of the sky's light the
 /// GI fog volume's replaces, 0 where it was not traced.
@@ -253,7 +254,7 @@ float fog_light_visibility(int light, vec3 light_position, vec3 offset)
 	{
 		return 1.0;
 	}
-	return fog_light_shadow_tap(record, params, u_fog_camera.xyz + offset, offset - light_position);
+	return mix(1.0, fog_light_shadow_tap(record, params, u_fog_camera.xyz + offset, offset - light_position), params.w);
 }
 
 /**
@@ -329,7 +330,8 @@ vec4 fog_light_froxel(vec3 offset, vec3 coord, uint lights, float bias_squared)
 	vec3 view_direction = offset / max(length(offset), 1e-6);
 	vec3 position = u_fog_camera.xyz + offset;
 	vec3 sun_direction = u_fog_sun_direction.xyz;
-	float sun_visibility = fog_sun_visibility(position, sun_direction) * CloudShadow(position, sun_direction);
+	float sun_shadow = mix(1.0, fog_sun_visibility(position, sun_direction), u_fog_shadow.z);
+	float sun_visibility = sun_shadow * CloudShadow(position, sun_direction);
 	float sun_phase = fog_phase_hg(dot(view_direction, sun_direction), u_fog_range.w);
 	// An if, not ?: (fxc evaluates both sides of one).
 	vec3 ambient;

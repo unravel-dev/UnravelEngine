@@ -210,6 +210,8 @@ uniform mat4 u_shadowMapMtx1;
 uniform mat4 u_shadowMapMtx2;
 uniform mat4 u_shadowMapMtx3;
 
+// The share of the light its shadows take away (the light's Shadow Strength).
+#define u_shadowStrength u_params0.z
 #define u_numSplits   u_params0.w
 
 #define u_shadowMapBias   u_params1.x
@@ -1054,6 +1056,7 @@ vec4 pbr_light(vec2 texcoord0, vec2 fragCoord)
     ShadowTerms shadow = CalculateShadowTerms(world_position, shadow_normal, L, precisionNormal, fragCoord, subsurface_density, colorCoverage);
     float surface_shadow = shadow.surface;
     float subsurface_shadow = shadow.transmission;
+    float map_transmission = shadow.transmission;
     // Contact shadows: skipped where they cannot change the result (unlit, already fully
     // shadowed, sky). They shadow the transmission too. A Foliage surface lit from behind takes none: its ray toward the
     // light runs behind the leaf itself.
@@ -1073,6 +1076,12 @@ vec4 pbr_light(vec2 texcoord0, vec2 fragCoord)
         surface_shadow = min(surface_shadow, contact);
         subsurface_shadow *= contact;
     }
+#endif
+#if !SM_NOOP
+    // The light's own shadows, the contact shadows among them, take away its Shadow Strength; the clouds' stay whole.
+    surface_shadow = mix(1.0, surface_shadow, u_shadowStrength);
+    subsurface_shadow = mix(1.0, subsurface_shadow, u_shadowStrength);
+    map_transmission = mix(1.0, map_transmission, u_shadowStrength);
 #endif
 #if DIRECTIONAL_LIGHT
     float cloud_shadow = CloudShadow(viewOffsetToWorld(world_position), L);
@@ -1100,7 +1109,7 @@ vec4 pbr_light(vec2 texcoord0, vec2 fragCoord)
     if(has_subsurface)
     {
         subsurface_lighting = SubsurfaceShading(data.subsurface_color, data.subsurface_opacity, data.ambient_occlusion,
-                                                area_light.DiffuseL, V, N, shadow.transmission);
+                                                area_light.DiffuseL, V, N, map_transmission);
     }
     vec3 subsurface_multiplier = (light_color * subsurface_attenuation);
 

@@ -55,6 +55,13 @@ REFLECT(light)
             return data->type == light_type::point || data->type == light_type::spot;
         });
 
+    auto has_draw_distance_predicate_entt = entt::property_predicate<bool>(
+        [](const entt::meta_any& obj)
+        {
+            auto data = obj.try_cast<light>();
+            return data != nullptr && data->type != light_type::directional && data->max_draw_distance > 0.0f;
+        });
+
     auto casts_shadows_predicate_entt = entt::property_predicate<bool>(
         [](const entt::meta_any& obj)
         {
@@ -579,6 +586,17 @@ REFLECT(light)
                             "alike. Contact Hardening blurs more the farther the shadow is from its caster. "
                             "Variance and Exponential blur the shadow map itself and can leak light."},
         })
+        .data<&light::shadowmap_params::strength>("strength"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "strength"},
+            entt::attribute{"pretty_name", "Strength"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 1.0f},
+            entt::attribute{"step", 0.01f},
+            entt::attribute{"tooltip",
+                            "How dark the shadows are. At 0.7 a shadowed place still gets 30 % of the light. At 0 the "
+                            "light casts no shadows and does not pay for them."},
+        })
         .data<&light::shadowmap_params::pcf>("pcf"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "pcf"},
@@ -771,6 +789,25 @@ REFLECT(light)
             entt::attribute{"name", "color"},
             entt::attribute{"pretty_name", "Color"} 
         })
+        .data<&light::use_temperature>("use_temperature"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "use_temperature"},
+            entt::attribute{"pretty_name", "Use Temperature"},
+            entt::attribute{"tooltip", "Gives the light the color of its Temperature. The Color then tints it."},
+        })
+        .data<&light::temperature>("temperature"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "temperature"},
+            entt::attribute{"pretty_name", "Temperature"},
+            entt::attribute{"min", light::min_temperature},
+            entt::attribute{"max", light::max_temperature},
+            entt::attribute{"type", "color_temperature"},
+            entt::attribute{"toggle_property", "use_temperature"},
+            entt::attribute{"format", "%.0f K"},
+            entt::attribute{"tooltip", "Color temperature in Kelvin, as light bulbs are sold by. A candle is about "
+                                       "1900, a warm light bulb 2700, daylight 6500 and a clear blue sky above 10000. "
+                                       "The Color tints it, and the brightness stays the same."},
+        })
         .data<&light::intensity>("intensity"_hs)
         .custom<entt::attributes>(entt::attributes{ 
             entt::attribute{"name", "intensity"},
@@ -845,6 +882,29 @@ REFLECT(light)
                             "Length of the emitting tube along the light's local Y axis. Stretches the "
                             "highlight and spreads the light along the tube. 0 = a sphere."},
             entt::attribute{"predicate", local_light_predicate_entt}
+        })
+        .data<&light::max_draw_distance>("max_draw_distance"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "max_draw_distance"},
+            entt::attribute{"pretty_name", "Max Draw Distance (m)"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"step", 1.0f},
+            entt::attribute{"tooltip",
+                            "Distance from the camera to the light beyond which the light is off, with its shadows and "
+                            "what it bounces. A light that is off costs nothing to draw. Reflection probes keep the "
+                            "light at any distance. 0 = no limit."},
+            entt::attribute{"predicate", local_light_predicate_entt}
+        })
+        .data<&light::draw_distance_fade>("draw_distance_fade"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "draw_distance_fade"},
+            entt::attribute{"pretty_name", "Draw Distance Fade (m)"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"step", 0.5f},
+            entt::attribute{"tooltip",
+                            "Distance before Max Draw Distance over which the light fades out, so it never switches "
+                            "off in view."},
+            entt::attribute{"predicate", has_draw_distance_predicate_entt}
         })
         .data<&light::casts_shadows>("casts_shadows"_hs)
         .custom<entt::attributes>(entt::attributes{ 
@@ -971,6 +1031,7 @@ SAVE(light::shadowmap_params)
     try_save(ar, ser20::make_nvp("type", obj.type));
     try_save(ar, ser20::make_nvp("depth", obj.depth));
     try_save(ar, ser20::make_nvp("resolution", obj.resolution));
+    try_save(ar, ser20::make_nvp("strength", obj.strength));
     try_save(ar, ser20::make_nvp("depth_bias_texels", obj.bias));
     try_save(ar, ser20::make_nvp("slope_bias_texels", obj.slope_bias));
     try_save(ar, ser20::make_nvp("normal_bias_texels", obj.normal_bias));
@@ -1016,6 +1077,28 @@ SAVE(light::contact_shadow_params)
 SAVE_INSTANTIATE(light::contact_shadow_params, ser20::oarchive_associative_t);
 SAVE_INSTANTIATE(light::contact_shadow_params, ser20::oarchive_binary_t);
 
+namespace
+{
+/// What point and spot lights have in common that a directional light has not.
+template<typename Archive>
+void save_local_light_values(Archive& ar, const light& obj)
+{
+    try_save(ar, ser20::make_nvp("source_radius", obj.source_radius));
+    try_save(ar, ser20::make_nvp("source_length", obj.source_length));
+    try_save(ar, ser20::make_nvp("max_draw_distance", obj.max_draw_distance));
+    try_save(ar, ser20::make_nvp("draw_distance_fade", obj.draw_distance_fade));
+}
+
+template<typename Archive>
+void load_local_light_values(Archive& ar, light& obj)
+{
+    try_load(ar, ser20::make_nvp("source_radius", obj.source_radius));
+    try_load(ar, ser20::make_nvp("source_length", obj.source_length));
+    try_load(ar, ser20::make_nvp("max_draw_distance", obj.max_draw_distance));
+    try_load(ar, ser20::make_nvp("draw_distance_fade", obj.draw_distance_fade));
+}
+} // namespace
+
 SAVE(light)
 {
     try_save(ar, ser20::make_nvp("type", obj.type));
@@ -1023,6 +1106,8 @@ SAVE(light)
     try_save(ar, ser20::make_nvp("indirect_intensity", obj.indirect_intensity));
     try_save(ar, ser20::make_nvp("volumetric_intensity", obj.volumetric_intensity));
     try_save(ar, ser20::make_nvp("color", obj.color));
+    try_save(ar, ser20::make_nvp("use_temperature", obj.use_temperature));
+    try_save(ar, ser20::make_nvp("temperature", obj.temperature));
     try_save(ar, ser20::make_nvp("casts_shadows", obj.casts_shadows));
 
     try_save(ar, ser20::make_nvp("shadow_params", obj.shadow_params));
@@ -1032,15 +1117,13 @@ SAVE(light)
     {
         try_save(ar, ser20::make_nvp("spot_data", obj.spot_data));
         try_save(ar, ser20::make_nvp("spot_shadow_params", obj.spot_shadow_params));
-        try_save(ar, ser20::make_nvp("source_radius", obj.source_radius));
-        try_save(ar, ser20::make_nvp("source_length", obj.source_length));
+        save_local_light_values(ar, obj);
     }
     else if(obj.type == light_type::point)
     {
         try_save(ar, ser20::make_nvp("point_data", obj.point_data));
         try_save(ar, ser20::make_nvp("point_shadow_params", obj.point_shadow_params));
-        try_save(ar, ser20::make_nvp("source_radius", obj.source_radius));
-        try_save(ar, ser20::make_nvp("source_length", obj.source_length));
+        save_local_light_values(ar, obj);
     }
     else if(obj.type == light_type::directional)
     {
@@ -1190,6 +1273,7 @@ LOAD(light::shadowmap_params)
     try_load(ar, ser20::make_nvp("type", obj.type));
     try_load(ar, ser20::make_nvp("depth", obj.depth));
     try_load(ar, ser20::make_nvp("resolution", obj.resolution));
+    try_load(ar, ser20::make_nvp("strength", obj.strength));
     // The biases are keyed by their unit. Documents written before the texel model stored
     // "bias" / "normal_bias" in normalized depth of the packed RGBA8 maps and in world units;
     // those values have no meaning here and are deliberately not read, so the defaults apply.
@@ -1255,6 +1339,8 @@ LOAD(light)
     try_load(ar, ser20::make_nvp("indirect_intensity", obj.indirect_intensity));
     try_load(ar, ser20::make_nvp("volumetric_intensity", obj.volumetric_intensity));
     try_load(ar, ser20::make_nvp("color", obj.color));
+    try_load(ar, ser20::make_nvp("use_temperature", obj.use_temperature));
+    try_load(ar, ser20::make_nvp("temperature", obj.temperature));
     try_load(ar, ser20::make_nvp("casts_shadows", obj.casts_shadows));
     try_load(ar, ser20::make_nvp("shadow_params", obj.shadow_params));
     try_load(ar, ser20::make_nvp("contact_shadow", obj.contact_shadow));
@@ -1263,15 +1349,13 @@ LOAD(light)
     {
         try_load(ar, ser20::make_nvp("spot_data", obj.spot_data));
         try_load(ar, ser20::make_nvp("spot_shadow_params", obj.spot_shadow_params));
-        try_load(ar, ser20::make_nvp("source_radius", obj.source_radius));
-        try_load(ar, ser20::make_nvp("source_length", obj.source_length));
+        load_local_light_values(ar, obj);
     }
     else if(obj.type == light_type::point)
     {
         try_load(ar, ser20::make_nvp("point_data", obj.point_data));
         try_load(ar, ser20::make_nvp("point_shadow_params", obj.point_shadow_params));
-        try_load(ar, ser20::make_nvp("source_radius", obj.source_radius));
-        try_load(ar, ser20::make_nvp("source_length", obj.source_length));
+        load_local_light_values(ar, obj);
     }
     else if(obj.type == light_type::directional)
     {

@@ -174,6 +174,14 @@ struct color
     }
 
     /**
+     * @brief The luminance of a linear color (Rec. 709 weights).
+     */
+    static float get_luminance(const vec3& linear)
+    {
+        return glm::dot(linear, vec3(0.2126f, 0.7152f, 0.0722f));
+    }
+
+    /**
      * @brief Returns this color decoded from sRGB to linear. Alpha is untouched.
      * Authored/picker colors are sRGB-encoded; shaders expect linear.
      */

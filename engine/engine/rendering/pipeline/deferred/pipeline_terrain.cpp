@@ -550,7 +550,7 @@ void deferred::update_terrain_sun_shadow(const run_context& run)
     if(!sun->settings.casts_shadows)
     {
         // The light's own setting, or the run's feature limits.
-        terrain_sun_shadow_absence_ = sun->component->get_light().casts_shadows
+        terrain_sun_shadow_absence_ = sun->component->get_light().draws_shadows()
                                           ? "This view's graphics settings turn the sun's shadows off."
                                           : "The scene's strongest directional light casts no shadows.";
         return;

@@ -50,8 +50,9 @@ struct GpuLight
 	float cos_outer;
 	/// The emitting sphere's radius (light::source_radius).
 	float source_radius;
-	/// The light casts shadows (light::casts_shadows): an unshadowed light reaches every point in its range.
-	bool casts_shadows;
+	/// The share of the light its shadows take away (light::shadowmap_params::strength), 0 for a light that casts none:
+	/// it reaches every point in its range.
+	float shadow_strength;
 	/// The emitting tube's axis scaled by its length (light::source_length; zero for a sphere).
 	vec3 source_axis;
 };
@@ -74,7 +75,7 @@ GpuLight GpuLoadLight(int index)
 	light.cos_inner = l3.x;
 	light.cos_outer = l3.y;
 	light.source_radius = l3.z;
-	light.casts_shadows = l3.w > 0.0;
+	light.shadow_strength = l3.w;
 	light.source_axis = l4.xyz;
 	return light;
 }

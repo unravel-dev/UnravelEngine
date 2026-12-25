@@ -478,6 +478,23 @@ private:
 };
 
 /**
+ * @brief While alive, the drawn row's path names @p sibling, another property of the row's object, in place of the
+ *        row's own: a row that shows two properties reads and writes the marks of each under its own path.
+ */
+class sibling_row_path_scope
+{
+public:
+    sibling_row_path_scope(prefab_override_context& override_ctx, const entt::meta_data& sibling);
+    ~sibling_row_path_scope();
+    sibling_row_path_scope(const sibling_row_path_scope&) = delete;
+    auto operator=(const sibling_row_path_scope&) -> sibling_row_path_scope& = delete;
+
+private:
+    prefab_override_path_cut_scope cut_;
+    prefab_override_context& override_ctx_;
+};
+
+/**
  * @brief Points at the last item drawn while the undo step named @p step_name was just undone or redone: frames it for
  * a second and scrolls to it. A row calls it right after its value, before its notes and buttons.
  */
@@ -601,12 +618,43 @@ private:
 /// While the inspector filters, the next tree node opens, so what passes the filter shows.
 void open_next_node_while_filtering();
 
+/// A property_drawer for the rows of a sub-object, which gets the sub-object's proxy too.
+using sub_object_drawer = std::function<bool(entt::meta_any& object,
+                                             const meta_any_proxy& object_proxy,
+                                             const entt::meta_data& prop,
+                                             inspect_result& result)>;
+
 /**
  * @brief Inspects one reflected property of `object` the way inspect_var_properties draws each of
- * its properties: a labeled row (or group), its tooltip, and the edit recorded for undo.
+ * its properties: a labeled row (or group), its tooltip, and the edit recorded for undo. When the property is a
+ * sub-object without an inspector of its own, `drawer` takes over the rows it knows.
  */
-auto inspect_property(rtti::context& ctx, entt::meta_any& object, const meta_any_proxy& var_proxy, const entt::meta_data& prop)
-    -> inspect_result;
+auto inspect_property(rtti::context& ctx,
+                      entt::meta_any& object,
+                      const meta_any_proxy& var_proxy,
+                      const entt::meta_data& prop,
+                      const sub_object_drawer& drawer = {}) -> inspect_result;
+
+/// Custom attribute of a property: the name of a sibling bool that turns it on, drawn as a checkbox before the
+/// property's value. The bool has no row of its own: the property's row answers for it in the filter, in what differs
+/// between the selected entities and in the prefab override it marks and reverts. An edit of a value that is off turns
+/// it on, in the same undo step.
+inline constexpr const char* TOGGLE_PROPERTY_ATTRIBUTE = "toggle_property";
+
+/// The sibling of @p prop in @p type that turns it on (TOGGLE_PROPERTY_ATTRIBUTE); empty for none.
+auto find_toggle_property(const entt::meta_type& type, const entt::meta_data& prop) -> entt::meta_data;
+
+/// The checkbox of a row (TOGGLE_PROPERTY_ATTRIBUTE), for the inspector of the row's value.
+struct row_toggle
+{
+    /// Whether the value is on. An inspector may show one that is off as idle.
+    bool is_on{true};
+    /// Set by the inspector to turn the value on without an edit of it.
+    bool is_turned_on{};
+};
+
+/// The checkbox of the row whose value is drawn now; null for a row without one.
+auto get_row_toggle() -> row_toggle*;
 
 /// Custom attribute of an array property: the name of a sibling array property whose element i is drawn under
 /// element i, so the two read as one list (a model's shared materials and their material instances). The sibling

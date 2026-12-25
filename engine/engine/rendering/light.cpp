@@ -27,6 +27,44 @@ constexpr float PCF_TENT5_MAX_RADIUS_TEXELS = 2.5f;
 /// The disk radius the 3x3 tent stands in for.
 constexpr float PCF_TENT3_RADIUS_TEXELS = 1.0f;
 
+/// Shorter fades than this, in metres, switch the light off at its draw distance.
+constexpr float MIN_DRAW_DISTANCE_FADE = 1.0e-3f;
+
+/// The color temperature a light is white at: the daylight that the white of a screen stands for.
+constexpr float WHITE_TEMPERATURE = 6500.0f;
+
+/**
+ * The linear color of a body glowing at @p kelvin: the chromaticity from Krystek's fit of the Planckian locus in
+ * CIE 1960 (u, v), which holds from 1000 K to 15000 K. The channel a warm color has outside sRGB's gamut is 0.
+ */
+auto compute_glow_color(float kelvin) -> math::vec3
+{
+    const float t = math::clamp(kelvin, light::min_temperature, light::max_temperature);
+    const float u = (0.860117757f + 1.54118254e-4f * t + 1.28641212e-7f * t * t) /
+                    (1.0f + 8.42420235e-4f * t + 7.08145163e-7f * t * t);
+    const float v = (0.317398726f + 4.22806245e-5f * t + 4.20481691e-8f * t * t) /
+                    (1.0f - 2.89741816e-5f * t + 1.61456053e-7f * t * t);
+    // CIE 1960 (u, v) to xy, then to XYZ of luminance 1.
+    const float denominator = 2.0f * u - 8.0f * v + 4.0f;
+    const float x = 3.0f * u / denominator;
+    const float y = 2.0f * v / denominator;
+    const float X = x / y;
+    const float Z = (1.0f - x - y) / y;
+    const math::vec3 color(3.2404542f * X - 1.5371385f - 0.4985314f * Z,
+                           -0.9692660f * X + 1.8760108f + 0.0415560f * Z,
+                           0.0556434f * X - 0.2040259f + 1.0572252f * Z);
+    return math::max(color, math::vec3(0.0f));
+}
+
+/// What a light of @p kelvin multiplies its color by: white at WHITE_TEMPERATURE, and of luminance 1 at every
+/// temperature, so the temperature never changes how bright the light is.
+auto compute_temperature_color(float kelvin) -> math::vec3
+{
+    static const math::vec3 white = compute_glow_color(WHITE_TEMPERATURE);
+    const math::vec3 color = compute_glow_color(kelvin) / white;
+    return color / math::color::get_luminance(color);
+}
+
 /// The PCF filter radius in texels per unit of PCF offset on @p l's shadow map faces.
 auto get_pcf_radius_texels_per_offset(const light& l) -> float
 {
@@ -55,6 +93,42 @@ auto light::compute_world_bounds_sphere(const math::vec3& position, const math::
     // rim of the cone's far cap, the farthest point of the lit volume.
     const float radius = math::sqrt(1.25f * range * range - range * range * math::cos(outer_half_angle));
     return math::bsphere(position + 0.5f * range * direction, radius);
+}
+
+auto light::get_linear_color() const -> math::vec3
+{
+    // The picker's colors are sRGB-encoded.
+    const auto linear = color.to_linear();
+    const math::vec3 picked(linear.value.r, linear.value.g, linear.value.b);
+    return use_temperature ? picked * compute_temperature_color(temperature) : picked;
+}
+
+auto light::get_display_color() const -> math::color
+{
+    const math::vec3 linear = get_linear_color();
+    const math::vec3 shown = linear / math::max(1.0f, math::max(linear.x, math::max(linear.y, linear.z)));
+    return math::color(shown.x, shown.y, shown.z, color.value.a).to_srgb();
+}
+
+auto light::draws_shadows() const -> bool
+{
+    return casts_shadows && shadow_params.strength > 0.0f;
+}
+
+auto light::compute_draw_fade(const math::vec3& position, const math::vec3& eye) const -> float
+{
+    // Most lights have no draw distance: none of them pays for the distance.
+    if(type == light_type::directional || max_draw_distance <= 0.0f)
+    {
+        return 1.0f;
+    }
+    const float fade = math::max(draw_distance_fade, MIN_DRAW_DISTANCE_FADE);
+    return math::clamp((max_draw_distance - math::distance(position, eye)) / fade, 0.0f, 1.0f);
+}
+
+void light::fade_for_camera(const math::vec3& position, const math::vec3& eye)
+{
+    intensity *= compute_draw_fade(position, eye);
 }
 
 auto light::compute_source_axis(const math::vec3& world_y_axis) const -> math::vec3

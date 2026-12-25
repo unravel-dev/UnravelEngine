@@ -104,7 +104,7 @@ void deferred::run_gi_scene_passes(scene& scn, const camera& camera, gfx::render
     }
     auto& surface_cache = engine::context().get_cached<surface_cache_system>();
     // World half: identical for every camera, so it self-limits to once per frame.
-    surface_cache.update_world(scn);
+    surface_cache.update_world(scn, &rview, camera.get_position());
     // After the update, which decides the frame's scene: a camera of another one renders without GI.
     gi_settings gi;
     if(!resolve_gi_settings(params, gi))

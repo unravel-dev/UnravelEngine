@@ -2,6 +2,7 @@
 
 #include <context/context.hpp>
 #include <filesystem/filesystem.h>
+#include <math/math.h>
 
 #include <chrono>
 #include <cstddef>
@@ -89,6 +90,10 @@ void check(bool condition, const std::string& what);
 
 /// Counts a check that `actual` is within `tolerance` of `expected`; a NaN fails. Prints both values on failure.
 void check_near(float actual, float expected, float tolerance, const std::string& what);
+
+/// Counts a check that two points or vectors lie within @p tolerance of each other; a NaN fails. Prints both values on
+/// failure.
+void check_near(const math::vec3& actual, const math::vec3& expected, float tolerance, const std::string& what);
 
 /// Counts a check that two counts are equal; prints both on failure.
 void check_eq(std::size_t actual, std::size_t expected, const std::string& what);

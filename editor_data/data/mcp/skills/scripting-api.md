@@ -113,8 +113,9 @@ reset state there instead of in `OnStart`, which runs only once per instance.
   `Audio.SetClipLimit(clip, maxVoices, minInterval)` stops coin-spam stacking;
   `Audio.FadeBusVolume(bus, target, seconds)` and `AudioSourceComponent.FadeTo(volume,
   seconds, stopAtEnd)` ramp on unscaled time.
-- Lights: `LightComponent.enabled = false` is off (no light, shadows or GI); intensity 0
-  still renders shadow maps.
+- Lights: `LightComponent.enabled = false` is off (no light, shadows or GI). `useTemperature` with
+  `temperature` (Kelvin) colors a light, `shadowStrength` (0..1) lightens its shadows, and
+  `maxDrawDistance` with `drawDistanceFade` turns a point or spot light off far from the camera.
 - Materials: two terms. A **shared material** (`Material`, the .mat asset,
   `model.GetSharedMaterial(slot)` / `SetSharedMaterial`) changes every renderer that uses it
   (`material.baseColor = c`; in the editor a script's change lasts until play stops). A

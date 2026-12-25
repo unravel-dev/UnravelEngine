@@ -4,6 +4,7 @@
 #include <engine/ecs/ecs.h>
 
 #include <graphics/graphics.h>
+#include <hpp/span.hpp>
 #include <math/math.h>
 
 #include <cstdint>
@@ -13,6 +14,39 @@ namespace unravel
 {
 
 class scene;
+
+/**
+ * @brief Where the cameras that share one light list stand, for the lights that fade with the distance from the nearest
+ * of them.
+ *
+ * A camera with a Target may render once in a number of frames (Render Every), and the list is packed when the frame's
+ * first camera asks for it. So a camera counts from one ask to the next, for up to twice the time between its last two:
+ * a frame that only one camera draws keeps the lights around the others.
+ */
+class light_eyes
+{
+public:
+    /// Camera @p viewer, any address that names it, asks in frame @p frame from @p eye. A frame may ask more than once.
+    void ask(const void* viewer, const math::vec3& eye, uint64_t frame);
+
+    /// Where the cameras that count in frame @p frame stand, valid until the next call.
+    auto collect(uint64_t frame) -> hpp::span<const math::vec3>;
+
+    /// Forgets every camera.
+    void clear();
+
+private:
+    struct viewer_eye
+    {
+        const void* viewer = nullptr;
+        math::vec3 eye{0.0f};
+        /// The frame of its last ask, and the frames from the ask before to it.
+        uint64_t frame = 0;
+        uint64_t interval = 1;
+    };
+    std::vector<viewer_eye> viewers_;
+    std::vector<math::vec3> eyes_;
+};
 
 /**
  * @brief Every active light in the scene, in a buffer a shader can enumerate.
@@ -61,9 +95,15 @@ public:
 
     /**
      * @brief Rebuilds the buffer from the scene's active lights, with @p kind's intensity, and uploads it. A disabled
-     *        light keeps a record of zero intensity that casts no shadow.
+     *        light keeps a record of zero intensity that casts no shadow, and so does one past its draw distance from
+     *        every one of the cameras at @p eyes: the list serves them all, so a light is dimmed to what the nearest of
+     *        them sees. The indirect intensity of a light that fades changes in steps (indirect_fade_steps), because
+     *        the GI lights all the surfaces in its reach again at every change.
      */
-    void update(scene& scn, intensity_kind kind);
+    void update(scene& scn, intensity_kind kind, hpp::span<const math::vec3> eyes);
+
+    /// The levels a light's indirect intensity has between its full value and off as it fades with the distance.
+    static constexpr float indirect_fade_steps = 16.0f;
 
     auto get_buffer() const -> bgfx::DynamicVertexBufferHandle
     {

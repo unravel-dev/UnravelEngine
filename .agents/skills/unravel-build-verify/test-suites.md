@@ -84,6 +84,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `texture residency` | the eviction planner and registry: drops to mip tails, rises, read kinds, accounting, the frame pass |
 | `render change` | render change tracking: what an edit changes, per aspect |
 | `render culling / batching` | CPU culling and batching, shadow culling |
+| `lights` | a light's color temperature, its draw distance, and the light list the GI reads (`gpu_light_buffer`) |
 | `shadow atlas` | where each light's shadow map sits |
 | `shadow caching` | what shadow map caching keys on outside the shadow pass |
 | `cascade placement` | where a directional light's cascades sit (`shadow::place_cascades`): steady sizes and grids, full coverage |

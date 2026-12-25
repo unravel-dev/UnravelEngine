@@ -41,8 +41,8 @@ public:
     void set_light(const light& l);
 
     /**
-     * @brief The light's color as shading uses it: the picker color in linear space times the atmosphere
-     * transmittance (1 unless the light is the procedural sky's atmosphere sun).
+     * @brief The light's color as shading uses it: light::get_linear_color times the atmosphere transmittance (1
+     * unless the light is the procedural sky's atmosphere sun).
      */
     auto get_linear_color() const -> math::vec3;
 

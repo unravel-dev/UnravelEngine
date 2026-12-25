@@ -33,7 +33,8 @@ SAMPLER2D(s_particle_irradiance, 12);
 uniform vec4 u_particle_sun_direction;
 /// rgb: the sun's irradiance (linear, lux, pre-exposed); w: the stored depth offset of linear shadow maps.
 uniform vec4 u_particle_sun_color;
-/// x: local lights; y: the view's pre-exposure (the SH is absolute).
+/// x: local lights; y: the view's pre-exposure (the SH is absolute); z: the share of its light the sun's shadows take
+/// away.
 uniform vec4 u_particle_lighting;
 /// Per light: (position, 1 / range), (axis, cos outer half angle), (linear color x candela x pre-exposure,
 /// 1 / (cos inner - cos outer half angle)). A point light has cos outer -2, so its cone mask is 1.
@@ -108,7 +109,7 @@ float particle_sun_visibility(vec3 position)
 	{
 		visibility = particle_cascade_visibility(s_shadowMap3, u_shadowMapMtx3, position);
 	}
-	return visibility < 0.0 ? 1.0 : visibility;
+	return visibility < 0.0 ? 1.0 : mix(1.0, visibility, u_particle_lighting.z);
 }
 
 /// Irradiance at @p position from the draw's nearby lights (no shadows), the same from every side.

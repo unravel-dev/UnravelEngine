@@ -34,6 +34,7 @@ constexpr const char* CAMERA_DEPTH_RANGE = "scene.camera_depth_range";
 constexpr const char* CAMERA_TARGET_EVERY_FRAME = "scene.camera_target_every_frame";
 constexpr const char* CAMERA_OVERLAY_EVERY_FRAME = "scene.camera_overlay_every_frame";
 constexpr const char* CAMERA_TRANSPARENT_SCENE_LIGHT = "scene.camera_transparent_scene_light";
+constexpr const char* SHADOW_LIGHTS_WITHOUT_DISTANCE = "scene.shadow_lights_without_distance";
 constexpr const char* FAR_FROM_ORIGIN = "scene.far_from_origin";
 constexpr const char* DEPLOY_PROBLEM = "deploy.problem";
 constexpr const char* MISSING_SCENE = "content.missing_scene";
@@ -129,6 +130,7 @@ constexpr const char* MAX_COORDINATE = "max_coordinate";
 constexpr const char* MAX_DISTANCE_SCALE = "max_distance_scale";
 constexpr const char* MIN_CULL_SIZE = "min_cull_size";
 constexpr const char* MAX_CAMERA_PLANTS = "max_camera_plants";
+constexpr const char* MAX_SHADOW_LIGHTS = "max_shadow_lights";
 constexpr const char* MAX_NAV_MEMORY = "max_navigation_memory";
 constexpr const char* MAX_NAV_GEOMETRY_TILES = "max_navigation_geometry_tiles";
 } // namespace thresholds

@@ -118,12 +118,16 @@ public:
      * still bounces light, and excluding it would reintroduce exactly the offscreen blindness
      * the screen-space path suffers from.
      *
-     * Takes no camera, and that is the point of the split. Everything here is a function of the
-     * WORLD, so it is identical for every camera and is skipped after the first call in a frame --
-     * two cameras do not rebuild the same instance list or re-upload the same grid twice.
+     * Everything here is a function of the WORLD and of the set of cameras that look at it, never of
+     * the one rendering, so it is identical for every camera and is skipped after the first call in a
+     * frame -- two cameras do not rebuild the same instance list or re-upload the same grid twice.
      * The camera-dependent half is @ref surface_cache_view.
+     *
+     * @param viewer Any address that names the camera that asks from one frame to the next.
+     * @param eye Where it stands: a light with a draw distance fades with the distance from the nearest camera that
+     *            asks (light_eyes).
      */
-    void update_world(scene& scn);
+    void update_world(scene& scn, const void* viewer, const math::vec3& eye);
 
     /// Placements the cascade composes from. Rebuilt by @ref update_world; borrowed by each
     /// camera's @ref surface_cache_view, which must therefore compose within the same frame.
@@ -320,8 +324,8 @@ private:
      * @brief Level a placement deserves, from how far it is from the nearest camera.
      *
      * Banded on distance RELATIVE TO THE PLACEMENT'S OWN SIZE, not on absolute distance. Absolute
-     * bands would have to come from a view's clipmap extents, and update_world is deliberately
-     * camera-agnostic. They would also depend on the project's world scale, which is not fixed:
+     * bands would have to come from a view's clipmap extents, and the residency is shared by every
+     * camera. They would also depend on the project's world scale, which is not fixed:
      * the same numbers that band a metre-scale prop put an entire centimetre-scale building in
      * the coarsest level.
      *
@@ -333,11 +337,13 @@ private:
 
     ///< Every active camera's position this frame, gathered at the top of update_world.
     ///
-    ///< Residency is SHARED by every camera, so it must not depend on which one is rendering --
-    ///< that split is the whole reason update_world takes no camera. Taking the finest level any
-    ///< camera wants keeps it a function of the world: the set of cameras is scene state, and two
-    ///< cameras produce one answer rather than fighting over it.
+    ///< Residency is SHARED by every camera, so it must not depend on which one is rendering.
+    ///< Taking the finest level any camera wants keeps it a function of the world: the set of cameras is
+    ///< scene state, and two cameras produce one answer rather than fighting over it.
     std::vector<math::vec3> camera_positions_;
+    /// The cameras the light list serves. The first one to ask in a frame stands where it does then, the others where
+    /// they stood at their last ask: they ask once the lights are packed.
+    light_eyes light_eyes_;
 
     /// Drops every field to a coarser level once the atlas has run out, and re-places them.
     void apply_atlas_pressure();

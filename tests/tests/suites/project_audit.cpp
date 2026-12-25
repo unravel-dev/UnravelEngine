@@ -1820,6 +1820,32 @@ void test_render_texture_rules()
           "only that camera is reported");
 }
 
+void test_shadow_lights_without_distance()
+{
+    audit::input in;
+    in.scan.ran = true;
+    const std::string street = "app:/data/Street.spfb";
+    in.profiles.push_back(make_profile("Desktop", target_platform::desktop, {street}));
+    in.profiles.push_back(make_profile("Android", target_platform::android, {street}));
+    audit::document_entities lamps{street, {}};
+    for(int lamp = 0; lamp < 8; ++lamp)
+    {
+        lamps.entities.push_back("Root/Lamp " + std::to_string(lamp));
+    }
+    in.scan.shadow_lights_without_distance = {lamps};
+    check(count_rule(check_with(in, &audit::detail::check_scenes), audit::rules::SHADOW_LIGHTS_WITHOUT_DISTANCE) == 0,
+          "as many shadow lights without a draw distance as a platform allows are not reported");
+    lamps.entities.push_back("Root/Lamp 8");
+    in.scan.shadow_lights_without_distance = {lamps};
+    const auto issues = check_with(in, &audit::detail::check_scenes);
+    const auto* found = find_rule_issue(issues, audit::rules::SHADOW_LIGHTS_WITHOUT_DISTANCE);
+    require(found != nullptr, "one more is reported");
+    check(count_rule(issues, audit::rules::SHADOW_LIGHTS_WITHOUT_DISTANCE) == 1 &&
+              found->profiles == std::vector<std::string>{"Android"} && found->level == audit::severity::info &&
+              contains(found->message, "9 point and spot lights cast shadows and have no Max Draw Distance."),
+          "for the phone alone, with the count: " + found->message);
+}
+
 void test_foliage_rule_problems()
 {
     audit::input in;
@@ -2841,6 +2867,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_foliage_far_canopy_rule(ctx));
         RUN_CASE(test_foliage_collision_rule());
         RUN_CASE(test_foliage_rule_problems());
+        RUN_CASE(test_shadow_lights_without_distance());
         RUN_CASE(test_foliage_generated_rule());
         RUN_CASE(test_wind_rule());
         RUN_CASE(test_render_texture_rules());
