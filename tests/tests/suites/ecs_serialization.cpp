@@ -3417,6 +3417,98 @@ void test_camera_and_light_documents_in_earlier_layouts_load()
              "the contact thickness row answers to the name it had before");
 }
 
+/// The JSON document that holds the emitter of @p entity under "component".
+auto save_emitter_document(entt::handle entity) -> std::string
+{
+    std::stringstream stream;
+    check(component_meta<particle_emitter_component>::save(entity, stream), "the emitter saves");
+    return stream.str();
+}
+
+/// Gives every property of the emitter that was renamed a value that is not its default. The shape's mesh stays empty.
+void set_renamed_emitter_values(particle_emitter_component& emitter)
+{
+    math::gradient<float> rising;
+    rising.add_point(0.25f, 0.0f);
+    rising.add_point(3.0f, 1.0f);
+    emitter.set_spawn_along_path(0.75f);
+    emitter.set_lifetime_by_emitter_speed_curve(rising);
+    emitter.set_shape_position(math::vec3(1.0f, 2.0f, 3.0f));
+    emitter.set_shape_scale(math::vec3(4.0f, 5.0f, 6.0f));
+    emitter.set_cone_angle(12.0f);
+    emitter.set_torus_thickness(0.3f);
+    emitter.set_shape_mesh_mode(ps_soa::mesh_spawn_mode::vertices);
+    emitter.set_motion_easing(bx::Easing::InQuad);
+    emitter.set_acceleration(math::vec3(0.5f, -1.5f, 2.5f));
+    emitter.set_size_over_life(make_flat_size_curve(3.0f));
+    emitter.set_size_axes(math::vec3(2.0f, 3.0f, 4.0f));
+    emitter.set_size_by_speed_multiplier(frange_t(0.25f, 4.0f));
+    emitter.set_size_by_speed_speed_range(frange_t(2.0f, 9.0f));
+    emitter.set_color_by_speed_speed_range(frange_t(3.0f, 8.0f));
+    emitter.set_start_rotation(frange_t(15.0f, 45.0f));
+    emitter.set_spin_speed(frange_t(-30.0f, 60.0f));
+    emitter.set_random_spin_direction(!emitter.get_random_spin_direction());
+    emitter.set_lighting_wrap(0.4f);
+    using sort_backend = ps_soa::particle_sort_backend;
+    emitter.set_sort_backend(emitter.get_sort_backend() == sort_backend::cpu ? sort_backend::gpu : sort_backend::cpu);
+}
+
+/// @p document with every renamed property of @p type under the name it had before.
+auto restore_former_keys(std::string document, const entt::meta_type& type) -> std::string
+{
+    int renamed = 0;
+    for(auto [id, prop] : type.data())
+    {
+        const auto former_name = entt::get_former_name(prop);
+        if(former_name.empty())
+        {
+            continue;
+        }
+        const auto key = "\"" + entt::get_name(prop) + "\":";
+        const auto key_at = document.find(key);
+        check(key_at != std::string::npos, "the document holds " + key);
+        if(key_at != std::string::npos)
+        {
+            document.replace(key_at, key.size(), "\"" + former_name + "\":");
+            ++renamed;
+        }
+    }
+    check(renamed > 0, "the type has renamed properties");
+    return document;
+}
+
+void test_particle_emitter_loads_its_former_names()
+{
+    begin_test("a particle emitter saved before its properties were renamed loads each value from its former name");
+
+    const test_device device;
+    if(!device.is_up)
+    {
+        return;
+    }
+    ps_soa::init(16);
+    {
+        scene scn("scn");
+        auto source = scn.create_entity("source");
+        set_renamed_emitter_values(source.emplace<particle_emitter_component>());
+        const auto saved = save_emitter_document(source);
+        const auto former = restore_former_keys(minify_json(saved), entt::resolve<particle_emitter_component>());
+        for(const bool as_binary : {false, true})
+        {
+            const std::string format = as_binary ? "binary: " : "JSON: ";
+            auto loaded = scn.create_entity("loaded");
+            loaded.emplace<particle_emitter_component>();
+            {
+                const component_load_scope load_scope(loaded);
+                const bool is_loaded = load_component_document<particle_emitter_component>(loaded, former, as_binary);
+                check(is_loaded, format + "it loads");
+            }
+            check(save_emitter_document(loaded) == saved, format + "it holds every value");
+        }
+    }
+    ps_soa::shutdown();
+}
+
 /// The Inspector and the tools edit a nested row by reading the object that owns it, setting the row on that copy
 /// and writing the copy back through the property that holds it.
 void test_camera_settings_are_rows_of_its_camera()
@@ -9579,6 +9671,7 @@ void run_ecs_serialization_cases()
         RUN_CASE(test_reflected_rows_are_saved_under_their_names());
         RUN_CASE(test_particle_emitter_forces_are_saved());
         RUN_CASE(test_camera_and_light_documents_in_earlier_layouts_load());
+        RUN_CASE(test_particle_emitter_loads_its_former_names());
         RUN_CASE(test_camera_settings_are_rows_of_its_camera());
         RUN_CASE(test_statements_follow_rows_into_a_flattened_member());
         RUN_CASE(test_text_kerning_and_outline_width_are_saved());

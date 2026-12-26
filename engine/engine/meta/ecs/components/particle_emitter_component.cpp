@@ -19,6 +19,13 @@
 #include <engine/rendering/material_graph/material_graph_compiler.h>
 #include <engine/rendering/mesh.h>
 
+#include <hpp/string_view.hpp>
+
+#include <functional>
+#include <map>
+#include <string>
+#include <utility>
+
 namespace unravel
 {
 
@@ -2365,18 +2372,30 @@ SAVE_INSTANTIATE(particle_emitter_component, ser20::oarchive_binary_t);
 namespace
 {
 
-/// The name the property called @p name was saved under before it was renamed (the reflection's former_name);
-/// empty for a property that was never renamed.
-auto get_former_particle_key(const char* name) -> std::string
+using former_key_map = std::map<std::string, std::string, std::less<>>;
+
+/// The renamed properties: the name each was saved under before (the reflection's former_name), by its name now.
+auto make_former_particle_keys() -> former_key_map
 {
+    former_key_map former_keys;
     for(auto [id, prop] : entt::resolve<particle_emitter_component>().data())
     {
-        if(entt::get_name(prop) == name)
+        auto former_name = entt::get_former_name(prop);
+        if(!former_name.empty())
         {
-            return entt::get_former_name(prop);
+            former_keys.emplace(entt::get_name(prop), std::move(former_name));
         }
     }
-    return {};
+    return former_keys;
+}
+
+/// The name the property called @p name was saved under before it was renamed; null for one that was never renamed.
+/// A load asks for every property its document lacks, so the renamed ones are gathered once.
+auto get_former_particle_key(hpp::string_view name) -> const char*
+{
+    static const former_key_map former_keys = make_former_particle_keys();
+    const auto it = former_keys.find(name);
+    return it != former_keys.end() ? it->second.c_str() : nullptr;
 }
 
 /// Loads @p name over @p value and hands it to @p apply when present; a scene saved before the property was
@@ -2390,8 +2409,8 @@ void load_property(Archive& ar, const char* name, T value, Apply&& apply)
         apply(value);
         return;
     }
-    const std::string former_name = get_former_particle_key(name);
-    if(!former_name.empty() && try_load(ar, ser20::make_nvp(former_name.c_str(), value)))
+    const char* former_key = get_former_particle_key(name);
+    if(former_key != nullptr && try_load(ar, ser20::make_nvp(former_key, value)))
     {
         apply(value);
     }
