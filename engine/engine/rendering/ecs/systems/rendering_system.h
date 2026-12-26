@@ -29,6 +29,11 @@
 namespace unravel
 {
 
+namespace shadow
+{
+class shadow_resources;
+} // namespace shadow
+
 /// Whether a view renders with the project's graphics settings.
 enum class graphics_settings_use : std::uint8_t
 {
@@ -267,6 +272,9 @@ public:
     /// The animations scripts baked (BakedAnimation.Bake); released when play mode ends.
     auto get_baked_animations() -> baked_animation_store&;
 
+    /// The uniforms and programs the shadow maps of every light share.
+    auto get_shadow_resources() const -> const std::shared_ptr<shadow::shadow_resources>&;
+
     /**
      * @brief Creates a material instance of @p shared that belongs to no renderer (new MaterialInstance(material) in
      * scripts), for instanced draws to draw in place of @p shared. Released by its script, or when play mode ends.
@@ -386,6 +394,7 @@ private:
     debug_draw_renderer debug_draw_renderer_;
     instanced_draw_list instanced_draws_;
     baked_animation_store baked_animations_;
+    std::shared_ptr<shadow::shadow_resources> shadow_resources_;
     /// Writes the morphed vertices of the models whose morph weights move their meshes, once a frame per scene.
     std::unique_ptr<morph_deformer> morph_deformer_;
     /// The material instances of create_material_instance(), by id.

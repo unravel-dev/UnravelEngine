@@ -195,15 +195,12 @@ auto gather_particle_lighting(scene& scn,
     if(const auto sun = pipeline::find_scene_sun(scn, limits))
     {
         const auto& light = sun->settings;
-        const auto& generator = sun->component->get_shadowmap_generator();
-        const bool has_shadow = use_shadow_maps && light.casts_shadows && light.shadow_params.type != sm_impl::esm &&
-                                generator.has_shadow_map();
+        lighting.shadow = use_shadow_maps ? sun->find_cascades() : nullptr;
         const float stored_depth_offset = light.shadow_params.depth == sm_depth::linear ? 0.5f : 0.0f;
         const math::vec3 color = sun->component->get_linear_color() * light.intensity * pre_exposure;
-        lighting.sun_direction = math::vec4(sun->frame.z_unit_axis(),
-                                            has_shadow ? float(light.directional_shadow_params.num_splits) : 0.0f);
+        const float cascades = lighting.shadow != nullptr ? float(light.directional_shadow_params.num_splits) : 0.0f;
+        lighting.sun_direction = math::vec4(sun->frame.z_unit_axis(), cascades);
         lighting.sun_color = math::vec4(color, stored_depth_offset);
-        lighting.shadow = has_shadow ? &generator : nullptr;
     }
     scn.registry->view<transform_component, light_component, active_component>().each(
         [&](auto e, auto&& transform_comp, auto&& light_comp, auto&& active)
@@ -242,9 +239,9 @@ auto gather_particle_lighting(scene& scn,
             }
             local.placement = math::vec4(world.get_position(), 1.0f / math::max(local.range, 1.0e-4f));
             local.is_spot = light.type == light_type::spot;
-            if(use_shadow_maps && light.casts_shadows)
+            if(use_shadow_maps)
             {
-                local.shadow = fog_pass::find_light_shadow(light_comp.get_shadowmap_generator());
+                local.shadow = fog_pass::find_light_shadow(light_comp);
             }
             lighting.lights.push_back(local);
         });
@@ -935,11 +932,6 @@ auto pipeline::init(rtti::context& ctx) -> bool
     particle_lights_uniform_ =
         std::make_shared<gfx::uniform>("u_particle_lights", bgfx::UniformType::Vec4, uint16_t(k_particle_light_vec4s));
     particle_irradiance_sampler_ = std::make_shared<gfx::uniform>("s_particle_irradiance", bgfx::UniformType::Sampler);
-    for(size_t i = 0; i < particle_shadow_samplers_.size(); ++i)
-    {
-        particle_shadow_samplers_[i] =
-            std::make_shared<gfx::uniform>("s_shadowMap" + std::to_string(i), bgfx::UniformType::Sampler);
-    }
     create_particle_light_fallbacks(particle_no_sky_, particle_no_shadow_);
     // The translucency pass's surfaces (mg_forward.sh): their programs are made at their first draw, after these.
     forward_sun_direction_uniform_ = std::make_shared<gfx::uniform>("u_fwd_sun_direction", bgfx::UniformType::Vec4);
@@ -1697,6 +1689,11 @@ auto pipeline::is_on_rendered_layer(const entt::registry& registry, entt::entity
     return layer == nullptr || (layer->layers.mask & render_mask.mask) != 0;
 }
 
+auto pipeline::scene_sun::find_cascades() const -> const shadow::shadowmap_generator*
+{
+    return settings.shadow_params.type != sm_impl::esm ? component->find_shadow_map() : nullptr;
+}
+
 auto pipeline::find_scene_sun(scene& scn, const feature_limits& limits) -> hpp::optional<scene_sun>
 {
     hpp::optional<scene_sun> sun;
@@ -2259,11 +2256,15 @@ void pipeline::bind_forward_lighting(const math::bbox& bounds,
         lighting->shadow->submit_uniforms(k_forward_shadow_stage, shadow::shadowmap_generator::no_compare_stage, lighting->origin);
         return;
     }
-    for(size_t i = 0; i < particle_shadow_samplers_.size(); ++i)
+    bind_no_sun_shadow(k_forward_shadow_stage);
+}
+
+void pipeline::bind_no_sun_shadow(uint8_t stage)
+{
+    const auto& samplers = shadow_resources_->get_uniforms().s_shadow_maps;
+    for(size_t i = 0; i < samplers.size(); ++i)
     {
-        bgfx::setTexture(uint8_t(k_forward_shadow_stage + i),
-                         particle_shadow_samplers_[i]->native_handle(),
-                         particle_no_shadow_->native_handle());
+        bgfx::setTexture(uint8_t(stage + i), samplers[i]->native_handle(), particle_no_shadow_->native_handle());
     }
 }
 
@@ -2444,12 +2445,7 @@ auto pipeline::bind_particle_lighting(const particle_scene_lighting& lighting, c
         lighting.shadow->submit_uniforms(k_particle_shadow_stage, shadow::shadowmap_generator::no_compare_stage, lighting.origin);
         return reads_gi;
     }
-    for(size_t i = 0; i < particle_shadow_samplers_.size(); ++i)
-    {
-        bgfx::setTexture(uint8_t(k_particle_shadow_stage + i),
-                         particle_shadow_samplers_[i]->native_handle(),
-                         particle_no_shadow_->native_handle());
-    }
+    bind_no_sun_shadow(k_particle_shadow_stage);
     return reads_gi;
 }
 

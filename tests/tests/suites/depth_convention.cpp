@@ -136,7 +136,7 @@ auto raw_depth_test_allowances() -> std::map<std::string, int>
     return {
         {"engine/core/graphics/graphics.h", 3},                         // the named depth tests
         {"engine/core/graphics/utils/debugdraw/debugdraw.cpp", 6},      // the encoder's LESS / GREATER switch
-        {"engine/engine/rendering/shadow.cpp", 5},                      // shadow maps keep standard depth
+        {"engine/engine/rendering/shadow.cpp", 1},                      // shadow maps keep standard depth
         {"engine/engine/rendering/pipeline/deferred/pipeline_gi.cpp", 1}, // GI card captures keep standard depth
         {"engine/engine/rendering/pipeline/deferred/pipeline_impostor.cpp", 1}, // impostor bakes keep standard depth
         {"engine/engine/ui/rmlui/RmlUi_RenderInterface.cpp", 1},        // the screen layers' own clip mask

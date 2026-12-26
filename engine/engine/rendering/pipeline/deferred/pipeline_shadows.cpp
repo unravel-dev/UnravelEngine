@@ -116,32 +116,59 @@ auto is_past_draw_distance(const light& l, const math::vec3& position, const hpp
 }
 } // namespace
 
-void deferred::reserve_shadow_atlas_tiles(scene& scn, const camera& camera, const feature_limits& limits)
+auto deferred::gather_shadow_lights(scene& scn, const camera& camera, const feature_limits& limits)
+    -> shadow::casting_lights
+{
+    shadow_lights_.clear();
+    shadow::casting_lights casting;
+    const auto viewer = current_run_->get_light_viewer();
+    scn.registry->view<transform_component, light_component>().each(
+        [&](auto e, auto&& transform_comp, auto&& light_comp)
+        {
+            const auto& settings = light_comp.get_light();
+            if(!settings.draws_shadows())
+            {
+                light_comp.release_shadowmap_generator();
+                return;
+            }
+            // No view needs the shadows of a light that is off or adds no light. It keeps its maps, so switching it
+            // back on is cheap.
+            if(!scn.registry->all_of<active_component>(e) || !light_comp.is_enabled() ||
+               !ANONYMOUS::is_light_needed(settings, light_comp.get_linear_color()))
+            {
+                return;
+            }
+            casting.has_any = true;
+            casting.has_soft = casting.has_soft || settings.shadow_params.type == sm_impl::vsm;
+
+            // What this camera does not need another view of the frame may still.
+            const auto frame = light_component::get_light_frame(transform_comp.get_transform_global());
+            if(is_past_draw_distance(settings, frame.get_position(), viewer))
+            {
+                return;
+            }
+            const auto reach = settings.compute_world_bounds_sphere(frame.get_position(), frame.z_unit_axis());
+            if(!camera.get_frustum().test_sphere(reach))
+            {
+                return;
+            }
+            auto& generator = light_comp.acquire_shadowmap_generator(shadow_resources_);
+            shadow_lights_.push_back({&generator, limit_light(settings, limits), frame, reach});
+        });
+    return casting;
+}
+
+void deferred::reserve_shadow_atlas_tiles(const camera& camera)
 {
     shadow_atlas_requests_.clear();
-    const auto viewer = current_run_->get_light_viewer();
-    scn.registry->view<transform_component, light_component, active_component>().each(
-        [&](auto e, auto&& transform_comp, auto&& light_comp, auto&& active)
+    for(const auto& item : shadow_lights_)
+    {
+        if(shadow::shadowmap_generator::uses_shadow_atlas(item.settings))
         {
-            const auto light = limit_light(light_comp.get_light(), limits);
-            if(!shadow::shadowmap_generator::uses_shadow_atlas(light) || !light_comp.is_enabled() ||
-               !ANONYMOUS::is_light_needed(light, light_comp.get_linear_color()))
-            {
-                return;
-            }
-            const auto world_transform = light_component::get_light_frame(transform_comp.get_transform_global());
-            if(is_past_draw_distance(light, world_transform.get_position(), viewer))
-            {
-                return;
-            }
-            const auto light_sphere = light_comp.get_world_bounds_sphere(world_transform);
-            if(!camera.get_frustum().test_sphere(light_sphere))
-            {
-                return;
-            }
-            const float importance = get_shadow_importance(camera, light_sphere);
-            shadow_atlas_requests_.push_back(light_comp.get_shadowmap_generator().make_atlas_request(light, importance));
-        });
+            const float importance = get_shadow_importance(camera, item.reach);
+            shadow_atlas_requests_.push_back(item.generator->make_atlas_request(item.settings, importance));
+        }
+    }
     // Every view reserves, with or without lights: a new frame first takes back the tiles no view asked for.
     shadow::shadow_atlas::get().reserve(shadow_atlas_requests_);
 }
@@ -154,116 +181,74 @@ void deferred::build_shadows(scene& scn,
 {
     APP_SCOPE_PERF("Rendering/Shadow Generation Pass");
 
-    // Before any light renders: reserving can grow the atlas or step lights down, which moves tiles.
-    reserve_shadow_atlas_tiles(scn, camera, limits);
-
-    bool queried = false;
     skipped_shadow_lights_ = 0;
-    const auto viewer = current_run_->get_light_viewer();
+    shadow_resources_->begin_run(limits, gather_shadow_lights(scn, camera, limits));
+    // Before any light renders: reserving can grow the atlas or step lights down, which moves tiles.
+    reserve_shadow_atlas_tiles(camera);
 
-    scn.registry->view<transform_component, light_component>().each(
-        [&](auto e, auto&& transform_comp, auto&& light_comp)
+    const bool has_render_mask = render_mask.mask != layer_reserved::everything_layer;
+    bool has_fresh_casters = false;
+    for(const auto& item : shadow_lights_)
+    {
+        // A local light's maps are the same for every view of the frame: the first one that resolves them serves the
+        // rest (shadowmap_generator::is_settled_this_frame). The cascades fit the view being rendered, and a render
+        // mask picks its casters, so those render for each.
+        const bool is_view_dependent = item.settings.type == light_type::directional || has_render_mask;
+        if(is_view_dependent || !item.generator->is_settled_this_frame())
         {
-            const auto light = limit_light(light_comp.get_light(), limits);
-
-            bool is_directional = light.type == light_type::directional;
-            bool has_render_mask = render_mask.mask != layer_reserved::everything_layer;
-            bool camera_dependant = is_directional || has_render_mask;
-            bool is_active = scn.registry->all_of<active_component>(e);
-
-            // A point / spot light's shadow maps are the same for every view of the frame, so
-            // the first view that resolves them wins and the rest skip the light (see
-            // shadowmap_generator::is_settled_this_frame). A directional light re-fits its cascades
-            // to the view being rendered, and a render mask makes even a local light's caster
-            // set view specific, so neither is ever skipped.
-            auto& generator = light_comp.get_shadowmap_generator();
-            generator.request_programs(limits);
-            if(!camera_dependant && generator.is_settled_this_frame())
-            {
-                skipped_shadow_lights_ += generator.is_out_of_passes() ? 1u : 0u;
-                return;
-            }
-
-            APP_SCOPE_PERF("Rendering/Shadow Generation Pass Per Light");
-
-            const auto world_transform = light_component::get_light_frame(transform_comp.get_transform_global());
-
-            // Camera DEPENDENT, so not a resolution: a later view of this frame may stand nearer to the light. A light
-            // that casts nothing any more goes on, to give its maps back.
-            if(is_active && light.casts_shadows &&
-               is_past_draw_distance(light, world_transform.get_position(), viewer))
-            {
-                return;
-            }
-
-            generator.update(camera, light, world_transform, is_active);
-
-            // Camera independent: no view of this frame wants shadow maps from this light. A disabled
-            // light, or one that adds no light, keeps its maps allocated so switching it back on is cheap.
-            if(!is_active || !light_comp.is_enabled() || !light.casts_shadows ||
-               !ANONYMOUS::is_light_needed(light, light_comp.get_linear_color()))
-            {
-                generator.mark_resolved();
-                return;
-            }
-
-            // Camera DEPENDENT, so not a resolution: a later view of this frame (the camera
-            // after a probe face capture) may still see this light and have to generate.
-            const auto light_sphere = light_comp.get_world_bounds_sphere(world_transform);
-            if(!camera.get_frustum().test_sphere(light_sphere))
-            {
-                return;
-            }
-
-            if(!queried)
+            if(!has_fresh_casters)
             {
                 refresh_shadow_casters(scn, camera, dt, render_mask);
-                queried = true;
+                has_fresh_casters = true;
             }
-
-            // A directional light reaches every caster (its generator culls them against the
-            // view); a local light only gets the casters that reach into its range.
-            const shadow::shadow_map_models_t* light_casters = nullptr;
-            if(is_directional)
-            {
-                // One list for the generator: the movers appended to the static ones. Only
-                // the tail is rewritten per light, so the static part is not copied again.
-                shadow_light_casters_.assign(shadow_static_casters_.begin(), shadow_static_casters_.end());
-                shadow_light_casters_.insert(shadow_light_casters_.end(),
-                                             shadow_dynamic_casters_.begin(),
-                                             shadow_dynamic_casters_.end());
-                // A probe's cascades are its own, and a capture does not keep one moment of the sources' motion.
-                if(current_run_->is_camera_run())
-                {
-                    shadow_light_casters_.insert(shadow_light_casters_.end(),
-                                                 instance_source_casters_.begin(),
-                                                 instance_source_casters_.end());
-                }
-                light_casters = &shadow_light_casters_;
-            }
-            else
-            {
-                cull_shadow_casters(shadow_static_casters_,
-                                    shadow_dynamic_casters_,
-                                    instance_source_casters_,
-                                    light_sphere,
-                                    shadow_light_casters_);
-                light_casters = &shadow_light_casters_;
-            }
-
-            // Nothing in reach: skip, unless the maps still show casters that have since left.
-            if(light_casters->empty() && !generator.needs_clear())
-            {
-                generator.mark_resolved();
-                return;
-            }
-
-            APP_SCOPE_PERF("Rendering/Shadow Generation Pass Per Light After Cull");
-
-            generator.generate_shadowmaps(*light_casters, camera, &stats_);
-            skipped_shadow_lights_ += generator.is_out_of_passes() ? 1u : 0u;
-        });
+            render_light_shadows(item, camera);
+        }
+        skipped_shadow_lights_ += item.generator->is_out_of_passes() ? 1u : 0u;
+    }
     warn_of_skipped_shadows();
+}
+
+void deferred::render_light_shadows(const shadow_light& item, const camera& camera)
+{
+    APP_SCOPE_PERF("Rendering/Shadow Generation Pass Per Light");
+
+    auto& generator = *item.generator;
+    generator.update(camera, item.settings, item.frame);
+    gather_light_casters(item);
+    // Nothing in reach: skip, unless the maps still show casters that have since left.
+    if(shadow_light_casters_.empty() && !generator.needs_clear())
+    {
+        generator.mark_resolved();
+        return;
+    }
+
+    APP_SCOPE_PERF("Rendering/Shadow Generation Pass Per Light After Cull");
+    generator.generate_shadowmaps(shadow_light_casters_, camera, &stats_);
+}
+
+void deferred::gather_light_casters(const shadow_light& item)
+{
+    if(item.settings.type != light_type::directional)
+    {
+        cull_shadow_casters(shadow_static_casters_,
+                            shadow_dynamic_casters_,
+                            instance_source_casters_,
+                            item.reach,
+                            shadow_light_casters_);
+        return;
+    }
+    // A directional light reaches every caster; its generator culls them against the view.
+    shadow_light_casters_.assign(shadow_static_casters_.begin(), shadow_static_casters_.end());
+    shadow_light_casters_.insert(shadow_light_casters_.end(),
+                                 shadow_dynamic_casters_.begin(),
+                                 shadow_dynamic_casters_.end());
+    // A probe's cascades are its own, and a capture does not keep one moment of the sources' motion.
+    if(current_run_->is_camera_run())
+    {
+        shadow_light_casters_.insert(shadow_light_casters_.end(),
+                                     instance_source_casters_.begin(),
+                                     instance_source_casters_.end());
+    }
 }
 
 void deferred::warn_of_skipped_shadows()

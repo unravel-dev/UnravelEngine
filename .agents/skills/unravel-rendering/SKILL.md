@@ -138,6 +138,12 @@ Pipeline, targets and draws:
   a frame shares (a point light's shadow map, the GI's light list, a probe capture) never drops a light for one camera's
   distance: a pipeline step fades from `run_context::get_light_viewer`, which a probe capture has none of.
 - Shadow biases are in texels (`light.h`).
+- A light has a `shadowmap_generator` only once a view draws its shadow. `deferred::gather_shadow_lights` alone makes
+  them and frees those of a light that casts none; `light_component::set_light` frees those the new settings do not fit,
+  since a light out of view updates nothing. A reader takes `light_component::find_shadow_map()`,
+  null for "no shadow", and keeps the pointer for the run at most. The uniforms, programs and caster lists are one set
+  for all lights (`shadow_resources`, made by `rendering_system`), its uniforms before any pipeline links a program; a
+  pass that reads shadows registers none of its own. A generator sets only the uniforms its kind of light's shaders read.
 - Sun shadow edges never move while the camera moves or turns: cascades keep their texel size and snap in whole texels,
   the crops are placed around the camera's view and never from the scene's boxes, and a caster's dither reads
   `viewIgn16x16`, never its pixel. Cascade placement and caster culling, dithered casters and the terrains' sun shadow

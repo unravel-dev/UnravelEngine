@@ -56,18 +56,6 @@ enum class sm_impl : uint8_t
 };
 
 /**
- * @brief Enum representing the type of shadow map.
- */
-enum class sm_type : uint8_t
-{
-    single = 0,
-    omni = 1,
-    cascade = 2,
-
-    count
-};
-
-/**
  * @brief Enum representing the resolution of shadow maps.
  */
 enum class sm_resolution : uint8_t

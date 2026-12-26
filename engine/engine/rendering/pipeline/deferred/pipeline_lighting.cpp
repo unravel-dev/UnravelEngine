@@ -656,13 +656,11 @@ void deferred::run_direct_lighting_pass(scene& scn,
             {
                 light.fade_for_camera(world_transform.get_position(), *viewer);
             }
-            const auto& generator = light_comp_ref.get_shadowmap_generator();
-            const bool has_shadows = light.casts_shadows && apply_shadows && generator.has_shadow_map();
             const bool is_sun = sun && sun->component == &light_comp_ref;
             submit_light(light,
                          world_transform,
                          light_comp_ref.get_linear_color(),
-                         has_shadows ? &generator : nullptr,
+                         apply_shadows ? light_comp_ref.find_shadow_map() : nullptr,
                          is_sun,
                          context);
         });
@@ -1471,8 +1469,8 @@ namespace
 /**
  * The sun the fog scatters: the strongest enabled directional light, as the lit particles pick it, with its shadow
  * cascades when @p use_shadow_maps (the run built them) and the light renders them as `limits` limit it, and the
- * terrains' @p terrain_shadow map beside them. ESM maps store exponential depth, which the fog's depth test cannot
- * read: such a sun shadows the fog through the terrains' map alone.
+ * terrains' @p terrain_shadow map beside them. A sun without cascades the fog can read (scene_sun::find_cascades)
+ * shadows it through the terrains' map alone.
  */
 auto find_fog_sun(scene& scn,
                   bool use_shadow_maps,
@@ -1489,15 +1487,12 @@ auto find_fog_sun(scene& scn,
     // The light travels along its z axis; the fog wants the direction toward it.
     sun.direction = -picked->frame.z_unit_axis();
     sun.illuminance = picked->component->get_linear_color() * (light.intensity * light.volumetric_intensity);
-    const auto& generator = picked->component->get_shadowmap_generator();
-    const bool has_shadow = use_shadow_maps && light.casts_shadows && light.shadow_params.type != sm_impl::esm &&
-                            generator.has_shadow_map();
-    sun.shadow = has_shadow ? &generator : nullptr;
-    sun.shadow_cascades = has_shadow ? std::uint32_t(light.directional_shadow_params.num_splits) : 0u;
+    sun.shadow = use_shadow_maps ? picked->find_cascades() : nullptr;
+    sun.shadow_cascades = sun.shadow != nullptr ? std::uint32_t(light.directional_shadow_params.num_splits) : 0u;
     sun.shadow_depth_offset = light.shadow_params.depth == sm_depth::linear ? 0.5f : 0.0f;
     sun.shadow_strength = light.shadow_params.strength;
     // The terrains' map, as the sun's direct light reads it: beside its cascades.
-    sun.terrain_shadow = generator.has_shadow_map() ? terrain_shadow : nullptr;
+    sun.terrain_shadow = picked->component->find_shadow_map() != nullptr ? terrain_shadow : nullptr;
     return sun;
 }
 
@@ -1555,7 +1550,7 @@ auto gather_fog_local_lights(scene& scn, const math::vec3& eye, bool use_shadow_
             local.intensity = light_comp.get_linear_color() * (light.intensity * light.volumetric_intensity * fade);
             if(use_shadow_maps)
             {
-                local.shadow = fog_pass::find_light_shadow(light_comp.get_shadowmap_generator());
+                local.shadow = fog_pass::find_light_shadow(light_comp);
             }
             lights.push_back(local);
         });

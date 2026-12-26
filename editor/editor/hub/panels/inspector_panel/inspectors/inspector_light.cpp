@@ -6,6 +6,7 @@
 #include <engine/ecs/scene.h>
 #include <engine/rendering/cascade_placement.h>
 #include <engine/rendering/ecs/components/gi_component.h>
+#include <engine/rendering/shadow.h>
 #include <engine/rendering/wind.h>
 #include <imgui/imgui_internal.h>
 #include <string_utils/utils.h>
@@ -745,25 +746,20 @@ auto inspector_light_component::inspect(rtti::context& ctx,
                                         });
     }
     const auto& light_val = data.get_light();
-    
-
-    if(light_val.draws_shadows())
+    // A light no view has drawn a shadow of yet has no maps to show.
+    if(const auto* generator = data.find_shadow_map())
     {
         ImGui::AlignTextToFramePadding();
         if(ImGui::TreeNode("Shadow Maps"))
         {
             ImGui::TreePush("Shadow Maps");
 
-            auto& generator = data.get_shadowmap_generator();
-
-            auto depth_type = generator.get_depth_type();
-
             ImGui::BeginGroup();
-            auto program = generator.get_depth_render_program(depth_type);
+            auto program = generator->get_depth_render_program();
             program->begin();
             // A light in the shadow atlas shows its tile, not the whole atlas.
-            const auto uv_rect = generator.get_map_uv_rect();
-            ImGui::Image(ImGui::ToTex(generator.get_rt_texture(0), 0, program->native_handle()).id,
+            const auto uv_rect = generator->get_map_uv_rect();
+            ImGui::Image(ImGui::ToTex(generator->get_rt_texture(0), 0, program->native_handle()).id,
                          ImVec2(256, 250),
                          ImVec2(uv_rect.x, uv_rect.y),
                          ImVec2(uv_rect.x + uv_rect.z, uv_rect.y + uv_rect.w));
@@ -772,7 +768,7 @@ auto inspector_light_component::inspect(rtti::context& ctx,
             {
                 for(uint8_t ii = 1; ii < light_val.directional_shadow_params.num_splits; ++ii)
                 {
-                    ImGui::Image(ImGui::ToTex(generator.get_rt_texture(ii),
+                    ImGui::Image(ImGui::ToTex(generator->get_rt_texture(ii),
                                                 0,
                                                 program->native_handle())
                                         .id,

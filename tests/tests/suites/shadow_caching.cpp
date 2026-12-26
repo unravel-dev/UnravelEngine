@@ -26,6 +26,7 @@
 #include <engine/meta/rendering/material_instance.hpp>
 #include <engine/meta/rendering/standard_material.hpp>
 #include <engine/rendering/camera.h>
+#include <engine/rendering/ecs/components/light_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/light.h>
 #include <engine/rendering/material.h>
@@ -39,6 +40,7 @@
 
 #include <cstdio>
 #include <functional>
+#include <memory>
 #include <string>
 
 using namespace unravel::test;
@@ -246,21 +248,72 @@ auto render_empty_maps(shadow::shadowmap_generator& generator,
     camera cam;
     cam.set_viewport_size({640, 360});
     cam.look_at(eye, eye + math::vec3(0.0f, 0.0f, 1.0f));
-    generator.update(cam, l, math::transform{}, true);
+    generator.update(cam, l, math::transform{});
     const uint32_t first = gfx::render_pass::get_pass_count();
     generator.generate_shadowmaps({}, cam);
     return gfx::render_pass::get_pass_count() - first;
+}
+
+void test_a_light_has_maps_while_it_draws_shadows()
+{
+    std::printf("a light has shadow maps from the first view that draws them until it casts none\n");
+    const auto resources = std::make_shared<shadow::shadow_resources>();
+    const auto settings = make_shadow_light(light_type::directional);
+    light_component sun;
+    sun.set_light(settings);
+    check(sun.get_shadowmap_generator() == nullptr, "a light no view has drawn yet has none");
+
+    auto& generator = sun.acquire_shadowmap_generator(resources);
+    check(sun.get_shadowmap_generator() == &generator, "the first view makes them");
+    check(&sun.acquire_shadowmap_generator(resources) == &generator, "and the later ones take the same");
+    check_eq(resources.use_count(), 2L, "they hold on to what every light shares");
+
+    check(sun.find_shadow_map() == nullptr, "they hold nothing to read before a view renders them");
+    render_empty_maps(generator, settings);
+    check(sun.find_shadow_map() == &generator, "and are read once one did");
+    auto shadowless = settings;
+    shadowless.shadow_params.strength = 0.0f;
+    sun.set_light(shadowless);
+    check(sun.find_shadow_map() == nullptr, "but not while the light's shadows take nothing away");
+
+    sun.release_shadowmap_generator();
+    check(sun.get_shadowmap_generator() == nullptr, "a light that casts none frees them");
+    check_eq(resources.use_count(), 1L, "with their hold on what every light shares");
+}
+
+void test_a_light_frees_maps_that_no_longer_fit()
+{
+    std::printf("a light whose settings need other shadow maps frees the ones it has, in view or not\n");
+    const auto resources = std::make_shared<shadow::shadow_resources>();
+    const auto settings = make_shadow_light(light_type::point);
+    const auto keeps_maps = [&](const auto& change)
+    {
+        light_component lamp;
+        lamp.set_light(settings);
+        lamp.acquire_shadowmap_generator(resources);
+        auto changed = settings;
+        change(changed);
+        lamp.set_light(changed);
+        return lamp.get_shadowmap_generator() != nullptr;
+    };
+    check(!keeps_maps([](light& l) { l.type = light_type::spot; }), "another light type needs others");
+    check(!keeps_maps([](light& l) { l.shadow_params.type = sm_impl::pcf; }), "another shadow type needs others");
+    check(!keeps_maps([](light& l) { l.shadow_params.resolution = sm_resolution::low; }), "so does another resolution");
+    check(!keeps_maps([](light& l) { l.directional_shadow_params.num_splits = 2; }), "and another cascade count");
+    check(keeps_maps([](light& l) { l.intensity *= 2.0f; }), "a brighter light keeps its maps");
+    check(keeps_maps([](light& l) { l.shadow_params.bias += 1.0f; }), "and so does one with another bias");
 }
 
 void test_maps_take_the_passes_they_need()
 {
     std::printf("a light's maps take render passes only for what they render\n");
     gfx::render_pass::reset();
-    shadow::shadowmap_generator spot;
+    const auto resources = std::make_shared<shadow::shadow_resources>();
+    shadow::shadowmap_generator spot(resources);
     check_eq(render_empty_maps(spot, make_shadow_light(light_type::spot)), 1u, "a spot light's map is one pass");
     check_eq(render_empty_maps(spot, make_shadow_light(light_type::spot)), 0u, "a map that did not change takes none");
 
-    shadow::shadowmap_generator point;
+    shadow::shadowmap_generator point(resources);
     check_eq(render_empty_maps(point, make_shadow_light(light_type::point)),
              5u,
              "a point light's map is a clear and four faces");
@@ -269,11 +322,19 @@ void test_maps_take_the_passes_they_need()
     for(uint8_t splits = 1; splits <= 4; ++splits)
     {
         sun.directional_shadow_params.num_splits = splits;
-        shadow::shadowmap_generator cascades;
+        shadow::shadowmap_generator cascades(resources);
         check_eq(render_empty_maps(cascades, sun), uint32_t(splits), "the sun's maps are one pass a cascade");
     }
+    const uint32_t counts_out_of_range[][2] = {{0u, 1u}, {6u, 4u}};
+    for(const auto& [stored, rendered] : counts_out_of_range)
+    {
+        sun.directional_shadow_params.num_splits = uint8_t(stored);
+        shadow::shadowmap_generator cascades(resources);
+        check_eq(render_empty_maps(cascades, sun), rendered, "a cascade count out of range renders the nearest one");
+    }
+    sun.directional_shadow_params.num_splits = 4;
     // A small step moves the near cascades by whole texels of theirs and less than one texel of the far ones.
-    shadow::shadowmap_generator cascades;
+    shadow::shadowmap_generator cascades(resources);
     render_empty_maps(cascades, sun);
     const uint32_t moved = render_empty_maps(cascades, sun, math::vec3(0.1f, 0.0f, 0.1f));
     std::printf("  %u of 4 cascades render after a small step of the camera\n", moved);
@@ -290,13 +351,14 @@ void test_lights_past_the_last_passes_go_unshadowed()
         const gfx::render_pass pass("Shadow Passes Test");
     }
     const uint32_t frame = gfx::get_render_frame();
-    shadow::shadowmap_generator local;
+    const auto resources = std::make_shared<shadow::shadow_resources>();
+    shadow::shadowmap_generator local(resources);
     const auto point = make_shadow_light(light_type::point);
     check_eq(render_empty_maps(local, point), 0u, "a local light takes none of a run's own passes");
     check(local.is_out_of_passes() && !local.has_shadow_map(), "it has no map to sample");
     check(!local.already_resolved() && local.is_settled_this_frame(), "and no later view of the frame tries again");
 
-    shadow::shadowmap_generator sun;
+    shadow::shadowmap_generator sun(resources);
     check(render_empty_maps(sun, make_shadow_light(light_type::directional)) > 0u, "the sun renders");
     check(sun.has_shadow_map(), "and keeps its shadows");
     check_eq(gfx::get_render_frame(), frame, "no light splits the frame");
@@ -320,6 +382,8 @@ void run_shadow_pass_cases()
         gfx::shutdown();
         return;
     }
+    RUN_CASE(test_a_light_has_maps_while_it_draws_shadows());
+    RUN_CASE(test_a_light_frees_maps_that_no_longer_fit());
     RUN_CASE(test_maps_take_the_passes_they_need());
     RUN_CASE(test_lights_past_the_last_passes_go_unshadowed());
     gfx::shutdown();

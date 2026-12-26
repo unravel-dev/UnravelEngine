@@ -4,6 +4,7 @@
 
 #include <engine/assets/asset_manager.h>
 #include <engine/rendering/default_textures.h>
+#include <engine/rendering/ecs/components/light_component.h>
 #include <engine/rendering/render_feature_support.h>
 #include <engine/rendering/shadow.h>
 #include <graphics/graphics.h>
@@ -329,9 +330,11 @@ void fog_pass::pack_light_shadow(const shadow::shadowmap_generator* shadow,
     }
 }
 
-auto fog_pass::find_light_shadow(const shadow::shadowmap_generator& generator) -> const shadow::shadowmap_generator*
+auto fog_pass::find_light_shadow(const light_component& light) -> const shadow::shadowmap_generator*
 {
-    return generator.get_atlas_tile() && generator.already_resolved() ? &generator : nullptr;
+    const auto* generator = light.find_shadow_map();
+    const bool is_readable = generator != nullptr && generator->get_atlas_tile() && generator->already_resolved();
+    return is_readable ? generator : nullptr;
 }
 
 void fog_pass::fog_uniforms::cache_uniforms()
@@ -377,14 +380,7 @@ void fog_pass::volumetric_programs::cache_uniforms()
     for(size_t i = 0; i < s_shadow_maps.size(); ++i)
     {
         cache_uniform(lighting.get(), s_shadow_maps[i], "s_shadowMap" + std::to_string(i), bgfx::UniformType::Sampler);
-        cache_uniform(lighting.get(),
-                      u_shadow_map_matrices[i],
-                      "u_shadowMapMtx" + std::to_string(i),
-                      bgfx::UniformType::Mat4);
     }
-    cache_uniform(lighting.get(), u_params2, "u_params2", bgfx::UniformType::Vec4);
-    cache_uniform(lighting.get(), u_shadow_bias_params, "u_shadowBiasParams", bgfx::UniformType::Vec4);
-    cache_uniform(lighting.get(), u_csm_far_distances, "u_csmFarDistances", bgfx::UniformType::Vec4);
     cache_uniform(lighting.get(), u_terrain_sun_shadow, "u_terrain_sun_shadow", bgfx::UniformType::Vec4, 3);
     cache_uniform(lighting.get(), s_terrain_sun_shadow, "s_terrain_sun_shadow", bgfx::UniformType::Sampler);
     cache_uniform(lighting.get(), u_fog_gi, "u_fog_gi", bgfx::UniformType::Vec4);

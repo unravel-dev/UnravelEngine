@@ -21,6 +21,7 @@ class shadowmap_generator;
 } // namespace shadow
 
 class gi_surface_cache_pass;
+class light_component;
 
 /// Froxel grid resolution of the volumetric fog (fog_pass::get_volumetric_grid).
 enum class volumetric_fog_quality : std::uint8_t
@@ -191,9 +192,9 @@ public:
                                   bool is_spot,
                                   math::vec4* record,
                                   const math::vec3& view_origin = math::vec3(0.0f));
-    /// The map a reader may take from the atlas for @p generator's light: its tile, once this frame's casters are in it
-    /// (a tile the view did not resolve may hold another light's map since the atlas last moved); null otherwise.
-    static auto find_light_shadow(const shadow::shadowmap_generator& generator) -> const shadow::shadowmap_generator*;
+    /// The map a reader may take from the atlas for @p light: its tile, once this frame's casters are in it (a tile the
+    /// view did not resolve may hold another light's map since the atlas last moved); null otherwise.
+    static auto find_light_shadow(const light_component& light) -> const shadow::shadowmap_generator*;
 
     /// A fog volume's own settings (fog_volume_component).
     struct volume_settings
@@ -500,12 +501,8 @@ private:
         gfx::program::uniform_ptr s_cloud_shadow;
         gfx::program::uniform_ptr s_fog_noise;
         gfx::program::uniform_ptr s_fog_shadow_atlas;
-        /// The sun cascades' samplers and uniforms (shadowmap_generator::submit_uniforms sets them by name).
+        /// The sun cascades' samplers, for the stand-ins (shadowmap_generator::submit_uniforms sets the cascades).
         std::array<gfx::program::uniform_ptr, 4> s_shadow_maps;
-        std::array<gfx::program::uniform_ptr, 4> u_shadow_map_matrices;
-        gfx::program::uniform_ptr u_params2;
-        gfx::program::uniform_ptr u_shadow_bias_params;
-        gfx::program::uniform_ptr u_csm_far_distances;
         /// The terrains' sun shadow map and what its reader binds (terrain_sun_shadow.sh).
         gfx::program::uniform_ptr u_terrain_sun_shadow;
         gfx::program::uniform_ptr s_terrain_sun_shadow;

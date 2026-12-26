@@ -1,6 +1,20 @@
 #include "light_component.h"
+
+#include <engine/rendering/shadow.h>
+
 namespace unravel
 {
+namespace
+{
+/// Whether shadow maps made for @p current suit @p next: as many of them, of the same kind and size.
+auto are_shadow_maps_kept(const light& current, const light& next) -> bool
+{
+    return current.type == next.type && current.shadow_params.type == next.shadow_params.type &&
+           current.shadow_params.resolution == next.shadow_params.resolution &&
+           current.directional_shadow_params.num_splits == next.directional_shadow_params.num_splits;
+}
+} // namespace
+
 auto light_component::is_enabled() const -> bool
 {
     return enabled_;
@@ -18,6 +32,11 @@ const light& light_component::get_light() const
 
 void light_component::set_light(const light& l)
 {
+    if(!are_shadow_maps_kept(light_, l))
+    {
+        // Freed here, in view or not: only a view that draws the light's shadows makes the new ones.
+        release_shadowmap_generator();
+    }
     light_ = l;
 }
 
@@ -92,9 +111,30 @@ int light_component::compute_projected_sphere_rect(irect32_t& rect,
                                                proj);
 }
 
-auto light_component::get_shadowmap_generator() -> shadow::shadowmap_generator&
+auto light_component::get_shadowmap_generator() const -> const shadow::shadowmap_generator*
 {
+    return shadowmap_generator_.get();
+}
+
+auto light_component::find_shadow_map() const -> const shadow::shadowmap_generator*
+{
+    const bool is_readable = light_.draws_shadows() && shadowmap_generator_ && shadowmap_generator_->has_shadow_map();
+    return is_readable ? shadowmap_generator_.get() : nullptr;
+}
+
+auto light_component::acquire_shadowmap_generator(const std::shared_ptr<shadow::shadow_resources>& resources)
+    -> shadow::shadowmap_generator&
+{
+    if(!shadowmap_generator_)
+    {
+        shadowmap_generator_ = std::make_shared<shadow::shadowmap_generator>(resources);
+    }
     return *shadowmap_generator_;
+}
+
+void light_component::release_shadowmap_generator()
+{
+    shadowmap_generator_.reset();
 }
 
 auto skylight_component::get_mode() const noexcept -> const sky_mode&

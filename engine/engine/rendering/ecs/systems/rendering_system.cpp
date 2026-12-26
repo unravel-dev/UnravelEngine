@@ -10,6 +10,7 @@
 #include <engine/rendering/pipeline/pipeline.h>
 #include <engine/rendering/pipeline/passes/pass_helpers.h>
 #include <engine/rendering/render_texture.h>
+#include <engine/rendering/shadow_resources.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/rendering/render_feature_support.h>
 #include <engine/profiler/profiler.h>
@@ -112,6 +113,8 @@ auto rendering_system::init(rtti::context& ctx) -> bool
     ev.on_play_end.connect(sentinel_, -10, this, &rendering_system::on_play_end);
 
     baked_animations_.init();
+    // Before any pipeline loads its programs: those that read shadows link with these uniforms.
+    shadow_resources_ = std::make_shared<shadow::shadow_resources>();
     morph_deformer_ = std::make_unique<morph_deformer>();
     morph_deformer_->init(ctx);
     return true;
@@ -123,6 +126,7 @@ auto rendering_system::deinit(rtti::context& ctx) -> bool
     baked_animations_.clear();
     baked_animations_.destroy();
     morph_deformer_.reset();
+    shadow_resources_.reset();
     material_instances_.clear();
     render_textures_.clear();
     debug_draws_.clear();
@@ -187,6 +191,11 @@ auto rendering_system::get_debug_draws() -> debug_draw_list&
 auto rendering_system::get_baked_animations() -> baked_animation_store&
 {
     return baked_animations_;
+}
+
+auto rendering_system::get_shadow_resources() const -> const std::shared_ptr<shadow::shadow_resources>&
+{
+    return shadow_resources_;
 }
 
 auto rendering_system::create_material_instance(const asset_handle<material>& shared) -> uint32_t

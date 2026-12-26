@@ -77,6 +77,11 @@ struct material_draw;
 class gi_radiance_cache;
 class light_component;
 class particle_emitter_component;
+namespace shadow
+{
+class shadow_resources;
+class shadowmap_generator;
+} // namespace shadow
 
 namespace rendering
 {
@@ -593,6 +598,8 @@ public:
     /// Packs into forward_light_pick_ the shadow records of the first @p light_count lights of @p lighting that
     /// @p picked names, in that order.
     void pack_forward_light_shadows(const particle_scene_lighting* lighting, const size_t* picked, uint32_t light_count);
+    /// Binds the far depth in place of the sun's cascades, from @p stage on: a draw that reads them has no sun shadow.
+    void bind_no_sun_shadow(uint8_t stage);
     /// Binds the shadow atlas forward_light_pick_'s shadow records read (a stand-in when none has a map).
     void bind_forward_light_shadow_atlas();
 
@@ -636,6 +643,10 @@ public:
         light_component* component = nullptr;
         light settings;
         math::transform frame;
+
+        /// Its shadow cascades for a reader that tests depths; null while it has none. ESM cascades store exponential
+        /// depth, which such a test cannot read.
+        auto find_cascades() const -> const shadow::shadowmap_generator*;
     };
     /// The sun of @p scn: its strongest enabled, active directional light under @p limits (limit_light), the one the
     /// fog, the lit particles and the terrain sun shadow take. None without one.
@@ -760,6 +771,10 @@ protected:
     scene_history_pass scene_history_pass_{}; ///< PREV_SCENE_HDR, view depth in alpha
     particle_half_res_pass particle_half_res_pass_{}; ///< Half-resolution particles and their composite
 
+    /// What the shadow maps of every light share. Held from before the pipeline's first program: OpenGL wires those
+    /// that read shadows from the uniforms it registered.
+    std::shared_ptr<shadow::shadow_resources> shadow_resources_;
+
     /// Lit particles (particle_lighting.sh): the light they read per draw, and the stand-ins for a missing sky (zero
     /// SH) or sun shadow (far depth).
     gfx::program::uniform_ptr particle_sun_direction_uniform_{};
@@ -767,7 +782,6 @@ protected:
     gfx::program::uniform_ptr particle_lighting_uniform_{};
     gfx::program::uniform_ptr particle_lights_uniform_{};
     gfx::program::uniform_ptr particle_irradiance_sampler_{};
-    std::array<gfx::program::uniform_ptr, 4> particle_shadow_samplers_{};
     std::shared_ptr<gfx::texture> particle_no_sky_{};
     std::shared_ptr<gfx::texture> particle_no_shadow_{};
     /// What the translucency pass's surfaces read (mg_forward.sh), and the light, fog and pre-exposure gathered for

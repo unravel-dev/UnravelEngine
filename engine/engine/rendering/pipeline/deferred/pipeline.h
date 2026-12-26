@@ -9,6 +9,7 @@
 #include <engine/rendering/pipeline/sky_radiance.h>
 #include <engine/rendering/light.h>
 #include <engine/rendering/shadow.h>
+#include <engine/rendering/shadow_resources.h>
 #include <engine/rendering/batch_collector.h>
 #include <engine/rendering/dynamic_geometry/dynamic_geometry.h>
 #include <engine/rendering/dynamic_geometry/dynamic_renderer.h>
@@ -570,15 +571,37 @@ public:
     /// pool and marks the capture ready.
     void prefilter_reflection_probe(reflection_probe_component& probe_comp);
 
-    /// Reserves the shadow atlas tiles of the local lights @p camera sees, before any of them renders.
-    void reserve_shadow_atlas_tiles(scene& scn, const camera& camera, const feature_limits& limits);
-
     /// Renders the shadow maps the camera needs, every light as `limits` limit it (limit_light).
     void build_shadows(scene& scn,
                        const camera& camera,
                        delta_t dt,
                        const feature_limits& limits,
                        layer_mask render_mask = layer_mask{layer_reserved::everything_layer});
+
+    /// A light whose shadows the view being rendered needs.
+    struct shadow_light
+    {
+        /// Its maps (light_component::acquire_shadowmap_generator).
+        shadow::shadowmap_generator* generator{};
+        /// Its settings as the run's feature limits leave them.
+        light settings;
+        /// Where it stands (light_component::get_light_frame) and what it reaches.
+        math::transform frame;
+        math::bsphere reach;
+    };
+
+    /// Lists the lights whose shadows @p camera needs into shadow_lights_, with maps to render into, and frees the maps
+    /// of those that cast none any more. The one place that makes them.
+    auto gather_shadow_lights(scene& scn, const camera& camera, const feature_limits& limits) -> shadow::casting_lights;
+
+    /// Reserves the shadow atlas tiles of the lights of shadow_lights_, before any of them renders.
+    void reserve_shadow_atlas_tiles(const camera& camera);
+
+    /// Renders the maps of one of shadow_lights_, or keeps them when nothing they show changed.
+    void render_light_shadows(const shadow_light& item, const camera& camera);
+
+    /// Lists the casters @p item's maps may show into shadow_light_casters_.
+    void gather_light_casters(const shadow_light& item);
 
     /// Says once that lights got no shadows from a run whose frame had no render passes left for them
     /// (skipped_shadow_lights_).
@@ -1240,8 +1263,6 @@ private:
             cache_uniform(program.get(), u_cloudShadow, "u_cloudShadow", bgfx::UniformType::Vec4);
             cache_uniform(program.get(), u_cloudShadow2, "u_cloudShadow2", bgfx::UniformType::Vec4);
             cache_uniform(program.get(), u_terrain_sun_shadow, "u_terrain_sun_shadow", bgfx::UniformType::Vec4, 3);
-            // Set by the light's shadowmap_generator; registered here so it exists before the program links (GL).
-            cache_uniform(program.get(), u_shadowAtlasRect, "u_shadowAtlasRect", bgfx::UniformType::Vec4);
 
             cache_uniform(program.get(), s_tex[0], "s_tex0", bgfx::UniformType::Sampler);
             cache_uniform(program.get(), s_tex[1], "s_tex1", bgfx::UniformType::Sampler);
@@ -1267,7 +1288,6 @@ private:
         gfx::program::uniform_ptr u_cloudShadow2;
         /// The terrains' sun shadow map's rows (terrain_sun_shadow.sh), and the map.
         gfx::program::uniform_ptr u_terrain_sun_shadow;
-        gfx::program::uniform_ptr u_shadowAtlasRect;
         std::array<gfx::program::uniform_ptr, 7> s_tex;
         gfx::program::uniform_ptr s_cloudShadow;
         gfx::program::uniform_ptr s_terrain_sun_shadow;
@@ -1291,6 +1311,8 @@ private:
     atmospheric_pass_perez::cloud_shadow_result cloud_shadow_{};
     /// The sky the current run's environment SH is projected from (run_irradiance_pass).
     sky_radiance sky_radiance_{};
+    /// The lights whose shadows the view being rendered needs (gather_shadow_lights), kept to reuse the allocation.
+    std::vector<shadow_light> shadow_lights_;
     /// The atlas requests of the view being rendered (reserve_shadow_atlas_tiles), kept to reuse the allocation.
     std::vector<shadow::shadow_atlas_request> shadow_atlas_requests_;
     /// The lights the last build_shadows left without shadows: the frame had no render passes left for their maps.
@@ -1878,7 +1900,7 @@ private:
     /// Render frame the mover bounds / LOD were last refreshed in: build_shadows can run
     /// several times per frame (probe faces, then the camera) and one refresh serves them all.
     uint64_t shadow_casters_frame_{~0ULL};
-    /// The subset of the two lists reaching into the range of the local light being generated.
+    /// The casters of the light being rendered (gather_light_casters).
     shadow::shadow_map_models_t shadow_light_casters_;
     /// The camera run's instanced sources the camera sees, and the ones casting shadows (gather_instance_sources).
     std::vector<const instanced_mesh_source*> instance_sources_;

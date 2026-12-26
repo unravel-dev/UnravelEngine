@@ -8489,13 +8489,6 @@ void resync_suppressing(prefab_fixture& fix, const std::string& component_path)
     fix.republish_and_sync();
 }
 
-// NOT covered here: light_component, whose LOAD had the same defect and was fixed with it.
-// It cannot be constructed in this harness - light_component holds a
-// shadow::shadowmap_generator built in its member initialiser, whose constructor calls
-// engine::context() and initialises graphics resources. A component reaching for the global
-// engine context just to exist is worth revisiting on its own account; until then the fix
-// there rides on the two below, which exercise the identical pattern.
-
 void test_sparse_load_keeps_parent()
 {
     begin_test("an unmentioned parent does not tear the entity out of its hierarchy");
@@ -8528,6 +8521,37 @@ void test_sparse_load_keeps_parent()
               "its parent link survived the suppressed record");
         check(!after.all_of<root_component>(), "and it did not become a root");
     }
+}
+
+void test_sparse_load_keeps_light()
+{
+    begin_test("an unmentioned light keeps its values");
+
+    prefab_fixture fix;
+    fix.build();
+    if(!fix.instance)
+    {
+        check(false, "instance was created");
+        return;
+    }
+
+    light authored;
+    authored.type = light_type::point;
+    authored.intensity = 7.0f;
+    fix.source.get_or_emplace<light_component>().set_light(authored);
+    fix.source.get<light_component>().set_enabled(false);
+    fix.republish_and_sync();
+    const auto* lit = fix.instance.try_get<light_component>();
+    check(lit != nullptr && lit->get_light().type == light_type::point && !lit->is_enabled(),
+          "the authored light reaches the instance");
+
+    resync_suppressing(fix, "light_component/light");
+    resync_suppressing(fix, "light_component/enabled");
+
+    lit = fix.instance.try_get<light_component>();
+    check(lit != nullptr && lit->get_light().type == light_type::point && lit->get_light().intensity == 7.0f,
+          "a suppressed light keeps the instance's values");
+    check(lit != nullptr && !lit->is_enabled(), "and stays off");
 }
 
 void test_component_save_with_an_empty_link()
@@ -9668,6 +9692,7 @@ void run_ecs_serialization_cases()
         RUN_CASE(test_unpacking_an_outer_instance_leaves_the_nested_one_linked());
         RUN_CASE(test_two_instances_of_one_prefab_are_independent());
         RUN_CASE(test_sparse_load_keeps_parent());
+        RUN_CASE(test_sparse_load_keeps_light());
         RUN_CASE(test_component_save_with_an_empty_link());
         RUN_CASE(test_sparse_load_keeps_volume_mode());
 

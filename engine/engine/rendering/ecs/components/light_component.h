@@ -2,13 +2,18 @@
 #include <base/basetypes.hpp>
 #include <engine/ecs/components/basic_component.h>
 #include <engine/rendering/light.h>
-#include <engine/rendering/shadow.h>
 #include <engine/rendering/cloud_noise.h>
 #include <hpp/optional.hpp>
 #include <cmath>
+#include <memory>
 
 namespace unravel
 {
+namespace shadow
+{
+class shadow_resources;
+class shadowmap_generator;
+} // namespace shadow
 
 /**
  * @class light_component
@@ -35,7 +40,8 @@ public:
     auto get_light() const -> const light&;
 
     /**
-     * @brief Sets the light object.
+     * @brief Sets the light object. Frees the light's shadow maps when it needs others: of another type or resolution,
+     * or another number of cascades.
      * @param[in] l The light object to set.
      */
     void set_light(const light& l);
@@ -91,10 +97,28 @@ public:
                                        const math::transform& proj) -> int;
 
     /**
-     * @brief Gets the shadow map generator.
-     * @return A reference to the shadow map generator.
+     * @brief The light's shadow maps: null until the light first draws a shadow, and again once it casts none or its
+     * settings ask for others (set_light).
      */
-    auto get_shadowmap_generator() -> shadow::shadowmap_generator&;
+    auto get_shadowmap_generator() const -> const shadow::shadowmap_generator*;
+
+    /**
+     * @brief The light's shadow maps for a reader of its shadows: null for a light that draws none, or whose maps hold
+     * nothing to read (shadowmap_generator::has_shadow_map).
+     */
+    auto find_shadow_map() const -> const shadow::shadowmap_generator*;
+
+    /**
+     * @brief The light's shadow maps for a view about to draw them, made over the @p resources every light shares when
+     * the light has none yet.
+     */
+    auto acquire_shadowmap_generator(const std::shared_ptr<shadow::shadow_resources>& resources)
+        -> shadow::shadowmap_generator&;
+
+    /**
+     * @brief Frees the light's shadow maps.
+     */
+    void release_shadowmap_generator();
 
 private:
     /**
@@ -108,10 +132,8 @@ private:
     /// Sunlight transmittance through the atmosphere for this frame; 1 for every other light.
     math::vec3 atmosphere_transmittance_{1.0f};
 
-    /**
-     * @brief The shadow map generator.
-     */
-    std::shared_ptr<shadow::shadowmap_generator> shadowmap_generator_ = std::make_shared<shadow::shadowmap_generator>();
+    /// The light's shadow maps while it draws shadows (acquire_shadowmap_generator).
+    std::shared_ptr<shadow::shadowmap_generator> shadowmap_generator_;
 };
 
 /**

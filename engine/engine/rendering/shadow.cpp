@@ -1,7 +1,6 @@
 #include "shadow.h"
 #include "bgfx/bgfx.h"
 
-#include <engine/assets/asset_manager.h>
 #include <engine/rendering/pipeline/deferred/pipeline.h>
 #include <engine/defaults/defaults.h>
 #include <engine/ecs/components/transform_component.h>
@@ -33,7 +32,7 @@
 #include <cmath>
 #include <cstring>
 #include <iterator>
-#include <limits>
+#include <utility>
 
 namespace unravel
 {
@@ -43,200 +42,46 @@ namespace shadow
 namespace
 {
 
-// clang-format off
-RenderState render_states[RenderState::Count] =
-    {
-        { // Default
-            0
-                | BGFX_STATE_WRITE_RGB
-                | BGFX_STATE_WRITE_A
-                | BGFX_STATE_DEPTH_TEST_LESS
-                | BGFX_STATE_WRITE_Z
-                | BGFX_STATE_CULL_CCW
-                | BGFX_STATE_MSAA
-            , UINT32_MAX
-            , BGFX_STENCIL_NONE
-            , BGFX_STENCIL_NONE
-        },
-        { // ShadowMap_PackDepth
-            0
-                | BGFX_STATE_WRITE_RGB
-                | BGFX_STATE_WRITE_A
-                | BGFX_STATE_WRITE_Z
-                | BGFX_STATE_DEPTH_TEST_LESS
-                | BGFX_STATE_CULL_CCW
-                | BGFX_STATE_MSAA
-            , UINT32_MAX
-            , BGFX_STENCIL_NONE
-            , BGFX_STENCIL_NONE
-        },
-        { // ShadowMap_PackDepthHoriz
-            0
-                | BGFX_STATE_WRITE_RGB
-                | BGFX_STATE_WRITE_A
-                | BGFX_STATE_WRITE_Z
-                | BGFX_STATE_DEPTH_TEST_LESS
-                | BGFX_STATE_CULL_CCW
-                | BGFX_STATE_MSAA
-            , UINT32_MAX
-            , BGFX_STENCIL_TEST_EQUAL
-                | BGFX_STENCIL_FUNC_REF(1)
-                | BGFX_STENCIL_FUNC_RMASK(0xff)
-                | BGFX_STENCIL_OP_FAIL_S_KEEP
-                | BGFX_STENCIL_OP_FAIL_Z_KEEP
-                | BGFX_STENCIL_OP_PASS_Z_KEEP
-            , BGFX_STENCIL_NONE
-        },
-        { // ShadowMap_PackDepthVert
-            0
-                | BGFX_STATE_WRITE_RGB
-                | BGFX_STATE_WRITE_A
-                | BGFX_STATE_WRITE_Z
-                | BGFX_STATE_DEPTH_TEST_LESS
-                | BGFX_STATE_CULL_CCW
-                | BGFX_STATE_MSAA
-            , UINT32_MAX
-            , BGFX_STENCIL_TEST_EQUAL
-                | BGFX_STENCIL_FUNC_REF(0)
-                | BGFX_STENCIL_FUNC_RMASK(0xff)
-                | BGFX_STENCIL_OP_FAIL_S_KEEP
-                | BGFX_STENCIL_OP_FAIL_Z_KEEP
-                | BGFX_STENCIL_OP_PASS_Z_KEEP
-            , BGFX_STENCIL_NONE
-        },
-        { // Custom_BlendLightTexture
-            BGFX_STATE_WRITE_RGB
-                | BGFX_STATE_WRITE_A
-                | BGFX_STATE_WRITE_Z
-                | BGFX_STATE_DEPTH_TEST_LESS
-                | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_COLOR, BGFX_STATE_BLEND_INV_SRC_COLOR)
-                | BGFX_STATE_CULL_CCW
-                | BGFX_STATE_MSAA
-            , UINT32_MAX
-            , BGFX_STENCIL_NONE
-            , BGFX_STENCIL_NONE
-        },
-        { // Custom_DrawPlaneBottom
-            BGFX_STATE_WRITE_RGB
-                | BGFX_STATE_CULL_CW
-                | BGFX_STATE_MSAA
-            , UINT32_MAX
-            , BGFX_STENCIL_NONE
-            , BGFX_STENCIL_NONE
-        },
-        };
-// clang-format on
+/// What every caster draws with, but for the sides it culls (apply_shadow_cull).
+constexpr uint64_t SHADOW_CASTER_STATE =
+    BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_MSAA;
+
+/// Draws where the stencil mask of a stencil-packed point light (submit_stencil_mask) holds the reference it is
+/// combined with: 1 for the faces that lie across the map, 0 for the ones that lie along it.
+constexpr uint32_t SHADOW_FACE_STENCIL = BGFX_STENCIL_TEST_EQUAL | BGFX_STENCIL_FUNC_RMASK(0xff) |
+                                         BGFX_STENCIL_OP_FAIL_S_KEEP | BGFX_STENCIL_OP_FAIL_Z_KEEP |
+                                         BGFX_STENCIL_OP_PASS_Z_KEEP;
 
 auto apply_shadow_cull(uint64_t base_state, cull_type cull) -> uint64_t
 {
-    return (base_state & ~BGFX_STATE_CULL_MASK) | get_cull_state(cull, false);
+    return base_state | get_cull_state(cull, false);
 }
 
-/// The program of @p table with the depth and packing of @p skinned_prog (a settings table m_progPackSkinned).
-auto resolve_skinned_pack_program(const Programs& programs,
-                                  gpu_program* skinned_prog,
-                                  const gpu_program::ptr (&table)[DepthImpl::Count][PackDepth::Count]) -> gpu_program*
-{
-    for(uint32_t depth = 0; depth < DepthImpl::Count; ++depth)
-    {
-        for(uint32_t pack = 0; pack < PackDepth::Count; ++pack)
-        {
-            if(skinned_prog != nullptr && programs.m_packDepthSkinned[depth][pack].get() == skinned_prog)
-            {
-                return table[depth][pack].get();
-            }
-        }
-    }
-    return nullptr;
-}
-
-/// The instanced skinned program with the depth and packing of @p skinned_prog (a settings table m_progPackSkinned).
-auto resolve_skinned_instanced_pack_program(const Programs& programs, gpu_program* skinned_prog) -> gpu_program*
-{
-    return resolve_skinned_pack_program(programs, skinned_prog, programs.m_packDepthSkinnedInstanced);
-}
-
-/// The baked animation program with the depth and packing of @p skinned_prog (a settings table m_progPackSkinned).
-auto resolve_skinned_baked_instanced_pack_program(const Programs& programs, gpu_program* skinned_prog) -> gpu_program*
-{
-    return resolve_skinned_pack_program(programs, skinned_prog, programs.m_packDepthSkinnedBakedInstanced);
-}
-
-auto convert(light_type t) -> LightType::Enum
-{
-    static_assert(std::uint8_t(light_type::count) == std::uint8_t(LightType::Count), "Missing impl");
-
-    switch(t)
-    {
-        case light_type::spot:
-            return LightType::SpotLight;
-        case light_type::point:
-            return LightType::PointLight;
-        default:
-            return LightType::DirectionalLight;
-    }
-}
-
-auto convert(sm_impl t) -> SmImpl::Enum
-{
-    static_assert(std::uint8_t(sm_impl::count) == std::uint8_t(SmImpl::Count), "Missing impl");
-
-    switch(t)
-    {
-        case sm_impl::hard:
-            return SmImpl::Hard;
-
-        case sm_impl::pcf:
-            return SmImpl::PCF;
-
-        case sm_impl::pcss:
-            return SmImpl::PCSS;
-
-        case sm_impl::esm:
-            return SmImpl::ESM;
-
-        case sm_impl::vsm:
-            return SmImpl::VSM;
-        default:
-            return SmImpl::Count;
-    }
-}
-
-auto convert(sm_depth t) -> DepthImpl::Enum
-{
-    static_assert(std::uint8_t(sm_depth::count) == std::uint8_t(DepthImpl::Count), "Missing impl");
-    switch(t)
-    {
-        case sm_depth::invz:
-            return DepthImpl::InvZ;
-
-        case sm_depth::linear:
-            return DepthImpl::Linear;
-
-        default:
-            return DepthImpl::Count;
-    }
-}
-
-auto convert(sm_resolution t) -> float
+/// The edge of a map of resolution @p t, in texels.
+auto get_map_size(sm_resolution t) -> uint16_t
 {
     switch(t)
     {
         case sm_resolution::low:
-            return 8;
+            return 256;
 
         case sm_resolution::medium:
-            return 9;
-
-        case sm_resolution::high:
-            return 10;
+            return 512;
 
         case sm_resolution::very_high:
-            return 11;
+            return 2048;
 
         default:
-            return 10;
+            return 1024;
     }
+}
+
+/// The contrast the Inspector's preview shows @p l's map with: perspective 1 / z depth lies close to 1, the other
+/// kinds spread over the whole range.
+auto get_preview_power(const light& l) -> float
+{
+    const bool is_perspective_depth = l.type != light_type::directional && l.shadow_params.depth == sm_depth::invz;
+    return is_perspective_depth ? 10.0f : 1.0f;
 }
 
 void mtxYawPitchRoll(float* _result, float _yaw, float _pitch, float _roll)
@@ -266,50 +111,28 @@ void mtxYawPitchRoll(float* _result, float _yaw, float _pitch, float _roll)
     _result[15] = 1.0f;
 }
 
-void screenSpaceQuad(float _width = 1.0f, float _height = 1.0f)
+/// Sets a triangle that covers the view of set_quad_view on the next draw.
+void set_screen_triangle()
 {
-    if(3 == bgfx::getAvailTransientVertexBuffer(3, PosColorTexCoord0Vertex::get_layout()))
+    if(3 != bgfx::getAvailTransientVertexBuffer(3, PosColorTexCoord0Vertex::get_layout()))
     {
-        bgfx::TransientVertexBuffer vb;
-        bgfx::allocTransientVertexBuffer(&vb, 3, PosColorTexCoord0Vertex::get_layout());
-        PosColorTexCoord0Vertex* vertex = (PosColorTexCoord0Vertex*)vb.data;
-
-        const float zz = 0.0f;
-
-        const float minx = -_width;
-        const float maxx = _width;
-        const float miny = 0.0f;
-        const float maxy = _height * 2.0f;
-
-        const float minu = -1.0f;
-        const float maxu = 1.0f;
-
-        const float minv = 0.0f;
-        const float maxv = 2.0f;
-
-        vertex[0].m_x = minx;
-        vertex[0].m_y = miny;
-        vertex[0].m_z = zz;
-        vertex[0].m_rgba = 0xffffffff;
-        vertex[0].m_u = minu;
-        vertex[0].m_v = minv;
-
-        vertex[1].m_x = maxx;
-        vertex[1].m_y = miny;
-        vertex[1].m_z = zz;
-        vertex[1].m_rgba = 0xffffffff;
-        vertex[1].m_u = maxu;
-        vertex[1].m_v = minv;
-
-        vertex[2].m_x = maxx;
-        vertex[2].m_y = maxy;
-        vertex[2].m_z = zz;
-        vertex[2].m_rgba = 0xffffffff;
-        vertex[2].m_u = maxu;
-        vertex[2].m_v = maxv;
-
-        bgfx::setVertexBuffer(0, &vb);
+        return;
     }
+    bgfx::TransientVertexBuffer vb;
+    bgfx::allocTransientVertexBuffer(&vb, 3, PosColorTexCoord0Vertex::get_layout());
+    auto* vertices = reinterpret_cast<PosColorTexCoord0Vertex*>(vb.data);
+    constexpr float corners[3][2] = {{-1.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 2.0f}};
+    for(uint32_t corner = 0; corner < 3; ++corner)
+    {
+        auto& vertex = vertices[corner];
+        vertex.m_x = corners[corner][0];
+        vertex.m_y = corners[corner][1];
+        vertex.m_z = 0.0f;
+        vertex.m_rgba = 0xffffffff;
+        vertex.m_u = corners[corner][0];
+        vertex.m_v = corners[corner][1];
+    }
+    bgfx::setVertexBuffer(0, &vb);
 }
 
 /// The grid, in metres, the cascades' origin snaps the camera position to (shadowmap_generator::origin_).
@@ -327,6 +150,39 @@ constexpr bgfx::ViewId SHADOW_MAX_LIGHT_PASSES = 12;
 
 /// What the maps clear to: the blur fails on completely white regions.
 constexpr uint32_t SHADOW_CLEAR_COLOR = 0xfefefefe;
+constexpr float SHADOW_CLEAR_DEPTH = 1.0f;
+constexpr uint8_t SHADOW_CLEAR_STENCIL = 0;
+
+/// Where a view lies in the texture it is read from, in uv.
+struct map_placement
+{
+    float size[2] = {1.0f, 1.0f};
+    float center[2] = {0.5f, 0.5f};
+};
+
+/// Where a point light's faces lie in its map: a quarter each, or stencil-packed a half each, in which two lie across
+/// the map and two along it, over one another (set_local_light_views).
+constexpr map_placement QUARTER_FACES[TetrahedronFaces::Count] = {{{0.5f, 0.5f}, {0.25f, 0.25f}},
+                                                                  {{0.5f, 0.5f}, {0.75f, 0.25f}},
+                                                                  {{0.5f, 0.5f}, {0.25f, 0.75f}},
+                                                                  {{0.5f, 0.5f}, {0.75f, 0.75f}}};
+constexpr map_placement PACKED_FACES[TetrahedronFaces::Count] = {{{1.0f, 0.5f}, {0.5f, 0.25f}},
+                                                                 {{1.0f, 0.5f}, {0.5f, 0.75f}},
+                                                                 {{0.5f, 1.0f}, {0.25f, 0.5f}},
+                                                                 {{0.5f, 1.0f}, {0.75f, 0.5f}}};
+
+/// Yaw and pitch of a point light's faces, and the roll that lays a stencil-packed one across the map or along it, in
+/// degrees.
+constexpr float TETRAHEDRON_ANGLES[TetrahedronFaces::Count][3] = {{0.0f, 27.36780516f, 180.0f},
+                                                                  {180.0f, 27.36780516f, 0.0f},
+                                                                  {-90.0f, -27.36780516f, 90.0f},
+                                                                  {90.0f, -27.36780516f, -90.0f}};
+
+/// The directions of a point light's faces (TetrahedronFaces), by which the lighting picks the face of a receiver.
+constexpr float TETRAHEDRON_NORMALS[TetrahedronFaces::Count][4] = {{0.0f, -0.57735026f, 0.81649661f, 0.0f},
+                                                                    {0.0f, -0.57735026f, -0.81649661f, 0.0f},
+                                                                    {-0.81649661f, 0.57735026f, 0.0f, 0.0f},
+                                                                    {0.81649661f, 0.57735026f, 0.0f, 0.0f}};
 
 constexpr const char* SHADOW_MAP_PASS_NAMES[ShadowMapRenderTargets::Count] = {
     "Shadowmap Pass 1", "Shadowmap Pass 2", "Shadowmap Pass 3", "Shadowmap Pass 4"};
@@ -337,7 +193,7 @@ constexpr const char* SHADOW_VERTICAL_BLUR_PASS_NAMES[ShadowMapRenderTargets::Co
 constexpr const char* SHADOW_HORIZONTAL_BLUR_PASS_NAMES[ShadowMapRenderTargets::Count] = {
     "Shadowmap HBlur Pass 0", "Shadowmap HBlur Pass 1", "Shadowmap HBlur Pass 2", "Shadowmap HBlur Pass 3"};
 
-/// Sets @p view up for a quad (screenSpaceQuad) over the square of @p size texels at @p x, @p y of @p target.
+/// Sets @p view up to draw set_screen_triangle over the square of @p size texels at @p x, @p y of @p target.
 void set_quad_view(bgfx::ViewId view, uint16_t x, uint16_t y, uint16_t size, bgfx::FrameBufferHandle target)
 {
     float quad_view[16];
@@ -347,6 +203,40 @@ void set_quad_view(bgfx::ViewId view, uint16_t x, uint16_t y, uint16_t size, bgf
     bgfx::setViewRect(view, x, y, size, size);
     bgfx::setViewTransform(view, quad_view, quad_proj);
     bgfx::setViewFrameBuffer(view, target);
+}
+
+/// Writes the matrix from clip space to the uv and the stored depth of a view placed at @p placement into @p result.
+void make_map_bias(float (&result)[16], bool is_linear_depth, const map_placement& placement = {})
+{
+    bx::mtxIdentity(result);
+    result[0] = 0.5f * placement.size[0];
+    // The texture's v runs down the light view's up axis.
+    result[5] = -0.5f * placement.size[1];
+    result[10] = 0.5f;
+    result[12] = placement.center[0];
+    result[13] = placement.center[1];
+    // A directional light's cascade depth runs from 0.5 at its light-side plane to 1 at the far one (a linear map's
+    // with the 0.5 the lighting adds): the lighting measures from it how far toward the sun the cascade holds casters,
+    // and leaves ground past that to the terrains' sun shadow map (fs_pbr_lighting.sh).
+    result[14] = is_linear_depth ? 0.0f : 0.5f;
+}
+
+/// Width over height of a view @p fov_x by @p fov_y degrees wide.
+auto get_view_aspect(float fov_x, float fov_y) -> float
+{
+    return bx::tan(bx::toRad(fov_x * 0.5f)) / bx::tan(bx::toRad(fov_y * 0.5f));
+}
+
+/// A map of its own for a light, @p size texels wide: what its views store, and their depth.
+auto create_map_target(uint16_t size, bgfx::TextureFormat::Enum color_format) -> bgfx::FrameBufferHandle
+{
+    const bgfx::TextureHandle color = bgfx::createTexture2D(size, size, false, 1, color_format, BGFX_TEXTURE_RT);
+    const bgfx::TextureHandle depth =
+        bgfx::createTexture2D(size, size, false, 1, bgfx::TextureFormat::D24S8, BGFX_TEXTURE_RT);
+    bgfx::Attachment attachments[2];
+    attachments[0].init(color, bgfx::Access::Write, 0, 1, 0, BGFX_ATTACHMENT_AUTO_GEN_MIPS);
+    attachments[1].init(depth, bgfx::Access::Write, 0, 1, 0, BGFX_ATTACHMENT_NONE);
+    return bgfx::createFrameBuffer(BX_COUNTOF(attachments), attachments, true);
 }
 
 /// Mixes @p value into a cached-map key (shadow map caching).
@@ -423,41 +313,14 @@ auto make_light_projection(float fov_y_degrees, float aspect, float near_plane, 
     return result;
 }
 
-shadowmap_generator::shadowmap_generator()
+shadowmap_generator::shadowmap_generator(std::shared_ptr<shadow_resources> resources) : resources_(std::move(resources))
 {
-    APP_SCOPE_PERF("Rendering/Shadowmap Generator Init");
-    init(engine::context());
 }
 
 shadowmap_generator::~shadowmap_generator()
 {
-    deinit();
-}
-
-void shadowmap_generator::deinit()
-{
-    deinit_uniforms();
-    deinit_textures();
-
-    uniforms_.destroy();
-    programs_.destroy();
-}
-
-void shadowmap_generator::deinit_textures()
-{
-    if(!valid_)
-    {
-        return;
-    }
-
-    valid_ = false;
-
     shadow_atlas::get().release(get_atlas_owner());
-    atlas_tile_.reset();
-    atlas_generation_ = UINT64_MAX;
-    atlas_placement_ = 0;
     destroy_own_maps();
-    invalidate_view_keys();
 }
 
 void shadowmap_generator::destroy_own_maps()
@@ -494,706 +357,14 @@ void shadowmap_generator::invalidate_view_keys()
     static_copy_valid_ = false;
 }
 
-void shadowmap_generator::deinit_uniforms()
+auto shadowmap_generator::has_cascades() const -> bool
 {
-    if(bgfx::isValid(tex_color_))
-    {
-        bgfx::destroy(tex_color_);
-    }
-    if(bgfx::isValid(shadow_atlas_rect_))
-    {
-        bgfx::destroy(shadow_atlas_rect_);
-        shadow_atlas_rect_ = {bgfx::kInvalidHandle};
-    }
-    if(bgfx::isValid(static_depth_sampler_))
-    {
-        bgfx::destroy(static_depth_sampler_);
-        static_depth_sampler_ = {bgfx::kInvalidHandle};
-    }
-    if(bgfx::isValid(restore_params_))
-    {
-        bgfx::destroy(restore_params_);
-        restore_params_ = {bgfx::kInvalidHandle};
-    }
-
-    for(int i = 0; i < ShadowMapRenderTargets::Count; ++i)
-    {
-        if(bgfx::isValid(shadow_map_[i]))
-        {
-            bgfx::destroy(shadow_map_[i]);
-        }
-        if(bgfx::isValid(shadow_depth_[i]))
-        {
-            bgfx::destroy(shadow_depth_[i]);
-        }
-    }
+    return settings_.type == light_type::directional;
 }
 
-void shadowmap_generator::init(rtti::context& ctx)
+auto shadowmap_generator::get_packing() const -> pack_depth
 {
-    if(bgfx::isValid(tex_color_))
-    {
-        return;
-    }
-    // Uniforms.
-    uniforms_.init();
-    tex_color_ = bgfx::createUniform("s_texColor", bgfx::UniformType::Sampler);
-    shadow_atlas_rect_ = bgfx::createUniform("u_shadowAtlasRect", bgfx::UniformType::Vec4);
-    static_depth_sampler_ = bgfx::createUniform("s_staticDepth", bgfx::UniformType::Sampler);
-    restore_params_ = bgfx::createUniform("u_restoreParams", bgfx::UniformType::Vec4);
-    shadow_map_[0] = bgfx::createUniform("s_shadowMap0", bgfx::UniformType::Sampler);
-    shadow_map_[1] = bgfx::createUniform("s_shadowMap1", bgfx::UniformType::Sampler);
-    shadow_map_[2] = bgfx::createUniform("s_shadowMap2", bgfx::UniformType::Sampler);
-    shadow_map_[3] = bgfx::createUniform("s_shadowMap3", bgfx::UniformType::Sampler);
-    shadow_depth_[0] = bgfx::createUniform("s_shadowDepth0", bgfx::UniformType::Sampler);
-    shadow_depth_[1] = bgfx::createUniform("s_shadowDepth1", bgfx::UniformType::Sampler);
-    shadow_depth_[2] = bgfx::createUniform("s_shadowDepth2", bgfx::UniformType::Sampler);
-    shadow_depth_[3] = bgfx::createUniform("s_shadowDepth3", bgfx::UniformType::Sampler);
-
-    for(int i = 0; i < ShadowMapRenderTargets::Count; ++i)
-    {
-        rt_shadow_map_[i] = {bgfx::kInvalidHandle};
-    }
-
-    // Programs.
-    programs_.init(ctx);
-
-    // Lights.
-    // clang-format off
-    point_light_ =
-        {
-            { { 0.0f, 0.0f, 0.0f, 1.0f   } }, //position
-            { { 0.0f,-0.4f,-0.6f, 0.0f   } }, //spotdirection, spotexponent
-        };
-
-    directional_light_ =
-        {
-            { { 0.5f,-1.0f, 0.1f, 0.0f  } }, //position
-            { { 0.0f, 0.0f, 0.0f, 1.0f  } }, //spotdirection, spotexponent
-        };
-
-    // clang-format on
-
-    // Setup uniforms.
-    color_[0] = color_[1] = color_[2] = color_[3] = 1.0f;
-    uniforms_.setPtrs(&point_light_,
-                      color_,
-                      light_mtx_,
-                      &shadow_map_mtx_[ShadowMapRenderTargets::First][0],
-                      &shadow_map_mtx_[ShadowMapRenderTargets::Second][0],
-                      &shadow_map_mtx_[ShadowMapRenderTargets::Third][0],
-                      &shadow_map_mtx_[ShadowMapRenderTargets::Fourth][0]);
-    // uniforms_.submitConstUniforms();
-
-    // clang-format off
-    // Settings.
-    ShadowMapSettings smSettings[LightType::Count][DepthImpl::Count][SmImpl::Count] =
-    {
-        { //LightType::Spot
-
-            { //DepthImpl::InvZ
-
-                { //SmImpl::Hard
-                    10.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 10.0f, 1.0f, 20.0f, 1.0f         // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0035f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.0012f, 0.0f, 0.05f, 0.00001f   // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 500.0f, 1.0f, 1000.0f, 1.0f      // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::PCF
-                    10.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 10.0f, 1.0f, 20.0f, 1.0f         // m_depthValuePow
-                    , 1.0f, 1.0f, 99.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.007f, 0.0f, 0.01f, 0.00001f    // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 500.0f, 1.0f, 1000.0f, 1.0f      // m_customParam1
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::PCSS
-                    10.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 10.0f, 1.0f, 20.0f, 1.0f         // m_depthValuePow
-                    , 1.0f, 1.0f, 99.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.007f, 0.0f, 0.01f, 0.00001f    // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 500.0f, 1.0f, 1000.0f, 1.0f      // m_customParam1
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::VSM
-                    10.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 10.0f, 1.0f, 20.0f, 1.0f         // m_depthValuePow
-                    , 8.0f, 1.0f, 10.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.045f, 0.0f, 0.1f, 0.00001f     // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.02f, 0.0f, 0.04f, 0.00001f     // m_customParam0
-                    , 450.0f, 1.0f, 1000.0f, 1.0f      // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::VSM].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::VSM].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::VSM].get() //m_progPackInstanced
-                },
-                { //SmImpl::ESM
-                    10.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 10.0f, 1.0f, 20.0f, 1.0f         // m_depthValuePow
-                    , 3.0f, 1.0f, 10.0f, 0.01f         // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.02f, 0.0f, 0.3f, 0.00001f      // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 9000.0f, 1.0f, 15000.0f, 1.0f    // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackInstanced
-                }
-
-            },
-            { //DepthImpl::Linear
-
-                { //SmImpl::Hard
-                    10.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0025f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.0012f, 0.0f, 0.05f, 0.00001f   // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 500.0f, 1.0f, 1000.0f, 1.0f      // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::PCF
-                    10.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 99.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0025f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.001f, 0.0f, 0.05f,  0.00001f   // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 2000.0f, 1.0f, 2000.0f, 1.0f     // m_customParam1
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::PCSS
-                    10.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 99.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0025f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.001f, 0.0f, 0.05f,  0.00001f   // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 2000.0f, 1.0f, 2000.0f, 1.0f     // m_customParam1
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::VSM
-                    10.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.006f, 0.0f, 0.01f, 0.00001f    // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.02f, 0.0f, 0.1f, 0.00001f      // m_customParam0
-                    , 300.0f, 1.0f, 1500.0f, 1.0f      // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::VSM].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::VSM].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::VSM].get() //m_progPackInstanced
-                },
-                { //SmImpl::ESM
-                    10.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 0.01f         // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0055f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 2500.0f, 1.0f, 5000.0f, 1.0f     // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackInstanced
-                }
-
-            }
-
-        },
-        { //LightType::Point
-
-            { //DepthImpl::InvZ
-
-                { //SmImpl::Hard
-                    12.0f, 9.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 10.0f, 1.0f, 20.0f, 1.0f         // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.006f, 0.0f, 0.01f, 0.00001f    // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 50.0f, 1.0f, 300.0f, 1.0f        // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 0.25f, 0.0f, 2.0f, 0.001f        // m_xOffset
-                    , 0.25f, 0.0f, 2.0f, 0.001f        // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::PCF
-                    12.0f, 9.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 10.0f, 1.0f, 20.0f, 1.0f         // m_depthValuePow
-                    , 1.0f, 1.0f, 99.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.004f, 0.0f, 0.01f, 0.00001f    // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 50.0f, 1.0f, 300.0f, 1.0f        // m_customParam1
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.001f         // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.001f         // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::PCSS
-                    12.0f, 9.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 10.0f, 1.0f, 20.0f, 1.0f         // m_depthValuePow
-                    , 1.0f, 1.0f, 99.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.004f, 0.0f, 0.01f, 0.00001f    // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 50.0f, 1.0f, 300.0f, 1.0f        // m_customParam1
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.001f         // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.001f         // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::VSM
-                    12.0f, 9.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 10.0f, 1.0f, 20.0f, 1.0f         // m_depthValuePow
-                    , 8.0f, 1.0f, 10.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.055f, 0.0f, 0.1f, 0.00001f     // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.02f, 0.0f, 0.04f, 0.00001f     // m_customParam0
-                    , 450.0f, 1.0f, 900.0f, 1.0f       // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 0.25f, 0.0f, 2.0f, 0.001f        // m_xOffset
-                    , 0.25f, 0.0f, 2.0f, 0.001f        // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::VSM].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::VSM].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::VSM].get() //m_progPackInstanced
-                },
-                { //SmImpl::ESM
-                    12.0f, 9.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 10.0f, 1.0f, 20.0f, 1.0f         // m_depthValuePow
-                    , 3.0f, 1.0f, 10.0f, 0.01f         // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.035f, 0.0f, 0.1f, 0.00001f     // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 9000.0f, 1.0f, 15000.0f, 1.0f    // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 0.25f, 0.0f, 2.0f, 0.001f        // m_xOffset
-                    , 0.25f, 0.0f, 2.0f, 0.001f        // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackInstanced
-                }
-
-            },
-            { //DepthImpl::Linear
-
-                { //SmImpl::Hard
-                    12.0f, 9.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.003f, 0.0f, 0.01f, 0.00001f    // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 120.0f, 1.0f, 300.0f, 1.0f       // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 0.25f, 0.0f, 2.0f, 0.001f        // m_xOffset
-                    , 0.25f, 0.0f, 2.0f, 0.001f        // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::PCF
-                    12.0f, 9.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 99.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0035f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 120.0f, 1.0f, 300.0f, 1.0f       // m_customParam1
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.001f         // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.001f         // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::PCSS
-                    12.0f, 9.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 99.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0035f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 120.0f, 1.0f, 300.0f, 1.0f       // m_customParam1
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.001f         // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.001f         // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::VSM
-                    12.0f, 9.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 1.0f          // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.006f, 0.0f, 0.1f, 0.00001f     // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.02f, 0.0f, 0.1f, 0.00001f      // m_customParam0
-                    , 400.0f, 1.0f, 900.0f, 1.0f       // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 0.25f, 0.0f, 2.0f, 0.001f        // m_xOffset
-                    , 0.25f, 0.0f, 2.0f, 0.001f        // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::VSM].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::VSM].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::VSM].get() //m_progPackInstanced
-                },
-                { //SmImpl::ESM
-                    12.0f, 9.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 0.01f         // m_near
-                    , 250.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.007f, 0.0f, 0.01f, 0.00001f    // m_bias
-                    , 0.001f, 0.0f, 0.05f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 8000.0f, 1.0f, 15000.0f, 1.0f    // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 0.25f, 0.0f, 2.0f, 0.001f        // m_xOffset
-                    , 0.25f, 0.0f, 2.0f, 0.001f        // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackInstanced
-                }
-
-            }
-
-        },
-        { //LightType::Directional
-
-            { //DepthImpl::InvZ
-
-                { //SmImpl::Hard
-                    11.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 1.0f          // m_near
-                    , 550.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0012f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.001f, 0.0f, 0.04f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 200.0f, 1.0f, 400.0f, 1.0f       // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 0.2f, 0.0f, 1.0f, 0.01f          // m_xOffset
-                    , 0.2f, 0.0f, 1.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::PCF
-                    11.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 99.0f, 1.0f          // m_near
-                    , 550.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0012f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.001f, 0.0f, 0.04f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 200.0f, 1.0f, 400.0f, 1.0f       // m_customParam1
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::PCSS
-                    11.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 99.0f, 1.0f          // m_near
-                    , 550.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0012f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.001f, 0.0f, 0.04f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 200.0f, 1.0f, 400.0f, 1.0f       // m_customParam1
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::VSM
-                    11.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 1.0f          // m_near
-                    , 550.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.004f, 0.0f, 0.01f, 0.00001f    // m_bias
-                    , 0.001f, 0.0f, 0.04f, 0.00001f    // m_normalOffset
-                    , 0.02f, 0.0f, 0.04f, 0.00001f     // m_customParam0
-                    , 2500.0f, 1.0f, 5000.0f, 1.0f     // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 0.2f, 0.0f, 1.0f, 0.01f          // m_xOffset
-                    , 0.2f, 0.0f, 1.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::VSM].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::VSM].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::VSM].get() //m_progPackInstanced
-                },
-                { //SmImpl::ESM
-                    11.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 0.01f         // m_near
-                    , 550.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.004f, 0.0f, 0.01f, 0.00001f    // m_bias
-                    , 0.001f, 0.0f, 0.04f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 9500.0f, 1.0f, 15000.0f, 1.0f    // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 0.2f, 0.0f, 1.0f, 0.01f          // m_xOffset
-                    , 0.2f, 0.0f, 1.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA].get() //m_progPackInstanced
-                }
-
-            },
-            { //DepthImpl::Linear
-
-                { //SmImpl::Hard
-                    11.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 1.0f          // m_near
-                    , 550.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0012f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.001f, 0.0f, 0.04f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 500.0f, 1.0f, 1000.0f, 1.0f      // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 0.2f, 0.0f, 1.0f, 0.01f          // m_xOffset
-                    , 0.2f, 0.0f, 1.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::PCF
-                    11.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 99.0f, 1.0f          // m_near
-                    , 550.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0012f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.001f, 0.0f, 0.04f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 200.0f, 1.0f, 400.0f, 1.0f       // m_customParam1
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::PCSS
-                    11.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 99.0f, 1.0f          // m_near
-                    , 550.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.0012f, 0.0f, 0.01f, 0.00001f   // m_bias
-                    , 0.001f, 0.0f, 0.04f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 200.0f, 1.0f, 400.0f, 1.0f       // m_customParam1
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 8.0f, 1.0f           // m_yNum
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_xOffset
-                    , 1.0f, 0.0f, 3.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackInstanced
-                },
-                { //SmImpl::VSM
-                    11.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 1.0f          // m_near
-                    , 550.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.004f, 0.0f, 0.01f, 0.00001f    // m_bias
-                    , 0.001f, 0.0f, 0.04f, 0.00001f    // m_normalOffset
-                    , 0.02f, 0.0f, 0.04f, 0.00001f     // m_customParam0
-                    , 2500.0f, 1.0f, 5000.0f, 1.0f     // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 0.2f, 0.0f, 1.0f, 0.01f          // m_xOffset
-                    , 0.2f, 0.0f, 1.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::VSM].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::VSM].get() //m_progPackSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::VSM].get() //m_progPackInstanced
-                },
-                { //SmImpl::ESM
-                    11.0f, 7.0f, 12.0f, 1.0f         // m_sizePwrTwo
-                    , 1.0f, 1.0f, 20.0f, 1.0f          // m_depthValuePow
-                    , 1.0f, 1.0f, 10.0f, 0.01f         // m_near
-                    , 550.0f, 100.0f, 2000.0f, 50.0f   // m_far
-                    , 0.004f, 0.0f, 0.01f, 0.00001f    // m_bias
-                    , 0.001f, 0.0f, 0.04f, 0.00001f    // m_normalOffset
-                    , 0.7f, 0.0f, 1.0f, 0.01f          // m_customParam0
-                    , 9500.0f, 1.0f, 15000.0f, 1.0f    // m_customParam1
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_xNum
-                    , 2.0f, 0.0f, 4.0f, 1.0f           // m_yNum
-                    , 0.2f, 0.0f, 1.0f, 0.01f          // m_xOffset
-                    , 0.2f, 0.0f, 1.0f, 0.01f          // m_yOffset
-                    , true                             // m_doBlur
-                    , programs_.m_packDepth[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPack
-                    , programs_.m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA].get() //m_packDepthSkinned
-                    , programs_.m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA].get() //m_progPackInstanced
-                }
-
-            }
-        }
-    };
-    // clang-format on
-    bx::memCopy(sm_settings_, smSettings, sizeof(smSettings));
-
-    settings_.m_lightType = LightType::SpotLight;
-    settings_.m_depthImpl = DepthImpl::InvZ;
-    settings_.m_smImpl = SmImpl::Hard;
-    settings_.m_spotOuterAngle = 45.0f;
-    settings_.m_spotInnerAngle = 30.0f;
-    settings_.m_fovXAdjust = 0.0f;
-    settings_.m_fovYAdjust = 0.0f;
-    settings_.m_coverageSpotL = 90.0f;
-    const light::directional_shadowmap_params cascade_defaults{};
-    settings_.m_splitEnds[0] = cascade_defaults.split_1;
-    settings_.m_splitEnds[1] = cascade_defaults.split_2;
-    settings_.m_splitEnds[2] = cascade_defaults.split_3;
-    settings_.m_lastBorder = cascade_defaults.last_border;
-    settings_.m_numSplits = 4;
-    settings_.m_updateLights = true;
-    settings_.m_updateScene = true;
-    settings_.m_drawDepthBuffer = false;
-    settings_.m_showSmCoverage = false;
-    settings_.m_stencilPack = true;
-    settings_.m_stabilize = true;
-}
-
-auto shadowmap_generator::get_depth_type() const -> PackDepth::Enum
-{
-    PackDepth::Enum depthType = (SmImpl::VSM == settings_.m_smImpl) ? PackDepth::VSM : PackDepth::RGBA;
-    return depthType;
+    return settings_.impl == sm_impl::vsm ? pack_depth::vsm : pack_depth::rgba;
 }
 
 auto shadowmap_generator::get_rt_texture(uint8_t split) const -> bgfx::TextureHandle
@@ -1210,42 +381,73 @@ auto shadowmap_generator::get_rt_texture(uint8_t split) const -> bgfx::TextureHa
     return bgfx::getTexture(rt_shadow_map_[split]);
 }
 
-auto shadowmap_generator::get_depth_render_program(PackDepth::Enum depth) const -> gpu_program::ptr
+auto shadowmap_generator::get_depth_render_program() const -> gpu_program::ptr
 {
-    return programs_.m_drawDepth[depth];
+    const auto& program = resources_->get_programs().draw_depth;
+    program->set_wanted(true);
+    return program;
+}
+
+auto shadowmap_generator::pick_program(const shadow_programs::caster_programs& programs) const -> gpu_program&
+{
+    return *programs[size_t(settings_.depth)][size_t(get_packing())];
+}
+
+auto shadowmap_generator::get_sampling_params() const -> math::vec4
+{
+    return {0.0f, 0.0f, values_.filter_offset[0], values_.filter_offset[1]};
+}
+
+void shadowmap_generator::submit_values(const math::vec3& view_origin) const
+{
+    const auto& uniforms = resources_->get_uniforms();
+    const auto& values = values_;
+    gfx::set_uniform(uniforms.u_params0, math::vec4(0.0f, 0.0f, values.strength, float(settings_.cascade_count)));
+    gfx::set_uniform(uniforms.u_params1,
+                     math::vec4(values.bias, values.normal_offset, values.filter_params[0], values.filter_params[1]));
+    gfx::set_uniform(uniforms.u_params2,
+                     math::vec4(values.preview_power,
+                                values.shows_coverage ? 1.0f : 0.0f,
+                                values.texel_size,
+                                values.cascade_fade_start));
+    gfx::set_uniform(uniforms.u_sm_sampling_params, get_sampling_params());
+    gfx::set_uniform(uniforms.u_shadow_bias_params, values.bias_params);
+    gfx::set_uniform(uniforms.u_shadow_axis_u, values.axis_u);
+    gfx::set_uniform(uniforms.u_shadow_axis_v, values.axis_v);
+
+    // The stored matrices take offsets from origin_; the reading view's are from view_origin.
+    if(has_cascades())
+    {
+        gfx::set_uniform(uniforms.u_csm_far_distances, values.csm_far_distances);
+        gfx::set_uniform(uniforms.u_csm_texel_world, values.csm_texel_world);
+        for(uint8_t ii = 0; ii < ShadowMapRenderTargets::Count; ++ii)
+        {
+            gfx::set_uniform(uniforms.u_shadow_map_matrices[ii],
+                             shadow_matrix_for_view_origin(shadow_map_mtx_[ii], origin_, view_origin));
+        }
+        return;
+    }
+    gfx::set_uniform(uniforms.u_persp_texel_params, values.persp_texel_params);
+    gfx::set_uniform(uniforms.u_light_mtx, shadow_matrix_for_view_origin(light_mtx_, origin_, view_origin));
+    if(settings_.type == light_type::point)
+    {
+        for(uint8_t ii = 0; ii < TetrahedronFaces::Count; ++ii)
+        {
+            // Applied after u_lightMtx: a face's matrix holds no position.
+            gfx::set_uniform(uniforms.u_shadow_map_matrices[ii], math::make_mat4(shadow_map_mtx_[ii]));
+            gfx::set_uniform(uniforms.u_tetra_normals[ii], TETRAHEDRON_NORMALS[ii]);
+        }
+    }
 }
 
 void shadowmap_generator::submit_uniforms(uint8_t stage, uint8_t compare_stage, const math::vec3& view_origin) const
 {
-    if(!bgfx::isValid(tex_color_))
-    {
-        return;
-    }
-    // uniforms_.submitConstUniforms();
-    // uniforms_.submitPerFrameUniforms();
-    uniforms_.submitPerDrawUniforms();
-    // The stored matrices take offsets from origin_; the reading view's are from view_origin. A point light's face
-    // matrices follow u_lightMtx and hold no position.
-    if(view_origin != origin_)
-    {
-        if(LightType::DirectionalLight == settings_.m_lightType)
-        {
-            for(uint8_t ii = 0; ii < 4; ++ii)
-            {
-                const math::mat4 matrix = shadow_matrix_for_view_origin(shadow_map_mtx_[ii], origin_, view_origin);
-                uniforms_.submitShadowMapMtx(ii, math::value_ptr(matrix));
-            }
-        }
-        else
-        {
-            const math::mat4 matrix = shadow_matrix_for_view_origin(light_mtx_, origin_, view_origin);
-            uniforms_.submitLightMtx(math::value_ptr(matrix));
-        }
-    }
+    submit_values(view_origin);
 
+    const auto& uniforms = resources_->get_uniforms();
     // Depth maps hold raw float depth: point sampling (interpolated depth is neither of the
     // two surfaces it lies between) and clamped edges. Blurred VSM / ESM maps interpolate.
-    const bool filtered_map = (SmImpl::VSM == settings_.m_smImpl) || (SmImpl::ESM == settings_.m_smImpl);
+    const bool filtered_map = settings_.impl == sm_impl::vsm || settings_.impl == sm_impl::esm;
     const uint32_t sampler_flags = (filtered_map ? 0u : uint32_t(BGFX_SAMPLER_POINT)) | BGFX_SAMPLER_UVW_CLAMP;
     // Bilinear comparison: each fetch filters the results of the 2x2 texels around it.
     constexpr uint32_t compare_flags = BGFX_SAMPLER_COMPARE_LEQUAL | BGFX_SAMPLER_MIP_POINT | BGFX_SAMPLER_UVW_CLAMP;
@@ -1256,12 +458,15 @@ void shadowmap_generator::submit_uniforms(uint8_t stage, uint8_t compare_stage, 
             return;
         }
         const auto& atlas = shadow_atlas::get();
-        bgfx::setTexture(stage, shadow_map_[0], atlas.get_color_texture(), sampler_flags);
+        bgfx::setTexture(stage, uniforms.s_shadow_maps[0]->native_handle(), atlas.get_color_texture(), sampler_flags);
         if(compare_stage != no_compare_stage)
         {
-            bgfx::setTexture(compare_stage, shadow_depth_[0], atlas.get_depth_texture(), compare_flags);
+            bgfx::setTexture(compare_stage,
+                             uniforms.s_shadow_depths[0]->native_handle(),
+                             atlas.get_depth_texture(),
+                             compare_flags);
         }
-        bgfx::setUniform(shadow_atlas_rect_, atlas_rect_);
+        gfx::set_uniform(uniforms.u_shadow_atlas_rect, atlas_rect_);
         return;
     }
     // Every stage gets a map: the programs sample all of them (the directional ones every cascade), and WebGPU rejects
@@ -1277,7 +482,10 @@ void shadowmap_generator::submit_uniforms(uint8_t stage, uint8_t compare_stage, 
     };
     for(uint8_t ii = 0; ii < ShadowMapRenderTargets::Count; ++ii)
     {
-        bgfx::setTexture(stage + ii, shadow_map_[ii], bgfx::getTexture(get_map_target(ii)), sampler_flags);
+        bgfx::setTexture(stage + ii,
+                         uniforms.s_shadow_maps[ii]->native_handle(),
+                         bgfx::getTexture(get_map_target(ii)),
+                         sampler_flags);
     }
     if(filtered_map || compare_stage == no_compare_stage)
     {
@@ -1287,7 +495,7 @@ void shadowmap_generator::submit_uniforms(uint8_t stage, uint8_t compare_stage, 
     for(uint8_t ii = 0; ii < ShadowMapRenderTargets::Count; ++ii)
     {
         bgfx::setTexture(compare_stage + ii,
-                         shadow_depth_[ii],
+                         uniforms.s_shadow_depths[ii]->native_handle(),
                          bgfx::getTexture(get_map_target(ii), depth_attachment),
                          compare_flags);
     }
@@ -1323,7 +531,7 @@ auto shadowmap_generator::uses_shadow_atlas(const light& l) -> bool
 
 auto shadowmap_generator::make_atlas_request(const light& l, float importance) const -> shadow_atlas_request
 {
-    return {get_atlas_owner(), std::uint16_t(1u << uint32_t(convert(l.shadow_params.resolution))), importance};
+    return {get_atlas_owner(), get_map_size(l.shadow_params.resolution), importance};
 }
 
 auto shadowmap_generator::has_shadow_map() const -> bool
@@ -1353,14 +561,14 @@ auto shadowmap_generator::get_atlas_tile() const -> hpp::optional<shadow_atlas_t
 
 auto shadowmap_generator::has_linear_depth() const -> bool
 {
-    return settings_.m_depthImpl == DepthImpl::Linear;
+    return settings_.depth == sm_depth::linear;
 }
 
 auto shadowmap_generator::get_world_to_map(uint8_t face, const math::vec3& view_origin) const -> math::mat4
 {
     // The lighting pass: u_lightMtx for a spot light; u_shadowMapMtx<face> after u_lightMtx for a point light.
     const math::mat4 light_matrix = shadow_matrix_for_view_origin(light_mtx_, origin_, view_origin);
-    if(settings_.m_lightType != LightType::PointLight)
+    if(settings_.type != light_type::point)
     {
         return light_matrix;
     }
@@ -1392,148 +600,102 @@ void shadowmap_generator::update_atlas_tile()
     atlas_rect_[3] = float(tile->size) / atlas_size;
 }
 
-void shadowmap_generator::request_programs(const feature_limits& limits)
+void shadowmap_generator::read_light(const light& l)
 {
-    programs_.request(limits.soft_shadows, batch_collector::is_skinned_mesh_batching_enabled());
-}
+    const auto& params = l.shadow_params;
+    settings_.type = l.type;
+    settings_.impl = params.type;
+    settings_.depth = params.depth;
+    settings_.is_blurred = false;
 
-void shadowmap_generator::update(const camera& cam, const light& l, const math::transform& ltrans, bool is_active)
-{
-    if(!l.casts_shadows)
-    {
-        deinit_textures();
-        return;
-    }
-
-    bool recreateTextures = false;
-    recreateTextures |= !valid_;
-
-    valid_ = true;
-
-    const auto& pos = ltrans.get_position();
-    const auto& dir = ltrans.z_unit_axis();
-    point_light_.m_position.m_x = pos.x;
-    point_light_.m_position.m_y = pos.y;
-    point_light_.m_position.m_z = pos.z;
-
-    point_light_.m_spotDirectionInner.m_x = dir.x;
-    point_light_.m_spotDirectionInner.m_y = dir.y;
-    point_light_.m_spotDirectionInner.m_z = dir.z;
-
-    directional_light_.m_position.m_x = dir.x;
-    directional_light_.m_position.m_y = dir.y;
-    directional_light_.m_position.m_z = dir.z;
-
-    // A spot or point light's matrices take offsets from the light; the cascades set theirs from the camera below.
-    origin_ = pos;
-
-    auto last_settings = settings_;
-
-    settings_.m_lightType = convert(l.type);
-    settings_.m_smImpl = convert(l.shadow_params.type);
-    settings_.m_depthImpl = convert(l.shadow_params.depth);
-
-    settings_.m_showSmCoverage = l.shadow_params.show_coverage;
+    values_.strength = params.strength;
+    values_.bias = params.bias;
+    values_.normal_offset = params.normal_bias;
+    values_.bias_params[0] = params.slope_bias;
+    values_.preview_power = get_preview_power(l);
+    values_.shows_coverage = params.show_coverage;
 
     switch(l.type)
     {
         case light_type::spot:
-            settings_.m_spotOuterAngle = l.spot_data.get_outer_angle();
-            settings_.m_spotInnerAngle = l.spot_data.get_inner_angle();
-            settings_.m_coverageSpotL = settings_.m_spotOuterAngle;
+            settings_.far_plane = l.spot_data.range;
             break;
         case light_type::point:
-            settings_.m_stencilPack = l.point_shadow_params.stencil_pack;
-            settings_.m_fovXAdjust = l.point_shadow_params.fov_x_adjust;
-            settings_.m_fovYAdjust = l.point_shadow_params.fov_y_adjust;
-
+            settings_.far_plane = l.point_data.range;
+            settings_.is_stencil_packed = l.point_shadow_params.stencil_pack;
             break;
         default:
-            settings_.m_splitEnds[0] = l.directional_shadow_params.split_1;
-            settings_.m_splitEnds[1] = l.directional_shadow_params.split_2;
-            settings_.m_splitEnds[2] = l.directional_shadow_params.split_3;
-            settings_.m_lastBorder = l.directional_shadow_params.last_border;
-            settings_.m_numSplits = l.directional_shadow_params.num_splits;
-            settings_.m_stabilize = l.directional_shadow_params.stabilize;
-
+            settings_.far_plane = params.far_plane;
+            // A file may hold any count; the light has a map for each cascade it renders.
+            settings_.cascade_count = std::clamp(l.directional_shadow_params.num_splits,
+                                                 uint8_t(1),
+                                                 uint8_t(ShadowMapRenderTargets::Count));
             break;
     }
 
-#define SET_CLAMPED_VAL(x, val) x = val // math::clamp(val, x##Min, x##Max)
-
-    ShadowMapSettings* currentSmSettings =
-        &sm_settings_[settings_.m_lightType][settings_.m_depthImpl][settings_.m_smImpl];
-
-    SET_CLAMPED_VAL(currentSmSettings->m_sizePwrTwo, convert(l.shadow_params.resolution));
-    SET_CLAMPED_VAL(currentSmSettings->m_near, l.shadow_params.near_plane);
-    SET_CLAMPED_VAL(currentSmSettings->m_bias, l.shadow_params.bias);
-    SET_CLAMPED_VAL(currentSmSettings->m_normalOffset, l.shadow_params.normal_bias);
-
-    switch(l.shadow_params.type)
+    const auto set_filter = [this](float x_offset, float y_offset, float param = 0.0f, float depth_multiplier = 0.0f)
     {
-        case sm_impl::hard:
-            currentSmSettings->m_doBlur = false;
-
-            SET_CLAMPED_VAL(currentSmSettings->m_xOffset, 1);
-            SET_CLAMPED_VAL(currentSmSettings->m_yOffset, 1);
-            break;
+        values_.filter_offset[0] = x_offset;
+        values_.filter_offset[1] = y_offset;
+        values_.filter_params[0] = param;
+        values_.filter_params[1] = depth_multiplier;
+    };
+    switch(params.type)
+    {
         case sm_impl::pcf:
-            currentSmSettings->m_doBlur = false;
-            SET_CLAMPED_VAL(currentSmSettings->m_xOffset, l.shadow_params.pcf.x_offset);
-            SET_CLAMPED_VAL(currentSmSettings->m_yOffset, l.shadow_params.pcf.y_offset);
+            set_filter(params.pcf.x_offset, params.pcf.y_offset);
             break;
         case sm_impl::pcss:
-            currentSmSettings->m_doBlur = false;
-            SET_CLAMPED_VAL(currentSmSettings->m_xOffset, l.shadow_params.pcss.penumbra_x_offset);
-            SET_CLAMPED_VAL(currentSmSettings->m_yOffset, l.shadow_params.pcss.penumbra_y_offset);
+            set_filter(params.pcss.penumbra_x_offset, params.pcss.penumbra_y_offset);
             break;
         case sm_impl::vsm:
-            currentSmSettings->m_doBlur = l.shadow_params.vsm.do_blur;
-            SET_CLAMPED_VAL(currentSmSettings->m_customParam0, l.shadow_params.vsm.min_variance);
-            SET_CLAMPED_VAL(currentSmSettings->m_customParam1, l.shadow_params.vsm.depth_multiplier);
-            SET_CLAMPED_VAL(currentSmSettings->m_xOffset, l.shadow_params.vsm.blur_x_offset);
-            SET_CLAMPED_VAL(currentSmSettings->m_yOffset, l.shadow_params.vsm.blur_y_offset);
+            settings_.is_blurred = params.vsm.do_blur;
+            set_filter(params.vsm.blur_x_offset,
+                       params.vsm.blur_y_offset,
+                       params.vsm.min_variance,
+                       params.vsm.depth_multiplier);
             break;
         case sm_impl::esm:
-            currentSmSettings->m_doBlur = l.shadow_params.esm.do_blur;
-            SET_CLAMPED_VAL(currentSmSettings->m_customParam0, l.shadow_params.esm.hardness);
-            SET_CLAMPED_VAL(currentSmSettings->m_customParam1, l.shadow_params.esm.depth_multiplier);
-            SET_CLAMPED_VAL(currentSmSettings->m_xOffset, l.shadow_params.esm.blur_x_offset);
-            SET_CLAMPED_VAL(currentSmSettings->m_yOffset, l.shadow_params.esm.blur_y_offset);
+            settings_.is_blurred = params.esm.do_blur;
+            set_filter(params.esm.blur_x_offset,
+                       params.esm.blur_y_offset,
+                       params.esm.hardness,
+                       params.esm.depth_multiplier);
             break;
         default:
+            set_filter(1.0f, 1.0f);
             break;
     }
+}
 
-    switch(l.type)
+void shadowmap_generator::update(const camera& cam, const light& l, const math::transform& ltrans)
+{
+    direction_ = ltrans.z_unit_axis();
+    // A spot or point light's matrices take offsets from the light; the cascades set theirs from the camera.
+    origin_ = ltrans.get_position();
+
+    const shadow_map_settings last_settings = settings_;
+    read_light(l);
+    place_maps(l, last_settings);
+    values_.texel_size = 1.0f / float(current_shadow_map_size_);
+    switch(settings_.type)
     {
         case light_type::spot:
-            SET_CLAMPED_VAL(currentSmSettings->m_far, l.spot_data.range);
+            fit_spot_map(l);
             break;
         case light_type::point:
-            SET_CLAMPED_VAL(currentSmSettings->m_far, l.point_data.range);
+            fit_point_map(l);
             break;
         default:
-            SET_CLAMPED_VAL(currentSmSettings->m_far, l.shadow_params.far_plane);
+            fit_cascades(l, cam);
             break;
     }
+    update_bias_values();
+}
 
-    if(LightType::SpotLight == settings_.m_lightType)
-    {
-        point_light_.m_spotDirectionInner.m_inner = settings_.m_spotInnerAngle;
-    }
-
-    // Update render target size.
-    uint16_t shadowMapSize = 1 << uint32_t(currentSmSettings->m_sizePwrTwo);
-    recreateTextures |= current_shadow_map_size_ != shadowMapSize;
-    recreateTextures |= last_settings.m_smImpl != settings_.m_smImpl;
-    recreateTextures |= last_settings.m_numSplits != settings_.m_numSplits;
-    recreateTextures |= last_settings.m_lightType != settings_.m_lightType;
-    // The blur target exists only while the map is blurred.
-    const bool is_blurred =
-        (SmImpl::VSM == settings_.m_smImpl || SmImpl::ESM == settings_.m_smImpl) && currentSmSettings->m_doBlur;
-    recreateTextures |= is_blurred && !bgfx::isValid(rt_blur_);
-
+void shadowmap_generator::place_maps(const light& l, const shadow_map_settings& last_settings)
+{
+    const uint16_t size = get_map_size(l.shadow_params.resolution);
     const bool was_in_atlas = uses_atlas_;
     uses_atlas_ = uses_shadow_atlas(l);
     if(uses_atlas_)
@@ -1541,531 +703,245 @@ void shadowmap_generator::update(const camera& cam, const light& l, const math::
         // The map lives in the light's atlas tile, at the tile's edge (the request, or less while the atlas is full).
         destroy_own_maps();
         update_atlas_tile();
-        current_shadow_map_size_ = atlas_tile_ ? atlas_tile_->size : shadowMapSize;
-        recreateTextures = false;
+        current_shadow_map_size_ = atlas_tile_ ? atlas_tile_->size : size;
+        return;
     }
-    else if(was_in_atlas)
+    if(was_in_atlas)
     {
         shadow_atlas::get().release(get_atlas_owner());
         atlas_tile_.reset();
-        recreateTextures = true;
     }
-
-    if(recreateTextures)
+    // A light that starts to blur its map needs a target for it.
+    const bool needs_blur_target = settings_.is_blurred && !bgfx::isValid(rt_blur_);
+    const bool are_maps_kept = !was_in_atlas && !needs_blur_target && current_shadow_map_size_ == size &&
+                               last_settings.impl == settings_.impl && last_settings.type == settings_.type &&
+                               last_settings.cascade_count == settings_.cascade_count;
+    if(!are_maps_kept)
     {
-        current_shadow_map_size_ = shadowMapSize;
-        needs_clear_ = true;
-        invalidate_view_keys();
-
-        // Float depth (moments for VSM). The RGBA8 packing this replaced decoded with a
-        // systematic error of up to 2e-3 of the depth range (the 1/255 steps of UNORM8 against
-        // the 1/256 the packing assumes), which on a 2 * far deep directional map was metres
-        // of world depth, so every bias value was first a calibration of that error.
-        const bgfx::TextureFormat::Enum color_format =
-            (SmImpl::VSM == settings_.m_smImpl) ? bgfx::TextureFormat::RG32F : bgfx::TextureFormat::R32F;
-
-        if(bgfx::isValid(rt_shadow_map_[0]))
-        {
-            bgfx::destroy(rt_shadow_map_[0]);
-            rt_shadow_map_[0] = {bgfx::kInvalidHandle};
-        }
-
-        {
-            bgfx::TextureHandle fbtextures[] = {
-                bgfx::createTexture2D(current_shadow_map_size_,
-                                      current_shadow_map_size_,
-                                      false,
-                                      1,
-                                      color_format,
-                                      BGFX_TEXTURE_RT),
-                bgfx::createTexture2D(current_shadow_map_size_,
-                                      current_shadow_map_size_,
-                                      false,
-                                      1,
-                                      bgfx::TextureFormat::D24S8,
-                                      BGFX_TEXTURE_RT),
-            };
-            bgfx::Attachment attachments[2];
-            attachments[0].init(fbtextures[0], bgfx::Access::Write, 0, 1, 0, BGFX_ATTACHMENT_AUTO_GEN_MIPS);
-            attachments[1].init(fbtextures[1], bgfx::Access::Write, 0, 1, 0, BGFX_ATTACHMENT_NONE);
-
-            rt_shadow_map_[0] = bgfx::createFrameBuffer(BX_COUNTOF(attachments), attachments, true);
-        }
-
-        // Only directional lights have cascades. A spot light renders into map 0, and a point light
-        // packs its four tetrahedron faces into viewports of map 0.
-        const int map_count = (LightType::DirectionalLight == settings_.m_lightType) ? settings_.m_numSplits : 1;
-        {
-            for(uint8_t ii = 1; ii < ShadowMapRenderTargets::Count; ++ii)
-            {
-                if(bgfx::isValid(rt_shadow_map_[ii]))
-                {
-                    bgfx::destroy(rt_shadow_map_[ii]);
-                    rt_shadow_map_[ii] = {bgfx::kInvalidHandle};
-                }
-
-                if(ii < map_count)
-                {
-                    bgfx::TextureHandle fbtextures[] = {
-                        bgfx::createTexture2D(current_shadow_map_size_,
-                                              current_shadow_map_size_,
-                                              false,
-                                              1,
-                                              color_format,
-                                              BGFX_TEXTURE_RT),
-                        bgfx::createTexture2D(current_shadow_map_size_,
-                                              current_shadow_map_size_,
-                                              false,
-                                              1,
-                                              bgfx::TextureFormat::D24S8,
-                                              BGFX_TEXTURE_RT),
-                    };
-
-                    bgfx::Attachment attachments[2];
-                    attachments[0].init(fbtextures[0], bgfx::Access::Write, 0, 1, 0, BGFX_ATTACHMENT_AUTO_GEN_MIPS);
-                    attachments[1].init(fbtextures[1], bgfx::Access::Write, 0, 1, 0, BGFX_ATTACHMENT_NONE);
-                    
-                    rt_shadow_map_[ii] = bgfx::createFrameBuffer(BX_COUNTOF(attachments), attachments, true);
-                }
-            }
-        }
-
-        if(bgfx::isValid(rt_blur_))
-        {
-            bgfx::destroy(rt_blur_);
-            rt_blur_ = {bgfx::kInvalidHandle};
-        }
-
-        bool bVsmOrEsm = (SmImpl::VSM == settings_.m_smImpl) || (SmImpl::ESM == settings_.m_smImpl);
-
-        // Blur shadow map.
-        if(bVsmOrEsm && currentSmSettings->m_doBlur)
-        {
-            rt_blur_ = bgfx::createFrameBuffer(current_shadow_map_size_, current_shadow_map_size_, color_format);
-        }
-    }
-
-    float currentShadowMapSizef = float(int16_t(current_shadow_map_size_));
-
-    // Update uniforms.
-
-    uniforms_.m_shadowMapTexelSize = 1.0f / currentShadowMapSizef;
-    uniforms_.m_shadowMapBias = currentSmSettings->m_bias;
-    uniforms_.m_shadowMapOffset = currentSmSettings->m_normalOffset;
-    uniforms_.m_shadowBiasParams[0] = l.shadow_params.slope_bias;
-    uniforms_.m_shadowMapParam0 = currentSmSettings->m_customParam0;
-    uniforms_.m_shadowMapParam1 = currentSmSettings->m_customParam1;
-    uniforms_.m_depthValuePow = currentSmSettings->m_depthValuePow;
-    uniforms_.m_XNum = currentSmSettings->m_xNum;
-    uniforms_.m_YNum = currentSmSettings->m_yNum;
-    uniforms_.m_XOffset = currentSmSettings->m_xOffset;
-    uniforms_.m_YOffset = currentSmSettings->m_yOffset;
-    uniforms_.m_showSmCoverage = float(settings_.m_showSmCoverage);
-    uniforms_.m_numSplits = float(settings_.m_numSplits);
-    uniforms_.m_shadowStrength = l.shadow_params.strength;
-    uniforms_.m_lightPtr = (LightType::DirectionalLight == settings_.m_lightType) ? &directional_light_ : &point_light_;
-
-    uniforms_.m_cascadeFadeStart = get_cascade_fade_start(currentSmSettings->m_far, settings_.m_lastBorder);
-
-    // Compute transform matrices.
-    auto& lightView = light_view_;
-    auto& lightProj = light_proj_;
-    auto& lightFrustums = light_frustums_;
-    // A directional light's cascades less their edge band (nesting_frustums_).
-    float nesting_proj[max_cascade_count][16];
-    for(auto& projection : nesting_proj)
-    {
-        bx::mtxIdentity(projection);
-    }
-
-    float mtxYpr[TetrahedronFaces::Count][16];
-
-    // Spot / point lights render with perspective[..].render_proj and cull with its cull_proj
-    // (see light_projection). Directional cascades cull with the projections they render with.
-    light_projection perspective[ProjType::Count];
-    const bool is_linear_depth = DepthImpl::Linear == settings_.m_depthImpl;
-
-    if(LightType::SpotLight == settings_.m_lightType)
-    {
-        const float fovy = settings_.m_coverageSpotL;
-        const float aspect = 1.0f;
-        perspective[ProjType::Horizontal] =
-            make_light_projection(fovy, aspect, currentSmSettings->m_near, currentSmSettings->m_far, is_linear_depth);
-        bx::memCopy(lightProj[ProjType::Horizontal], perspective[ProjType::Horizontal].render_proj, sizeof(lightProj[0]));
-
-        // From the light itself (origin_), along its direction: the view holds no position.
-        bx::mtxLookAt(lightView[TetrahedronFaces::Green],
-                      bx::Vec3{0.0f, 0.0f, 0.0f},
-                      bx::load<bx::Vec3>(point_light_.m_spotDirectionInner.m_v));
-    }
-    else if(LightType::PointLight == settings_.m_lightType)
-    {
-        float ypr[TetrahedronFaces::Count][3] = {
-            {bx::toRad(0.0f), bx::toRad(27.36780516f), bx::toRad(0.0f)},
-            {bx::toRad(180.0f), bx::toRad(27.36780516f), bx::toRad(0.0f)},
-            {bx::toRad(-90.0f), bx::toRad(-27.36780516f), bx::toRad(0.0f)},
-            {bx::toRad(90.0f), bx::toRad(-27.36780516f), bx::toRad(0.0f)},
-        };
-
-        if(settings_.m_stencilPack)
-        {
-            const float fovx = 143.98570868f + 3.51f + settings_.m_fovXAdjust;
-            const float fovy = 125.26438968f + 9.85f + settings_.m_fovYAdjust;
-            const float aspect = bx::tan(bx::toRad(fovx * 0.5f)) / bx::tan(bx::toRad(fovy * 0.5f));
-
-            perspective[ProjType::Vertical] =
-                make_light_projection(fovx, aspect, currentSmSettings->m_near, currentSmSettings->m_far, is_linear_depth);
-            bx::memCopy(lightProj[ProjType::Vertical], perspective[ProjType::Vertical].render_proj, sizeof(lightProj[0]));
-
-            ypr[TetrahedronFaces::Green][2] = bx::toRad(180.0f);
-            ypr[TetrahedronFaces::Yellow][2] = bx::toRad(0.0f);
-            ypr[TetrahedronFaces::Blue][2] = bx::toRad(90.0f);
-            ypr[TetrahedronFaces::Red][2] = bx::toRad(-90.0f);
-        }
-
-        const float fovx = 143.98570868f + 7.8f + settings_.m_fovXAdjust;
-        const float fovy = 125.26438968f + 3.0f + settings_.m_fovYAdjust;
-        const float aspect = bx::tan(bx::toRad(fovx * 0.5f)) / bx::tan(bx::toRad(fovy * 0.5f));
-
-        perspective[ProjType::Horizontal] =
-            make_light_projection(fovy, aspect, currentSmSettings->m_near, currentSmSettings->m_far, is_linear_depth);
-        bx::memCopy(lightProj[ProjType::Horizontal], perspective[ProjType::Horizontal].render_proj, sizeof(lightProj[0]));
-
-        for(uint8_t ii = 0; ii < TetrahedronFaces::Count; ++ii)
-        {
-            float mtxTmp[16];
-            mtxYawPitchRoll(mtxTmp, ypr[ii][0], ypr[ii][1], ypr[ii][2]);
-
-            bx::mtxTranspose(mtxYpr[ii], mtxTmp);
-
-            // From the light itself (origin_): the face's view holds no position.
-            bx::memCopy(lightView[ii], mtxYpr[ii], 12 * sizeof(float));
-            lightView[ii][12] = 0.0f;
-            lightView[ii][13] = 0.0f;
-            lightView[ii][14] = 0.0f;
-            lightView[ii][15] = 1.0f;
-        }
-    }
-    else // LightType::DirectionalLight == m_settings.m_lightType
-    {
-        // ============================================================================
-        // Cascaded Shadow Map calculation (parallel-split shadow maps)
-        // ============================================================================
-
-        BX_ASSERT(max_cascade_count >= uint32_t(settings_.m_numSplits), "Error! Max num splits.");
-
-        // Light direction (normalized) - this is the direction the light travels
-        const bx::Vec3 lightDir = bx::normalize(bx::Vec3{
-            directional_light_.m_position.m_x,
-            directional_light_.m_position.m_y,
-            directional_light_.m_position.m_z
-        });
-
-        const bx::Vec3 lightEye = {0.0f, 0.0f, 0.0f};
-        const bx::Vec3 lightAt = lightDir;  // Look along light direction
-        
-        // Use +Y as default up vector, falling back to +Z if light is nearly vertical
-        bx::Vec3 upVec = {0.0f, 1.0f, 0.0f};
-        if(bx::abs(bx::dot(lightDir, upVec)) > 0.99f)
-        {
-            upVec = {0.0f, 0.0f, 1.0f};
-        }
-        
-        // All cascades share the same light view matrix (camera position independent)
-        bx::mtxLookAt(lightView[0], lightEye, lightAt, upVec);
-
-        // Create base orthographic projection (will be adjusted by crop matrices)
-        float mtxProj[16];
-        bx::mtxOrtho(mtxProj,
-                     -1.0f, 1.0f,    // left, right
-                     -1.0f, 1.0f,    // bottom, top
-                     -currentSmSettings->m_far,
-                     currentSmSettings->m_far,
-                     0.0f,
-                     false);
-
-        // The cascades take offsets from the camera position on a grid of CASCADE_ORIGIN_STEP (origin_): small numbers
-        // anywhere in the world, and a still map keeps its matrices (and its cache key) while the camera moves within a
-        // cell. The frustum corners come from the camera-relative inverse view, moved by the camera's place in the cell.
-        const glm::dvec3 camera_position(cam.get_position());
-        origin_ = math::vec3(glm::round(camera_position / CASCADE_ORIGIN_STEP) * CASCADE_ORIGIN_STEP);
-        math::mat4 view_inverse = cam.get_view_inverse_relative().get_matrix();
-        view_inverse[3] = math::vec4(cam.get_position() - origin_, 1.0f);
-        const float* mtxViewInv = math::value_ptr(view_inverse);
-        // The origin in light space, in double: the texel and depth snapping below is done in absolute light space, so
-        // the grids stay fixed to the world wherever the origin is.
-        const double origin_light[3] = {
-            double(origin_.x) * lightView[0][0] + double(origin_.y) * lightView[0][4] + double(origin_.z) * lightView[0][8],
-            double(origin_.x) * lightView[0][1] + double(origin_.y) * lightView[0][5] + double(origin_.z) * lightView[0][9],
-            double(origin_.x) * lightView[0][2] + double(origin_.y) * lightView[0][6] + double(origin_.z) * lightView[0][10]};
-
-        // Fixed sizes placed around the view (place_cascades): edges hold still while the camera moves or turns.
-        cascade_placement_input placement_input;
-        placement_input.near_plane = currentSmSettings->m_near;
-        placement_input.far_plane = currentSmSettings->m_far;
-        std::copy(std::begin(settings_.m_splitEnds), std::end(settings_.m_splitEnds), std::begin(placement_input.split_ends));
-        placement_input.fade_start = uniforms_.m_cascadeFadeStart;
-        placement_input.cascade_count = uint32_t(settings_.m_numSplits);
-        placement_input.fov_y_degrees = cam.get_fov();
-        placement_input.aspect = cam.get_aspect_ratio();
-        placement_input.map_size = current_shadow_map_size_;
-        placement_input.stabilize = settings_.m_stabilize;
-        bx::mtxMul(placement_input.camera_to_light, mtxViewInv, lightView[0]);
-        std::copy(std::begin(origin_light), std::end(origin_light), std::begin(placement_input.origin_light));
-        const cascade_placement placement = place_cascades(placement_input);
-
-        for(uint32_t ii = 0; ii < placement.count; ++ii)
-        {
-            const cascade_crop& crop = placement.crops[ii];
-            // The end of the cascade's slice: the shaders scale the filter by it and fade the last cascade toward it.
-            uniforms_.m_csmFarDistances[ii] = crop.split_far;
-            // One texel of this cascade in world units, the unit every bias is expressed in.
-            uniforms_.m_csmTexelWorld[ii] = crop.texel_world;
-
-            // The crop of the base projection: scale and offset across the map, depth range centred on the crop.
-            float mtxCrop[16];
-            bx::mtxIdentity(mtxCrop);
-            mtxCrop[0] = crop.scale;
-            mtxCrop[5] = crop.scale;
-            mtxCrop[12] = crop.offset[0];
-            mtxCrop[13] = crop.offset[1];
-            mtxCrop[14] = -crop.depth_center;
-            bx::mtxMul(lightProj[ii], mtxCrop, mtxProj);
-
-            // The crop less the band at its edges where the lighting leaves receivers to the next cascade: a caster
-            // held whole by it shadows no receiver of a farther cascade.
-            const float nesting_share = 1.0f - 2.0f * cascade_edge_band;
-            mtxCrop[0] = crop.scale / nesting_share;
-            mtxCrop[5] = crop.scale / nesting_share;
-            mtxCrop[12] = crop.offset[0] / nesting_share;
-            mtxCrop[13] = crop.offset[1] / nesting_share;
-            bx::mtxMul(nesting_proj[ii], mtxCrop, mtxProj);
-            nesting_margins_[ii] = 2.0f * cascade_edge_band * crop.half_size;
-            // Where the world's texel grid starts in the map: the casters' dither keeps to the world's texels with it.
-            cascade_dither_origins_[ii] = get_cascade_dither_origin(crop, origin_light, current_shadow_map_size_);
-        }
-    }
-
-    // Culling frustums of the perspective lights: always from the projection AS BUILT and with
-    // the depth convention it was built with - never from lightProj, whose depth rows linear
-    // depth has rescaled, and never assuming the backend's convention (the spot and the
-    // stencil-packed vertical faces are built for [0, 1] depth on every backend).
-    // The casters are culled in absolute world space: the views, which take offsets from origin_, move back by it.
-    const math::mat4 from_absolute = glm::translate(math::mat4(1.0f), -origin_);
-    const auto update_perspective_frustum = [&](uint8_t view, ProjType::Enum proj_type) -> void
-    {
-        const auto& projection = perspective[proj_type];
-        lightFrustums[view].update(math::make_mat4(lightView[view]) * from_absolute, math::make_mat4(projection.cull_proj));
-    };
-    if(LightType::SpotLight == settings_.m_lightType)
-    {
-        update_perspective_frustum(0, ProjType::Horizontal);
-    }
-    else if(LightType::PointLight == settings_.m_lightType)
-    {
-        const ProjType::Enum side_faces_proj = settings_.m_stencilPack ? ProjType::Vertical : ProjType::Horizontal;
-        update_perspective_frustum(TetrahedronFaces::Green, ProjType::Horizontal);
-        update_perspective_frustum(TetrahedronFaces::Yellow, ProjType::Horizontal);
-        update_perspective_frustum(TetrahedronFaces::Blue, side_faces_proj);
-        update_perspective_frustum(TetrahedronFaces::Red, side_faces_proj);
-    }
-    else // LightType::DirectionalLight == settings.m_lightType
-    {
-        const math::mat4 cascade_view = math::make_mat4(lightView[0]) * from_absolute;
-        for(uint8_t ii = 0; ii < max_cascade_count; ++ii)
-        {
-            lightFrustums[ii].update(cascade_view, math::make_mat4(lightProj[ii]));
-            nesting_frustums_[ii].update(cascade_view, math::make_mat4(nesting_proj[ii]));
-        }
-    }
-
-    update_bias_uniforms();
-
-    // Prepare for scene.
-    {
-        // Setup shadow mtx.
-        float mtxShadow[16];
-
-        const float ymul = -0.5f;
-        // A directional light's cascade depth runs from 0.5 at its light-side plane to 1 at the far one (a linear map's
-        // with the 0.5 the lighting adds): the lighting measures from it how far toward the sun the cascade holds
-        // casters, and leaves ground past that to the terrains' sun shadow map (fs_pbr_lighting.sh).
-        float zadd = (DepthImpl::Linear == settings_.m_depthImpl) ? 0.0f : 0.5f;
-
-        // clang-format off
-        const float mtxBias[16] =
-            {
-                0.5f, 0.0f, 0.0f, 0.0f,
-                0.0f, ymul, 0.0f, 0.0f,
-                0.0f, 0.0f, 0.5f, 0.0f,
-                0.5f, 0.5f, zadd, 1.0f,
-            };
-        // clang-format on
-
-        if(LightType::SpotLight == settings_.m_lightType)
-        {
-            float mtxTmp[16];
-            bx::mtxMul(mtxTmp, lightProj[ProjType::Horizontal], mtxBias);
-            bx::mtxMul(mtxShadow, lightView[0], mtxTmp); // lightViewProjBias
-        }
-        else if(LightType::PointLight == settings_.m_lightType)
-        {
-            const float s = -1.0f; // the texture's v runs down the light view's up axis
-            zadd = (DepthImpl::Linear == settings_.m_depthImpl) ? 0.0f : 0.5f;
-
-            // clang-format off
-            const float mtxCropBias[2][TetrahedronFaces::Count][16] =
-                {
-                    { // settings.m_stencilPack == false
-
-                     { // D3D: Green, OGL: Blue
-                      0.25f,    0.0f, 0.0f, 0.0f,
-                      0.0f, s*0.25f, 0.0f, 0.0f,
-                      0.0f,    0.0f, 0.5f, 0.0f,
-                      0.25f,   0.25f, zadd, 1.0f,
-                      },
-                     { // D3D: Yellow, OGL: Red
-                      0.25f,    0.0f, 0.0f, 0.0f,
-                      0.0f, s*0.25f, 0.0f, 0.0f,
-                      0.0f,    0.0f, 0.5f, 0.0f,
-                      0.75f,   0.25f, zadd, 1.0f,
-                      },
-                     { // D3D: Blue, OGL: Green
-                      0.25f,    0.0f, 0.0f, 0.0f,
-                      0.0f, s*0.25f, 0.0f, 0.0f,
-                      0.0f,    0.0f, 0.5f, 0.0f,
-                      0.25f,   0.75f, zadd, 1.0f,
-                      },
-                     { // D3D: Red, OGL: Yellow
-                         0.25f,    0.0f, 0.0f, 0.0f,
-                         0.0f, s*0.25f, 0.0f, 0.0f,
-                         0.0f,    0.0f, 0.5f, 0.0f,
-                         0.75f,   0.75f, zadd, 1.0f,
-                         },
-                     },
-                    { // settings.m_stencilPack == true
-
-                     { // D3D: Red, OGL: Blue
-                      0.25f,   0.0f, 0.0f, 0.0f,
-                      0.0f, s*0.5f, 0.0f, 0.0f,
-                      0.0f,   0.0f, 0.5f, 0.0f,
-                      0.25f,   0.5f, zadd, 1.0f,
-                      },
-                     { // D3D: Blue, OGL: Red
-                      0.25f,   0.0f, 0.0f, 0.0f,
-                      0.0f, s*0.5f, 0.0f, 0.0f,
-                      0.0f,   0.0f, 0.5f, 0.0f,
-                      0.75f,   0.5f, zadd, 1.0f,
-                      },
-                     { // D3D: Green, OGL: Green
-                      0.5f,    0.0f, 0.0f, 0.0f,
-                      0.0f, s*0.25f, 0.0f, 0.0f,
-                      0.0f,    0.0f, 0.5f, 0.0f,
-                      0.5f,   0.75f, zadd, 1.0f,
-                      },
-                     { // D3D: Yellow, OGL: Yellow
-                         0.5f,    0.0f, 0.0f, 0.0f,
-                         0.0f, s*0.25f, 0.0f, 0.0f,
-                         0.0f,    0.0f, 0.5f, 0.0f,
-                         0.5f,   0.25f, zadd, 1.0f,
-                         },
-                     }
-                };
-            // clang-format on
-
-            // clang-format off
-            // Use as: [stencilPack][tetrahedronFace]
-            static const uint8_t cropBiasIndices[2][4] =
-                {
-                 { 0, 1, 2, 3 }, // settings.m_stencilPack == false
-                 { 3, 2, 0, 1 }, // settings.m_stencilPack == true
-                 };
-            // clang-format on
-
-            for(uint8_t ii = 0; ii < TetrahedronFaces::Count; ++ii)
-            {
-                ProjType::Enum projType = (settings_.m_stencilPack) ? ProjType::Enum(ii > 1) : ProjType::Horizontal;
-                uint8_t biasIndex = cropBiasIndices[settings_.m_stencilPack][ii];
-
-                float mtxTmp[16];
-                bx::mtxMul(mtxTmp, mtxYpr[ii], lightProj[projType]);
-                bx::mtxMul(shadow_map_mtx_[ii],
-                           mtxTmp,
-                           mtxCropBias[settings_.m_stencilPack][biasIndex]); // mtxYprProjBias
-            }
-
-            // Receivers arrive as offsets from the light (origin_): the faces' matrices take them as they are.
-            bx::mtxIdentity(mtxShadow);
-        }
-        else // LightType::DirectionalLight == settings.m_lightType
-        {
-            // Use per-cascade light view matrices for improved cascade stability
-            for(uint8_t ii = 0; ii < settings_.m_numSplits; ++ii)
-            {
-                float mtxTmp[16];
-
-                bx::mtxMul(mtxTmp, lightProj[ii], mtxBias);
-                bx::mtxMul(shadow_map_mtx_[ii], lightView[0], mtxTmp); // lViewProjCropBias
-            }
-        }
-
-        if(LightType::DirectionalLight != settings_.m_lightType)
-        {
-            float tmp[16];
-            bx::mtxIdentity(tmp);
-
-            bx::mtxMul(light_mtx_, tmp, mtxShadow);
-        }
+        create_own_maps(size);
     }
 }
 
-void shadowmap_generator::update_bias_uniforms()
+void shadowmap_generator::create_own_maps(uint16_t size)
 {
-    // Stored depth = 0.5 * z_ndc + zadd (mtxBias), z_ndc = proj[10] * z + proj[14] for ortho and
-    // linear maps and proj[10] + proj[14] / z for perspective 1/z maps; the crop matrices of
-    // the cascades do not touch z. The shader turns a world-space bias into stored depth with
-    // these derivatives. +v of the map runs along +up of the light view when the texture
-    // origin is bottom-left (mtxBias ymul), along -up otherwise.
-    float* params = uniforms_.m_shadowBiasParams;
-    float* persp = uniforms_.m_perspTexelParams;
-    float* axis_u = uniforms_.m_shadowAxisU;
-    float* axis_v = uniforms_.m_shadowAxisV;
-    params[1] = params[2] = params[3] = 0.0f;
-    for(int ii = 0; ii < 4; ++ii)
+    destroy_own_maps();
+    invalidate_view_keys();
+    needs_clear_ = true;
+    current_shadow_map_size_ = size;
+
+    // Float depth (moments for VSM): a packed UNORM8 depth decodes with an error of metres on a deep directional map.
+    const auto color_format =
+        get_packing() == pack_depth::vsm ? bgfx::TextureFormat::RG32F : bgfx::TextureFormat::R32F;
+    for(uint8_t ii = 0; ii < get_map_count(); ++ii)
     {
-        persp[ii] = 0.0f;
-        axis_u[ii] = 0.0f;
-        axis_v[ii] = 0.0f;
+        rt_shadow_map_[ii] = create_map_target(size, color_format);
     }
-    const float v_sign = -1.0f;
+    if(settings_.is_blurred)
+    {
+        rt_blur_ = bgfx::createFrameBuffer(size, size, color_format);
+    }
+}
+
+auto shadowmap_generator::get_absolute_view(uint8_t view) const -> math::mat4
+{
+    return math::make_mat4(light_view_[view]) * glm::translate(math::mat4(1.0f), -origin_);
+}
+
+auto shadowmap_generator::get_projection(uint8_t view) const -> ProjType::Enum
+{
+    return uses_stencil_mask() && view >= TetrahedronFaces::Blue ? ProjType::Vertical : ProjType::Horizontal;
+}
+
+void shadowmap_generator::fit_spot_map(const light& l)
+{
+    const light_projection projection = make_light_projection(l.spot_data.get_outer_angle(),
+                                                              1.0f,
+                                                              l.shadow_params.near_plane,
+                                                              settings_.far_plane,
+                                                              has_linear_depth());
+    bx::memCopy(light_proj_[ProjType::Horizontal], projection.render_proj, sizeof(projection.render_proj));
+    // From the light itself (origin_), along its direction: the view holds no position.
+    bx::mtxLookAt(light_view_[0], bx::Vec3{0.0f, 0.0f, 0.0f}, bx::Vec3{direction_.x, direction_.y, direction_.z});
+    light_frustums_[0].update(get_absolute_view(0), math::make_mat4(projection.cull_proj));
+
+    float bias[16];
+    make_map_bias(bias, has_linear_depth());
+    float clip_to_map[16];
+    bx::mtxMul(clip_to_map, light_proj_[ProjType::Horizontal], bias);
+    bx::mtxMul(light_mtx_, light_view_[0], clip_to_map);
+}
+
+void shadowmap_generator::fit_point_map(const light& l)
+{
+    const auto& params = l.point_shadow_params;
+    light_projection projections[ProjType::Count];
+    const auto set_projection = [&](ProjType::Enum type, float fov, float aspect)
+    {
+        projections[type] = make_light_projection(fov,
+                                                  aspect,
+                                                  l.shadow_params.near_plane,
+                                                  settings_.far_plane,
+                                                  has_linear_depth());
+        bx::memCopy(light_proj_[type], projections[type].render_proj, sizeof(light_proj_[type]));
+    };
+    const float fov_x = 143.98570868f + 7.8f + params.fov_x_adjust;
+    const float fov_y = 125.26438968f + 3.0f + params.fov_y_adjust;
+    set_projection(ProjType::Horizontal, fov_y, get_view_aspect(fov_x, fov_y));
+    if(settings_.is_stencil_packed)
+    {
+        const float packed_fov_x = 143.98570868f + 3.51f + params.fov_x_adjust;
+        const float packed_fov_y = 125.26438968f + 9.85f + params.fov_y_adjust;
+        set_projection(ProjType::Vertical, packed_fov_x, get_view_aspect(packed_fov_x, packed_fov_y));
+    }
+
+    const auto& placements = settings_.is_stencil_packed ? PACKED_FACES : QUARTER_FACES;
+    for(uint8_t face = 0; face < TetrahedronFaces::Count; ++face)
+    {
+        const float* angles = TETRAHEDRON_ANGLES[face];
+        const float roll = settings_.is_stencil_packed ? angles[2] : 0.0f;
+        float rotation[16];
+        mtxYawPitchRoll(rotation, bx::toRad(angles[0]), bx::toRad(angles[1]), bx::toRad(roll));
+        // From the light itself (origin_): the face's view holds no position.
+        bx::mtxTranspose(light_view_[face], rotation);
+        const ProjType::Enum projection = get_projection(face);
+        light_frustums_[face].update(get_absolute_view(face), math::make_mat4(projections[projection].cull_proj));
+
+        float bias[16];
+        make_map_bias(bias, has_linear_depth(), placements[face]);
+        float view_proj[16];
+        bx::mtxMul(view_proj, light_view_[face], light_proj_[projection]);
+        bx::mtxMul(shadow_map_mtx_[face], view_proj, bias);
+    }
+    // Receivers arrive as offsets from the light (origin_): the faces' matrices take them as they are.
+    bx::mtxIdentity(light_mtx_);
+}
+
+void shadowmap_generator::fit_cascades(const light& l, const camera& cam)
+{
+    const auto& params = l.directional_shadow_params;
+    // Every cascade looks the same way, whatever the camera does; what it holds is in its projection. +Y is up, or +Z
+    // for a light that shines nearly straight down or up.
+    float(&light_view)[16] = light_view_[0];
+    const bx::Vec3 direction = bx::normalize(bx::Vec3{direction_.x, direction_.y, direction_.z});
+    bx::Vec3 up = {0.0f, 1.0f, 0.0f};
+    if(bx::abs(bx::dot(direction, up)) > 0.99f)
+    {
+        up = {0.0f, 0.0f, 1.0f};
+    }
+    bx::mtxLookAt(light_view, bx::Vec3{0.0f, 0.0f, 0.0f}, direction, up);
+
+    // The cascades take offsets from the camera position on a grid of CASCADE_ORIGIN_STEP (origin_): small numbers
+    // anywhere in the world, and a still map keeps its matrices (and its cache key) while the camera moves within a
+    // cell. The frustum corners come from the camera-relative inverse view, moved by the camera's place in the cell.
+    const glm::dvec3 camera_position(cam.get_position());
+    origin_ = math::vec3(glm::round(camera_position / CASCADE_ORIGIN_STEP) * CASCADE_ORIGIN_STEP);
+    math::mat4 view_inverse = cam.get_view_inverse_relative().get_matrix();
+    view_inverse[3] = math::vec4(cam.get_position() - origin_, 1.0f);
+    // The origin in light space, in double: the texel and depth snapping is done in absolute light space, so the grids
+    // stay fixed to the world wherever the origin is.
+    double origin_light[3] = {};
+    for(int axis = 0; axis < 3; ++axis)
+    {
+        origin_light[axis] = double(origin_.x) * light_view[axis] + double(origin_.y) * light_view[4 + axis] +
+                             double(origin_.z) * light_view[8 + axis];
+    }
+
+    values_.cascade_fade_start = get_cascade_fade_start(settings_.far_plane, params.last_border);
+    // Fixed sizes placed around the view (place_cascades): edges hold still while the camera moves or turns.
+    cascade_placement_input input;
+    input.near_plane = l.shadow_params.near_plane;
+    input.far_plane = settings_.far_plane;
+    input.split_ends[0] = params.split_1;
+    input.split_ends[1] = params.split_2;
+    input.split_ends[2] = params.split_3;
+    input.fade_start = values_.cascade_fade_start;
+    input.cascade_count = settings_.cascade_count;
+    input.fov_y_degrees = cam.get_fov();
+    input.aspect = cam.get_aspect_ratio();
+    input.map_size = current_shadow_map_size_;
+    input.stabilize = params.stabilize;
+    bx::mtxMul(input.camera_to_light, math::value_ptr(view_inverse), light_view);
+    std::copy(std::begin(origin_light), std::end(origin_light), std::begin(input.origin_light));
+    const cascade_placement placement = place_cascades(input);
+
+    // The projection the cascades are cropped from.
+    float base_proj[16];
+    bx::mtxOrtho(base_proj, -1.0f, 1.0f, -1.0f, 1.0f, -settings_.far_plane, settings_.far_plane, 0.0f, false);
+    // Its scale and offset across the map, less @p edge_band at each edge, and the depth range centred on the crop.
+    const auto crop_projection = [&](float* result, const cascade_crop& crop, float edge_band)
+    {
+        const float share = 1.0f - 2.0f * edge_band;
+        float crop_matrix[16];
+        bx::mtxIdentity(crop_matrix);
+        crop_matrix[0] = crop.scale / share;
+        crop_matrix[5] = crop.scale / share;
+        crop_matrix[12] = crop.offset[0] / share;
+        crop_matrix[13] = crop.offset[1] / share;
+        crop_matrix[14] = -crop.depth_center;
+        bx::mtxMul(result, crop_matrix, base_proj);
+    };
+    const math::mat4 absolute_view = get_absolute_view(0);
+    float bias[16];
+    make_map_bias(bias, has_linear_depth());
+    for(uint32_t ii = 0; ii < placement.count; ++ii)
+    {
+        const cascade_crop& crop = placement.crops[ii];
+        // The end of the cascade's slice: the shaders scale the filter by it and fade the last cascade toward it.
+        values_.csm_far_distances[ii] = crop.split_far;
+        // One texel of this cascade in world units, the unit every bias is expressed in.
+        values_.csm_texel_world[ii] = crop.texel_world;
+        // Where the world's texel grid starts in the map: the casters' dither keeps to the world's texels with it.
+        cascade_dither_origins_[ii] = get_cascade_dither_origin(crop, origin_light, current_shadow_map_size_);
+
+        crop_projection(light_proj_[ii], crop, 0.0f);
+        light_frustums_[ii].update(absolute_view, math::make_mat4(light_proj_[ii]));
+        // Less the band at its edges where the lighting leaves receivers to the next cascade: a caster held whole by
+        // the rest shadows no receiver of a farther cascade.
+        float nesting_proj[16];
+        crop_projection(nesting_proj, crop, cascade_edge_band);
+        nesting_frustums_[ii].update(absolute_view, math::make_mat4(nesting_proj));
+        nesting_margins_[ii] = 2.0f * cascade_edge_band * crop.half_size;
+
+        float clip_to_map[16];
+        bx::mtxMul(clip_to_map, light_proj_[ii], bias);
+        bx::mtxMul(shadow_map_mtx_[ii], light_view, clip_to_map);
+    }
+}
+
+void shadowmap_generator::update_bias_values()
+{
+    // Stored depth = 0.5 * z_ndc + a constant (make_map_bias), z_ndc = proj[10] * z + proj[14] for ortho and linear
+    // maps and proj[10] + proj[14] / z for perspective 1/z maps; the crop matrices of the cascades do not touch z. The
+    // shader turns a world-space bias into stored depth with these derivatives.
+    float* params = values_.bias_params;
+    params[1] = params[2] = params[3] = 0.0f;
+    std::fill(std::begin(values_.axis_u), std::end(values_.axis_u), 0.0f);
+    std::fill(std::begin(values_.axis_v), std::end(values_.axis_v), 0.0f);
     const auto set_axes = [&](const float* view)
     {
-        axis_u[0] = view[0];
-        axis_u[1] = view[4];
-        axis_u[2] = view[8];
-        axis_v[0] = v_sign * view[1];
-        axis_v[1] = v_sign * view[5];
-        axis_v[2] = v_sign * view[9];
+        // +v of the map runs down the light view's up axis.
+        for(int axis = 0; axis < 3; ++axis)
+        {
+            values_.axis_u[axis] = view[4 * axis];
+            values_.axis_v[axis] = -view[4 * axis + 1];
+        }
     };
-    const float map_size = float(current_shadow_map_size_);
-    if(LightType::DirectionalLight == settings_.m_lightType)
+    if(has_cascades())
     {
         params[1] = 0.5f * light_proj_[0][10];
         set_axes(light_view_[0]);
         return;
     }
-    for(int ii = 0; ii < 4; ++ii)
-    {
-        uniforms_.m_csmTexelWorld[ii] = 0.0f;
-    }
+    const float map_size = float(current_shadow_map_size_);
     const float* proj = light_proj_[ProjType::Horizontal];
     params[1] = 0.5f * proj[10];
     params[2] = -0.5f * proj[14];
     params[3] = params[2];
     // Map extent per unit distance along the light axis: 2 z / proj[0] wide, 2 z / proj[5] tall.
+    float* persp = values_.persp_texel_params;
     persp[1] = 2.0f / proj[0];
     persp[2] = 2.0f / proj[5];
-    if(LightType::SpotLight == settings_.m_lightType)
+    if(settings_.type == light_type::spot)
     {
         persp[0] = persp[2] / map_size;
         set_axes(light_view_[0]);
@@ -2075,34 +951,33 @@ void shadowmap_generator::update_bias_uniforms()
     // vertical faces use their own projection for the depth derivative. The axes stay zero:
     // the shader takes each face's receiver plane from its face matrix (omniPlaneGradient).
     persp[0] = persp[2] / (map_size * 0.5f);
-    if(settings_.m_stencilPack)
+    if(settings_.is_stencil_packed)
     {
         params[3] = -0.5f * light_proj_[ProjType::Vertical][14];
     }
 }
 
-void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models, const camera& cam, ::unravel::rendering::pipeline_stats* stats)
+void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
+                                              const camera& cam,
+                                              ::unravel::rendering::pipeline_stats* stats)
 {
     graph_camera_position_ = cam.get_position();
-    programs_.graph_materials.release_unused();
     if(uses_atlas_ && !atlas_tile_)
     {
         // Not even the smallest tile was free: the light shades unshadowed this frame (has_shadow_map).
         mark_resolved();
         return;
     }
-    ShadowMapSettings* currentSmSettings =
-        &sm_settings_[settings_.m_lightType][settings_.m_depthImpl][settings_.m_smImpl];
 
-    const bool is_directional = LightType::DirectionalLight == settings_.m_lightType;
+    const bool is_directional = has_cascades();
 
     // Work out what every view would draw, then render only the views whose content changed (shadow map caching): the
     // others keep last frame's content, untouched (no clear, no draws). Decided before any view is set up: a light
     // that renders nothing takes no views.
-    shadow_collection collection = prepare_shadow_casters(models, light_frustums_, currentSmSettings, &cam);
+    shadow_collection collection = prepare_shadow_casters(models, cam);
     if(!collection.reuse_all && is_directional)
     {
-        collect_shadow_casters(models, light_frustums_, currentSmSettings, &cam, caster_filter::all, collection, stats);
+        collect_shadow_casters(models, cam, caster_filter::all, collection, stats);
     }
     uint64_t view_keys[ShadowMapRenderTargets::Count] = {};
     const uint8_t render_views = collection.reuse_all ? uint8_t(0) : select_views_to_render(collection, view_keys);
@@ -2139,8 +1014,8 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
     const bool uses_static_copy = can_use_static_copy(collection);
     if(uses_static_copy)
     {
-        refresh_static_copy(models, currentSmSettings, cam, collection, stats);
-        collect_shadow_casters(models, light_frustums_, currentSmSettings, &cam, caster_filter::movers_only, collection, stats);
+        refresh_static_copy(models, cam, collection, stats);
+        collect_shadow_casters(models, cam, caster_filter::movers_only, collection, stats);
         if(stats != nullptr)
         {
             stats->shadow_maps_restored++;
@@ -2148,7 +1023,7 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
     }
     else if(!is_directional)
     {
-        collect_shadow_casters(models, light_frustums_, currentSmSettings, &cam, caster_filter::all, collection, stats);
+        collect_shadow_casters(models, cam, caster_filter::all, collection, stats);
     }
 
     // Views are taken only for what this light renders: a frame has a fixed number of them for all its lights.
@@ -2170,13 +1045,12 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
             submit_static_copy_restore(*views.ahead);
         }
     }
-    submit_shadow_casters(render_views, views, light_frustums_, currentSmSettings, collection, true, stats);
+    submit_shadow_casters(render_views, views, collection, true, stats);
     // A restored map holds its static copy's casters.
     needs_clear_ = collection.anything_collected || uses_static_copy;
     keep_view_keys(render_views, view_keys);
 
-    const bool is_blurred_type = SmImpl::VSM == settings_.m_smImpl || SmImpl::ESM == settings_.m_smImpl;
-    if(collection.anything_collected && is_blurred_type && currentSmSettings->m_doBlur)
+    if(collection.anything_collected && settings_.is_blurred)
     {
         blur_maps(render_views);
     }
@@ -2201,7 +1075,7 @@ void shadowmap_generator::keep_view_keys(uint8_t render_views, const uint64_t ke
 
 auto shadowmap_generator::has_passes_for_maps() const -> bool
 {
-    if(LightType::DirectionalLight == settings_.m_lightType)
+    if(has_cascades())
     {
         return gfx::render_pass::get_passes_left() >= SHADOW_MAX_LIGHT_PASSES;
     }
@@ -2211,7 +1085,7 @@ auto shadowmap_generator::has_passes_for_maps() const -> bool
 auto shadowmap_generator::take_map_views(uint8_t render_views, bool is_restored) const -> map_views
 {
     map_views views;
-    if(is_restored || LightType::PointLight == settings_.m_lightType)
+    if(is_restored || settings_.type == light_type::point)
     {
         views.ahead = gfx::render_pass("Shadowmap Pass 0").id;
     }
@@ -2227,7 +1101,7 @@ auto shadowmap_generator::take_map_views(uint8_t render_views, bool is_restored)
 
 auto shadowmap_generator::uses_stencil_mask() const -> bool
 {
-    return LightType::PointLight == settings_.m_lightType && settings_.m_stencilPack;
+    return settings_.type == light_type::point && settings_.is_stencil_packed;
 }
 
 void shadowmap_generator::begin_cascades(const map_views& views, uint8_t render_views) const
@@ -2250,8 +1124,8 @@ void shadowmap_generator::begin_cascades(const map_views& views, uint8_t render_
         bgfx::setViewClear(view,
                            BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH,
                            SHADOW_CLEAR_COLOR,
-                           clear_values_.clear_depth,
-                           clear_values_.clear_stencil);
+                           SHADOW_CLEAR_DEPTH,
+                           SHADOW_CLEAR_STENCIL);
         bgfx::touch(view);
     }
 }
@@ -2266,11 +1140,7 @@ void shadowmap_generator::begin_local_light_map(const map_views& views,
         // A spot light's map clears in its one draw view, which has the same target and rect: a view of its own for
         // the clear opens one more render pass per light.
         const bgfx::ViewId view = views.ahead.value_or(views.maps[0]);
-        bgfx::setViewClear(view,
-                           clear_flags,
-                           SHADOW_CLEAR_COLOR,
-                           clear_values_.clear_depth,
-                           clear_values_.clear_stencil);
+        bgfx::setViewClear(view, clear_flags, SHADOW_CLEAR_COLOR, SHADOW_CLEAR_DEPTH, SHADOW_CLEAR_STENCIL);
         bgfx::touch(view);
     }
     if(uses_stencil_mask())
@@ -2281,80 +1151,86 @@ void shadowmap_generator::begin_local_light_map(const map_views& views,
 
 void shadowmap_generator::blur_maps(uint8_t render_views) const
 {
+    const auto& uniforms = resources_->get_uniforms();
     const auto blur =
         [&](const char* name, bgfx::FrameBufferHandle from, bgfx::FrameBufferHandle to, gpu_program& program)
     {
         const gfx::render_pass pass(name);
         set_quad_view(pass.id, 0, 0, current_shadow_map_size_, to);
-        bgfx::setTexture(4, shadow_map_[0], bgfx::getTexture(from));
+        bgfx::setTexture(4, uniforms.s_shadow_maps[0]->native_handle(), bgfx::getTexture(from));
+        gfx::set_uniform(uniforms.u_sm_sampling_params, get_sampling_params());
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
-        screenSpaceQuad();
+        set_screen_triangle();
         program.begin();
         bgfx::submit(pass.id, program.native_handle());
         program.end();
     };
 
-    const PackDepth::Enum depth_type = get_depth_type();
-    const uint8_t map_count = LightType::DirectionalLight == settings_.m_lightType ? get_view_count() : uint8_t(1);
-    for(uint8_t ii = 0; ii < map_count; ++ii)
+    const auto& programs = resources_->get_programs();
+    const auto packing = size_t(get_packing());
+    for(uint8_t ii = 0; ii < get_map_count(); ++ii)
     {
         if((render_views & (1u << ii)) != 0u)
         {
-            blur(SHADOW_VERTICAL_BLUR_PASS_NAMES[ii], rt_shadow_map_[ii], rt_blur_, *programs_.m_vBlur[depth_type]);
-            blur(SHADOW_HORIZONTAL_BLUR_PASS_NAMES[ii], rt_blur_, rt_shadow_map_[ii], *programs_.m_hBlur[depth_type]);
+            blur(SHADOW_VERTICAL_BLUR_PASS_NAMES[ii],
+                 rt_shadow_map_[ii],
+                 rt_blur_,
+                 *programs.vertical_blur[packing]);
+            blur(SHADOW_HORIZONTAL_BLUR_PASS_NAMES[ii],
+                 rt_blur_,
+                 rt_shadow_map_[ii],
+                 *programs.horizontal_blur[packing]);
         }
     }
 }
 
 auto shadowmap_generator::get_nesting_frustums() const -> const math::frustum*
 {
-    return LightType::DirectionalLight == settings_.m_lightType ? nesting_frustums_ : nullptr;
+    return has_cascades() ? nesting_frustums_ : nullptr;
 }
 
 auto shadowmap_generator::get_view_count() const -> uint8_t
 {
-    if(LightType::SpotLight == settings_.m_lightType)
+    switch(settings_.type)
     {
-        return 1;
+        case light_type::spot:
+            return 1;
+        case light_type::point:
+            return TetrahedronFaces::Count;
+        default:
+            return settings_.cascade_count;
     }
-    if(LightType::PointLight == settings_.m_lightType)
-    {
-        return 4;
-    }
-    return uint8_t(settings_.m_numSplits);
 }
 
-auto shadowmap_generator::make_shadow_reach(const ShadowMapSettings* currentSmSettings, const camera* cam) const
-    -> shadow_reach
+auto shadowmap_generator::get_map_count() const -> uint8_t
+{
+    return has_cascades() ? settings_.cascade_count : uint8_t(1);
+}
+
+auto shadowmap_generator::make_shadow_reach(const camera& cam) const -> shadow_reach
 {
     // Directional lights only (see shadow_reach): a caster whose shadow cannot reach the view is dropped from every
     // cascade. Resolved once per pass over the casters - get_frustum() resolves lazily and the caster loops must not be
     // the one to trigger it.
     shadow_reach reach;
-    if(LightType::DirectionalLight == settings_.m_lightType && cam != nullptr)
+    if(has_cascades())
     {
-        reach.view_frustum = &cam->get_frustum();
-        reach.light_direction = math::vec3(directional_light_.m_position.m_x,
-                                           directional_light_.m_position.m_y,
-                                           directional_light_.m_position.m_z);
-        reach.max_distance = currentSmSettings->m_far;
+        reach.view_frustum = &cam.get_frustum();
+        reach.light_direction = direction_;
+        reach.max_distance = settings_.far_plane;
     }
     return reach;
 }
 
-auto shadowmap_generator::is_skinned_batching_enabled(const ShadowMapSettings* currentSmSettings) const -> bool
+auto shadowmap_generator::is_skinned_batching_enabled() const -> bool
 {
-    const gpu_program* skinned_instanced_prog =
-        resolve_skinned_instanced_pack_program(programs_, currentSmSettings->m_progPackSkinned);
-    return batch_collector::is_skinned_mesh_batching_enabled() && skinned_instanced_prog != nullptr &&
-           skinned_instanced_prog->is_valid();
+    return batch_collector::is_skinned_mesh_batching_enabled() &&
+           pick_program(resources_->get_programs().casters_skinned_instanced).is_valid();
 }
 
-auto shadowmap_generator::is_baked_animation_enabled(const ShadowMapSettings* currentSmSettings) const -> bool
+auto shadowmap_generator::is_baked_animation_enabled() const -> bool
 {
-    const gpu_program* baked_prog =
-        resolve_skinned_baked_instanced_pack_program(programs_, currentSmSettings->m_progPackSkinned);
-    return baked_prog != nullptr && baked_prog->is_valid();
+    return pick_program(resources_->get_programs().casters_baked_instanced).is_valid();
 }
 
 namespace
@@ -2374,16 +1250,14 @@ auto has_animated_shadow_mask(const model& mdl) -> bool
 }
 } // namespace
 
-auto shadowmap_generator::prepare_shadow_casters(const shadow_map_models_t& models,
-                                                 const math::frustum lightFrustums[ShadowMapRenderTargets::Count],
-                                                 const ShadowMapSettings* currentSmSettings,
-                                                 const camera* cam) -> shadow_collection
+auto shadowmap_generator::prepare_shadow_casters(const shadow_map_models_t& models, const camera& cam)
+    -> shadow_collection
 {
     shadow_collection collection;
     const uint64_t batching_bits = uint64_t(batch_collector::is_static_mesh_batching_enabled()) |
-                                   uint64_t(is_skinned_batching_enabled(currentSmSettings)) << 1u |
-                                   uint64_t(is_baked_animation_enabled(currentSmSettings)) << 2u;
-    compute_caster_facts(models, lightFrustums, make_shadow_reach(currentSmSettings, cam), cam, batching_bits, collection);
+                                   uint64_t(is_skinned_batching_enabled()) << 1u |
+                                   uint64_t(is_baked_animation_enabled()) << 2u;
+    compute_caster_facts(models, make_shadow_reach(cam), cam, batching_bits, collection);
     if(can_reuse_all_views(collection.casters_key))
     {
         collection.reuse_all = true;
@@ -2393,33 +1267,32 @@ auto shadowmap_generator::prepare_shadow_casters(const shadow_map_models_t& mode
 }
 
 void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models,
-                                               const math::frustum lightFrustums[ShadowMapRenderTargets::Count],
                                                const shadow_reach& reach,
-                                               const camera* cam,
+                                               const camera& cam,
                                                uint64_t batching_bits,
                                                shadow_collection& collection)
 {
-    const uint8_t drawNum = get_view_count();
+    const uint8_t view_count = get_view_count();
     const math::frustum* nesting_frustums = get_nesting_frustums();
     const uint64_t frame = gfx::get_render_frame();
     uint64_t key = mix_key(batching_bits, models.size());
     uint64_t static_key = 0;
-    for(uint8_t ii = 0; ii < drawNum; ++ii)
+    for(uint8_t ii = 0; ii < view_count; ++ii)
     {
         const uint64_t settings_key = compute_view_settings_key(ii);
         key = mix_key(key, settings_key);
         static_key = mix_key(static_key, settings_key);
     }
     // The reach test follows the camera. Unjittered: the jitter moves the frustum every frame by less than a pixel.
-    if(reach.view_frustum != nullptr && cam != nullptr)
+    if(reach.view_frustum != nullptr)
     {
-        const math::mat4 view_projection = cam->get_view_projection_unjittered();
+        const math::mat4 view_projection = cam.get_view_projection_unjittered();
         key = mix_floats(key, math::value_ptr(view_projection), 16);
     }
     // Mixes @p value into the content hash of every view of @p view_mask.
     const auto mix_into_views = [&](uint8_t view_mask, uint64_t value)
     {
-        for(uint8_t ii = 0; ii < drawNum; ++ii)
+        for(uint8_t ii = 0; ii < view_count; ++ii)
         {
             if((view_mask & (1u << ii)) != 0u)
             {
@@ -2446,10 +1319,11 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
         // (model_component::get_submit_extras); the world bounds are always valid. It also carries the nested-cascade
         // rule: the mask ENDS at the first cascade that fully contains the model, so the loops that walk its bits
         // need no break of their own.
-        facts.view_mask = compute_shadow_view_mask(lightFrustums, drawNum, element.world_bounds, nesting_frustums, reach);
+        facts.view_mask =
+            compute_shadow_view_mask(light_frustums_, view_count, element.world_bounds, nesting_frustums, reach);
         // A model too small in the camera's view to be drawn casts no shadow either.
-        if(facts.view_mask != 0u && cam != nullptr && element.instances == nullptr && element.geometry == nullptr &&
-           element.entity.get<model_component>().get_drawn_model().is_too_small_on_screen(element.world_bounds, *cam))
+        if(facts.view_mask != 0u && element.instances == nullptr && element.geometry == nullptr &&
+           element.entity.get<model_component>().get_drawn_model().is_too_small_on_screen(element.world_bounds, cam))
         {
             facts.view_mask = 0u;
         }
@@ -2484,8 +1358,9 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
             // LOD is resolved HERE rather than carried in the caster list: the list is cached across frames
             // (deferred::refresh_shadow_casters) while the LOD follows the camera, and a caster the light rejected
             // never needs one.
-            facts.lod_index =
-                cam != nullptr ? model.compute_lod_index(element.world_bounds, *cam, ::unravel::rendering::pipeline::get_shadow_lod_bias()) : 0;
+            facts.lod_index = model.compute_lod_index(element.world_bounds,
+                                                      cam,
+                                                      ::unravel::rendering::pipeline::get_shadow_lod_bias());
             // Never waits for a mesh still loading: the mesh arriving changes the hash.
             const auto lod_mesh = model.get_lod(facts.lod_index).try_get();
             facts.content_hash = mix_key(facts.content_hash, facts.lod_index);
@@ -2514,40 +1389,21 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
 }
 
 void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& models,
-                                                 const math::frustum lightFrustums[ShadowMapRenderTargets::Count],
-                                                 ShadowMapSettings* currentSmSettings,
-                                                 const camera* cam,
+                                                 const camera& cam,
                                                  caster_filter filter,
                                                  shadow_collection& collection,
                                                  ::unravel::rendering::pipeline_stats* stats)
 {
-    const uint8_t drawNum = get_view_count();
-
-    // Resize and clear batch collectors for each cascade/view
-    cascade_batch_collectors_.resize(drawNum);
-    for (auto& collector : cascade_batch_collectors_)
-    {
-        collector.clear();
-    }
-    cascade_skinned_batch_collectors_.resize(drawNum);
-    for(auto& collector : cascade_skinned_batch_collectors_)
-    {
-        collector.clear();
-    }
-    cascade_runs_.resize(drawNum);
-    for(auto& runs : cascade_runs_)
-    {
-        runs.clear();
-    }
-    individual_casters_.clear();
-    geometry_casters_.clear();
+    const uint8_t view_count = get_view_count();
+    auto& casters = resources_->get_casters();
+    casters.clear();
     collection.anything_collected = false;
     collection.has_static_batches = false;
     collection.has_skinned_batches = false;
     collection.has_runs = false;
 
     const bool static_batching_enabled = batch_collector::is_static_mesh_batching_enabled();
-    const bool skinned_batching_enabled = is_skinned_batching_enabled(currentSmSettings);
+    const bool skinned_batching_enabled = is_skinned_batching_enabled();
     auto& skinning_palettes = engine::context().get_cached<renderer>().get_skinning_palettes();
     // Mesh particles are instanced whatever the project's batching setting: they have no other path.
     bool has_instanced_casters = false;
@@ -2561,7 +1417,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
     // every caster in every cascade it touches. For point/spot lights, faces cover
     // different directions, so an object must be rendered to ALL faces where it is visible.
     const math::frustum* nesting_frustums = get_nesting_frustums();
-    const shadow_reach reach = make_shadow_reach(currentSmSettings, cam);
+    const shadow_reach reach = make_shadow_reach(cam);
     const uint64_t frame = gfx::get_render_frame();
 
     for(size_t caster_index = 0; caster_index < models.size(); ++caster_index)
@@ -2588,8 +1444,8 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
 
         if(element.instances != nullptr)
         {
-            bool collected = element.instances->collect_mesh_shadow_instances(cascade_batch_collectors_, view_mask);
-            if(element.instances->collect_mesh_shadow_runs(cascade_runs_, view_mask))
+            bool collected = element.instances->collect_mesh_shadow_instances(casters.batches, view_mask);
+            if(element.instances->collect_mesh_shadow_runs(casters.runs, view_mask))
             {
                 collected = true;
                 collection.has_runs = true;
@@ -2608,7 +1464,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
         if(element.geometry != nullptr)
         {
             // Drawn by submit_shadow_casters, into the views that render.
-            geometry_casters_.push_back({element.geometry, view_mask});
+            casters.geometry.push_back({element.geometry, view_mask});
             collection.anything_collected = true;
             continue;
         }
@@ -2646,8 +1502,8 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
                                                         model_comp.get_skinning_pose_stamp(),
                                                         0,
                                                         model_comp.get_skinning_changes());
-            const bool collected = model.submit_for_skinned_shadow_batching_cascaded(cascade_skinned_batch_collectors_,
-                                                                                     drawNum,
+            const bool collected = model.submit_for_skinned_shadow_batching_cascaded(casters.skinned_batches,
+                                                                                     view_count,
                                                                                      view_mask,
                                                                                      reach,
                                                                                      world_transform,
@@ -2655,7 +1511,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
                                                                                      skinning_matrices,
                                                                                      rows.current,
                                                                                      lod_index,
-                                                                                     lightFrustums,
+                                                                                     light_frustums_,
                                                                                      nesting_frustums,
                                                                                      extras);
             if(collected)
@@ -2679,15 +1535,15 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
             // The reach test repeats per submesh inside: a scene authored as ONE model with
             // many submeshes passes the model-level test trivially (its bounds contain the
             // camera), so that is the only granularity at which it can reject anything.
-            const bool collected = model.submit_for_shadow_batching_cascaded(cascade_batch_collectors_,
-                                                                      drawNum,
+            const bool collected = model.submit_for_shadow_batching_cascaded(casters.batches,
+                                                                      view_count,
                                                                       view_mask,
                                                                       reach,
                                                                       world_transform,
                                                                       submesh_transforms,
                                                                       lod_index,
                                                                       0.0f,
-                                                                      lightFrustums,
+                                                                      light_frustums_,
                                                                       nesting_frustums,
                                                                       extras);
             if(collected)
@@ -2707,7 +1563,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
         // The individual path is drawn by submit_shadow_casters, into the views that render.
         model_comp.set_last_render_frame(frame);
         facts.is_marked = true;
-        individual_casters_.push_back({&element, lod_index, view_mask, batch_skinned});
+        casters.individuals.push_back({&element, lod_index, view_mask, batch_skinned});
         collection.anything_collected = true;
     }
 
@@ -2716,12 +1572,11 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
     // what was collected into it.
     if(nesting_frustums != nullptr)
     {
-        for(uint8_t ii = 0; ii < drawNum; ++ii)
+        for(uint8_t ii = 0; ii < view_count; ++ii)
         {
-            collection.view_hashes[ii] =
-                mix_key(collection.view_hashes[ii], cascade_batch_collectors_[ii].get_content_hash());
-            collection.view_hashes[ii] =
-                mix_key(collection.view_hashes[ii], cascade_skinned_batch_collectors_[ii].get_content_hash());
+            const uint64_t batches_hash = casters.batches[ii].get_content_hash();
+            const uint64_t skinned_hash = casters.skinned_batches[ii].get_content_hash();
+            collection.view_hashes[ii] = mix_key(mix_key(collection.view_hashes[ii], batches_hash), skinned_hash);
         }
     }
 }
@@ -2759,21 +1614,17 @@ auto shadowmap_generator::compute_view_settings_key(uint8_t view) const -> uint6
 {
     uint64_t key = mix_key(get_cached_maps_epoch(), current_shadow_map_size_);
     key = mix_key(key,
-                  uint64_t(settings_.m_lightType) | uint64_t(settings_.m_depthImpl) << 8u |
-                      uint64_t(settings_.m_smImpl) << 16u | uint64_t(settings_.m_stencilPack) << 24u);
+                  uint64_t(settings_.type) | uint64_t(settings_.depth) << 8u | uint64_t(settings_.impl) << 16u |
+                      uint64_t(settings_.is_stencil_packed) << 24u);
     // VSM and ESM blur the map once it rendered: the blur is part of what the map holds.
-    const ShadowMapSettings& sm_settings = sm_settings_[settings_.m_lightType][settings_.m_depthImpl][settings_.m_smImpl];
-    if(sm_settings.m_doBlur)
+    if(settings_.is_blurred)
     {
-        const float blur_offsets[] = {sm_settings.m_xOffset, sm_settings.m_yOffset};
-        key = mix_floats(mix_key(key, 1), blur_offsets, 2);
+        key = mix_floats(mix_key(key, 1), values_.filter_offset, 2);
     }
-    // The matrices the view renders with (generate_shadowmaps' setViewTransform).
-    const bool is_directional = LightType::DirectionalLight == settings_.m_lightType;
-    const bool is_vertical_face = uses_stencil_mask() && view >= TetrahedronFaces::Blue;
+    // The matrices the view renders with.
+    const bool is_directional = has_cascades();
     const float* view_matrix = light_view_[is_directional ? 0 : view];
-    const float* proj_matrix =
-        is_directional ? light_proj_[view] : light_proj_[is_vertical_face ? ProjType::Vertical : ProjType::Horizontal];
+    const float* proj_matrix = light_proj_[is_directional ? view : uint8_t(get_projection(view))];
     key = mix_floats(key, view_matrix, 16);
     key = mix_floats(key, proj_matrix, 16);
     // The matrices take offsets from origin_: a light that moves keeps its view and changes its origin.
@@ -2801,7 +1652,7 @@ auto shadowmap_generator::select_views_to_render(const shadow_collection& collec
         }
     }
     // A local light's faces share one clear, and the stencil-packed faces overlap: they render together.
-    if(LightType::DirectionalLight != settings_.m_lightType && views != 0u)
+    if(!has_cascades() && views != 0u)
     {
         views = uint8_t((1u << view_count) - 1u);
     }
@@ -2811,12 +1662,11 @@ auto shadowmap_generator::select_views_to_render(const shadow_collection& collec
 auto shadowmap_generator::can_use_static_copy(const shadow_collection& collection) const -> bool
 {
     // The restore rebuilds the atlas colour from the device depth, which only the projected depth (InvZ) stores as is.
-    return is_map_caching_enabled() && uses_atlas_ && settings_.m_depthImpl == DepthImpl::InvZ && collection.has_movers &&
+    return is_map_caching_enabled() && uses_atlas_ && !has_linear_depth() && collection.has_movers &&
            collection.static_caster_count >= STATIC_COPY_MIN_CASTERS;
 }
 
 void shadowmap_generator::refresh_static_copy(const shadow_map_models_t& models,
-                                              ShadowMapSettings* currentSmSettings,
                                               const camera& cam,
                                               shadow_collection& collection,
                                               ::unravel::rendering::pipeline_stats* stats)
@@ -2835,8 +1685,8 @@ void shadowmap_generator::refresh_static_copy(const shadow_map_models_t& models,
     const map_views views = take_map_views(all_views, false);
     begin_local_light_map(views, target, BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL);
 
-    collect_shadow_casters(models, light_frustums_, currentSmSettings, &cam, caster_filter::static_only, collection, stats);
-    submit_shadow_casters(all_views, views, light_frustums_, currentSmSettings, collection, false, stats);
+    collect_shadow_casters(models, cam, caster_filter::static_only, collection, stats);
+    submit_shadow_casters(all_views, views, collection, false, stats);
 
     static_copy_key_ = collection.static_key;
     static_copy_generation_ = generation;
@@ -2860,13 +1710,13 @@ void shadowmap_generator::set_local_light_views(const map_views& views, bgfx::Fr
         gfx::set_view_origin(maps[ii], math::value_ptr(origin_));
         bgfx::setViewFrameBuffer(maps[ii], target);
     }
-    if(LightType::SpotLight == settings_.m_lightType)
+    if(settings_.type == light_type::spot)
     {
         bgfx::setViewRect(maps[0], map_x, map_y, f, f);
         bgfx::setViewTransform(maps[0], light_view_[0], light_proj_[ProjType::Horizontal]);
         return;
     }
-    if(settings_.m_stencilPack)
+    if(settings_.is_stencil_packed)
     {
         bgfx::setViewRect(maps[0], map_x, map_y, f, h);
         bgfx::setViewRect(maps[1], map_x, uint16_t(map_y + h), f, h);
@@ -2880,12 +1730,10 @@ void shadowmap_generator::set_local_light_views(const map_views& views, bgfx::Fr
         bgfx::setViewRect(maps[2], map_x, uint16_t(map_y + h), h, h);
         bgfx::setViewRect(maps[3], uint16_t(map_x + h), uint16_t(map_y + h), h, h);
     }
-    // The stencil-packed vertical faces (blue, red) use their own projection.
-    const ProjType::Enum vertical = settings_.m_stencilPack ? ProjType::Vertical : ProjType::Horizontal;
-    bgfx::setViewTransform(maps[0], light_view_[TetrahedronFaces::Green], light_proj_[ProjType::Horizontal]);
-    bgfx::setViewTransform(maps[1], light_view_[TetrahedronFaces::Yellow], light_proj_[ProjType::Horizontal]);
-    bgfx::setViewTransform(maps[2], light_view_[TetrahedronFaces::Blue], light_proj_[vertical]);
-    bgfx::setViewTransform(maps[3], light_view_[TetrahedronFaces::Red], light_proj_[vertical]);
+    for(uint8_t face = 0; face < TetrahedronFaces::Count; ++face)
+    {
+        bgfx::setViewTransform(maps[face], light_view_[face], light_proj_[get_projection(face)]);
+    }
 }
 
 void shadowmap_generator::submit_stencil_mask(bgfx::ViewId view) const
@@ -2933,67 +1781,60 @@ void shadowmap_generator::submit_stencil_mask(bgfx::ViewId view) const
                      BGFX_STENCIL_OP_PASS_Z_REPLACE);
     bgfx::setVertexBuffer(0, &vb);
 
-    programs_.m_black->begin();
-    bgfx::submit(view, programs_.m_black->native_handle());
-    programs_.m_black->end();
+    auto& program = *resources_->get_programs().stencil_mask;
+    program.begin();
+    bgfx::submit(view, program.native_handle());
+    program.end();
 }
 
 void shadowmap_generator::submit_static_copy_restore(bgfx::ViewId view) const
 {
     // The atlas colour stores ndc z * 0.5 + 0.5 and the device depth is ndc z (clip depth runs 0..1 on every
     // backend): the restore writes colour * 2 - 1 as depth.
-    const float params[4] = {0.5f, 0.5f, 0.0f, 0.0f};
-    bgfx::setUniform(restore_params_, params);
+    const auto& uniforms = resources_->get_uniforms();
+    gfx::set_uniform(uniforms.u_restore_params, math::vec4(0.5f, 0.5f, 0.0f, 0.0f));
     bgfx::setTexture(0,
-                     static_depth_sampler_,
+                     uniforms.s_static_depth->native_handle(),
                      shadow_atlas::get().get_static_depth_texture(),
                      BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
     bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_ALWAYS);
-    screenSpaceQuad();
-    programs_.m_restore->begin();
-    bgfx::submit(view, programs_.m_restore->native_handle());
-    programs_.m_restore->end();
+    set_screen_triangle();
+    auto& program = *resources_->get_programs().restore;
+    program.begin();
+    bgfx::submit(view, program.native_handle());
+    program.end();
 }
 
-auto shadowmap_generator::get_face_render_state(uint8_t face, bool writes_color) const -> RenderState
+auto shadowmap_generator::get_caster_state(uint8_t view, bool writes_color) const -> caster_render_state
 {
-    uint8_t index = RenderState::ShadowMap_PackDepth;
+    caster_render_state result;
+    result.state = writes_color ? SHADOW_CASTER_STATE
+                                : SHADOW_CASTER_STATE & ~(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
     if(uses_stencil_mask())
     {
-        index = uint8_t((face < 2) ? RenderState::ShadowMap_PackDepthHoriz : RenderState::ShadowMap_PackDepthVert);
+        const uint32_t reference = get_projection(view) == ProjType::Horizontal ? 1u : 0u;
+        result.stencil = SHADOW_FACE_STENCIL | BGFX_STENCIL_FUNC_REF(reference);
     }
-    RenderState state = render_states[index];
-    if(!writes_color)
-    {
-        state.m_state &= ~(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
-    }
-    return state;
+    return result;
 }
 
 void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
                                                 const map_views& views,
-                                                const math::frustum lightFrustums[ShadowMapRenderTargets::Count],
-                                                ShadowMapSettings* currentSmSettings,
                                                 const shadow_collection& collection,
                                                 bool writes_color,
                                                 ::unravel::rendering::pipeline_stats* stats)
 {
-    for(const auto& caster : individual_casters_)
+    auto& casters = resources_->get_casters();
+    for(const auto& caster : casters.individuals)
     {
         const uint8_t caster_views = caster.view_mask & view_mask;
         if(caster_views != 0u)
         {
-            submit_individual_caster(caster,
-                                     caster_views,
-                                     views,
-                                     lightFrustums,
-                                     currentSmSettings,
-                                     writes_color,
-                                     stats);
+            submit_individual_caster(caster, caster_views, views, writes_color, stats);
         }
     }
     missed_geometry_views_ = 0;
-    for(const auto& caster : geometry_casters_)
+    for(const auto& caster : casters.geometry)
     {
         const auto drawn_faces = uint8_t(caster.view_mask & view_mask);
         for(uint8_t ii = 0; ii < get_view_count(); ++ii)
@@ -3004,9 +1845,7 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
                                        drawn_faces,
                                        views.maps[ii],
                                        ii,
-                                       lightFrustums,
-                                       currentSmSettings,
-                                       get_face_render_state(ii, writes_color),
+                                       get_caster_state(ii, writes_color),
                                        stats))
             {
                 missed_geometry_views_ |= uint8_t(1u << ii);
@@ -3019,26 +1858,26 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
     {
         return;
     }
-    const uint8_t drawNum = get_view_count();
-    for(uint8_t ii = 0; ii < drawNum; ++ii)
+    const uint8_t view_count = get_view_count();
+    for(uint8_t ii = 0; ii < view_count; ++ii)
     {
         if((view_mask & (1u << ii)) == 0u)
         {
             continue;
         }
-        const bgfx::ViewId viewId = views.maps[ii];
-        const RenderState renderState = get_face_render_state(ii, writes_color);
+        const bgfx::ViewId view_id = views.maps[ii];
+        const caster_render_state render_state = get_caster_state(ii, writes_color);
         if(collection.has_static_batches)
         {
-            submit_batched_shadow_geometry_cascade(cascade_batch_collectors_[ii], viewId, currentSmSettings, renderState, false, stats);
+            submit_batched_shadow_geometry_cascade(casters.batches[ii], view_id, render_state, false, stats);
         }
         if(collection.has_skinned_batches)
         {
-            submit_batched_shadow_geometry_cascade(cascade_skinned_batch_collectors_[ii], viewId, currentSmSettings, renderState, true, stats);
+            submit_batched_shadow_geometry_cascade(casters.skinned_batches[ii], view_id, render_state, true, stats);
         }
         if(collection.has_runs)
         {
-            submit_shadow_runs(cascade_runs_[ii], viewId, currentSmSettings, renderState, stats);
+            submit_shadow_runs(casters.runs[ii], view_id, render_state, stats);
         }
     }
 }
@@ -3047,23 +1886,20 @@ auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
                                                  uint8_t drawn_faces,
                                                  bgfx::ViewId view_id,
                                                  uint8_t face,
-                                                 const math::frustum lightFrustums[ShadowMapRenderTargets::Count],
-                                                 ShadowMapSettings* currentSmSettings,
-                                                 const RenderState& render_state,
+                                                 const caster_render_state& render_state,
                                                  ::unravel::rendering::pipeline_stats* stats) -> bool
 {
     if(caster.source->draws_own_shadow())
     {
-        uniforms_.submitPerDrawUniforms();
         shadow_own_draw draw;
         draw.view = view_id;
-        draw.state = apply_shadow_cull(render_state.m_state, cull_type::none);
-        draw.stencil = render_state.m_fstencil;
-        draw.linear = settings_.m_depthImpl == DepthImpl::Linear;
-        draw.vsm = settings_.m_smImpl == SmImpl::VSM;
+        draw.state = apply_shadow_cull(render_state.state, cull_type::none);
+        draw.stencil = render_state.stencil;
+        draw.linear = has_linear_depth();
+        draw.vsm = get_packing() == pack_depth::vsm;
         draw.face = face;
         draw.face_count = get_view_count();
-        draw.faces = lightFrustums;
+        draw.faces = light_frustums_;
         draw.nesting_faces = get_nesting_frustums();
         draw.nesting_margins = nesting_margins_;
         draw.light = this;
@@ -3089,11 +1925,11 @@ auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
         // sheet. While its shaders and textures load, the caster waits for them. A material that is loaded and holds
         // no such program casts with the plain one, as a model's does.
         const bool is_on_its_way = draws_own && !graph->is_ready_to_draw();
-        prog = is_on_its_way ? nullptr : currentSmSettings->m_progPack;
-        if(prog == nullptr)
+        if(is_on_its_way)
         {
             return false;
         }
+        prog = &pick_program(resources_->get_programs().casters);
         prog->begin();
     }
     const bool is_bound = caster.source->bind_shadow_geometry();
@@ -3103,10 +1939,9 @@ auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
         {
             stats->drawn_submeshes_for_shadows++;
         }
-        uniforms_.submitPerDrawUniforms();
-        bgfx::setStencil(render_state.m_fstencil, render_state.m_bstencil);
+        bgfx::setStencil(render_state.stencil);
         // A strip is a sheet: it casts from both of its sides, whichever one its material draws.
-        bgfx::setState(apply_shadow_cull(render_state.m_state, cull_type::none), render_state.m_blendFactorRgba);
+        bgfx::setState(apply_shadow_cull(render_state.state, cull_type::none));
         bgfx::submit(view_id, prog->native_handle(), 0, BGFX_DISCARD_ALL);
     }
     else
@@ -3121,8 +1956,6 @@ auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
 void shadowmap_generator::submit_individual_caster(const individual_caster& caster,
                                                    uint8_t view_mask,
                                                    const map_views& views,
-                                                   const math::frustum lightFrustums[ShadowMapRenderTargets::Count],
-                                                   ShadowMapSettings* currentSmSettings,
                                                    bool writes_color,
                                                    ::unravel::rendering::pipeline_stats* stats)
 {
@@ -3148,8 +1981,8 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
             continue;
         }
 
-        const bgfx::ViewId viewId = views.maps[ii];
-        const RenderState _renderState = get_face_render_state(ii, writes_color);
+        const bgfx::ViewId view_id = views.maps[ii];
+        const caster_render_state render_state = get_caster_state(ii, writes_color);
 
         // One draw per submesh: the models the batches do not take (skinned without skinned batching, or with
         // batching off).
@@ -3173,10 +2006,6 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
                 }
             }
         };
-        callbacks.setup_params_per_instance = [&](const model::submit_callbacks::params& submit_params)
-        {
-            uniforms_.submitPerDrawUniforms();
-        };
         callbacks.setup_params_per_submesh =
             [&](const model::submit_callbacks::params& submit_params, const material& mat)
         {
@@ -3197,30 +2026,25 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
                 }
             }
 
-            gpu_program* prog = begin_graph_shadow_program(&mat, submit_params.skinned ? "skinned" : gfx::shader::DEFAULT_VARIANT);
+            gpu_program* prog =
+                begin_graph_shadow_program(&mat, submit_params.skinned ? "skinned" : gfx::shader::DEFAULT_VARIANT);
             if(prog == nullptr)
             {
-                prog = submit_params.skinned ? currentSmSettings->m_progPackSkinned : currentSmSettings->m_progPack;
-                if(!prog)
-                {
-                    return;
-                }
+                const auto& programs = resources_->get_programs();
+                prog = &pick_program(submit_params.skinned ? programs.casters_skinned : programs.casters);
                 prog->begin();
             }
 
             const uint64_t draw_state =
-                apply_shadow_cull(_renderState.m_state, get_drawn_cull(mat.get_cull_type(), submit_params.mirrored));
-            bgfx::setStencil(_renderState.m_fstencil, _renderState.m_bstencil);
-            bgfx::setState(draw_state, _renderState.m_blendFactorRgba);
+                apply_shadow_cull(render_state.state, get_drawn_cull(mat.get_cull_type(), submit_params.mirrored));
+            bgfx::setStencil(render_state.stencil);
+            bgfx::setState(draw_state);
 
-            bgfx::submit(viewId,
+            bgfx::submit(view_id,
                          prog->native_handle(),
                          0,
                          submit_params.preserve_state ? BGFX_DISCARD_NONE : BGFX_DISCARD_ALL);
             prog->end();
-        };
-        callbacks.setup_end = [&](const model::submit_callbacks::params& submit_params)
-        {
         };
 
         // With skinned batching on, only the model's other submeshes are left: no palettes = no skinned submeshes.
@@ -3230,22 +2054,21 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
                      caster.skinned_batched ? model::get_empty_skinning() : skinning_matrices,
                      caster.lod_index,
                      callbacks,
-                     &lightFrustums[ii],
+                     &light_frustums_[ii],
                      nullptr,
                      extras);
     }
 }
 
 void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_collector& collector,
-                                                                bgfx::ViewId viewId,
-                                                                ShadowMapSettings* currentSmSettings,
-                                                                const RenderState& renderState,
+                                                                bgfx::ViewId view_id,
+                                                                const caster_render_state& render_state,
                                                                 bool skinned,
                                                                 ::unravel::rendering::pipeline_stats* stats)
 {
     // Prepare batches for rendering
     submit_context context;
-    context.view_id = viewId;
+    context.view_id = view_id;
     context.enable_distance_sorting = false; // Shadow maps don't need distance sorting
     context.max_instances_per_batch = MAX_INSTANCES_PER_BATCH;
     context.enable_profiling = false;
@@ -3258,9 +2081,9 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
         return;
     }
 
-    gpu_program* const instanced_prog =
-        skinned ? resolve_skinned_instanced_pack_program(programs_, currentSmSettings->m_progPackSkinned)
-                : currentSmSettings->m_progPackInstanced;
+    const auto& programs = resources_->get_programs();
+    gpu_program& instanced_prog =
+        pick_program(skinned ? programs.casters_skinned_instanced : programs.casters_instanced);
     const auto instance_data_size = static_cast<uint16_t>(skinned ? skinned_instance_vertex_data::packed_size()
                                                                   : instance_vertex_data::packed_size());
     auto* skinning_palettes = skinned ? &engine::context().get_cached<renderer>().get_skinning_palettes() : nullptr;
@@ -3275,7 +2098,7 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
 
         const auto instance_count = static_cast<uint32_t>(batch->instances.size());
 
-        const auto mesh_ptr = batch->key.mesh_ptr;
+        const auto& mesh_ptr = batch->key.mesh_ptr;
         const auto lod_index = batch->key.lod_index;
         const auto submesh_index = batch->key.submesh_index;
 
@@ -3290,14 +2113,11 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
             continue;
         }
 
-        gpu_program* prog = begin_graph_shadow_program(batch->key.masked_graph.get(), skinned ? "skinned_instanced" : "instanced");
+        gpu_program* prog =
+            begin_graph_shadow_program(batch->key.masked_graph.get(), skinned ? "skinned_instanced" : "instanced");
         if(prog == nullptr)
         {
-            prog = instanced_prog;
-            if(!prog)
-            {
-                continue;
-            }
+            prog = &instanced_prog;
             prog->begin();
         }
 
@@ -3337,7 +2157,7 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
         bgfx::setInstanceDataBuffer(&instance_buffer);
         mesh_ptr->bind_render_buffers_for_submesh(submesh, lod_index);
 
-        submit_shadow_instances(*prog, batch->key.cull, viewId, renderState);
+        submit_shadow_instances(*prog, batch->key.cull, view_id, render_state);
         prog->end();
     }
 
@@ -3352,9 +2172,8 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
 }
 
 void shadowmap_generator::submit_shadow_runs(instanced_run_list& runs,
-                                             bgfx::ViewId viewId,
-                                             ShadowMapSettings* currentSmSettings,
-                                             const RenderState& renderState,
+                                             bgfx::ViewId view_id,
+                                             const caster_render_state& render_state,
                                              ::unravel::rendering::pipeline_stats* stats)
 {
     if(runs.empty())
@@ -3362,11 +2181,10 @@ void shadowmap_generator::submit_shadow_runs(instanced_run_list& runs,
         return;
     }
     runs.merge();
-    gpu_program* const static_prog = currentSmSettings->m_progPackInstanced;
+    const auto& programs = resources_->get_programs();
+    gpu_program* const static_prog = &pick_program(programs.casters_instanced);
     gpu_program* const baked_prog =
-        is_baked_animation_enabled(currentSmSettings)
-            ? resolve_skinned_baked_instanced_pack_program(programs_, currentSmSettings->m_progPackSkinned)
-            : nullptr;
+        is_baked_animation_enabled() ? &pick_program(programs.casters_baked_instanced) : nullptr;
     auto& baked_animations = engine::context().get_cached<rendering_system>().get_baked_animations();
     for(const auto& run : runs.get_runs())
     {
@@ -3383,10 +2201,6 @@ void shadowmap_generator::submit_shadow_runs(instanced_run_list& runs,
         if(prog == nullptr)
         {
             prog = instanced_prog;
-            if(prog == nullptr)
-            {
-                continue;
-            }
             prog->begin();
         }
         const uint32_t instance_count = std::min(run.count, run.buffer->num - run.first);
@@ -3401,7 +2215,7 @@ void shadowmap_generator::submit_shadow_runs(instanced_run_list& runs,
             (part.is_baked ? stats->drawn_skinned_submeshes_for_shadows : stats->drawn_submeshes_for_shadows) +=
                 instance_count;
         }
-        submit_shadow_instances(*prog, get_drawn_cull(part.shadow_key.cull, run.is_mirrored), viewId, renderState);
+        submit_shadow_instances(*prog, get_drawn_cull(part.shadow_key.cull, run.is_mirrored), view_id, render_state);
         prog->end();
     }
     runs.clear();
@@ -3409,19 +2223,17 @@ void shadowmap_generator::submit_shadow_runs(instanced_run_list& runs,
 
 void shadowmap_generator::submit_shadow_instances(gpu_program& prog,
                                                   cull_type cull,
-                                                  bgfx::ViewId viewId,
-                                                  const RenderState& renderState)
+                                                  bgfx::ViewId view_id,
+                                                  const caster_render_state& render_state)
 {
-    uniforms_.submitPerDrawUniforms();
+    bgfx::setStencil(render_state.stencil);
+    bgfx::setState(apply_shadow_cull(render_state.state, cull));
 
-    const uint64_t draw_state = apply_shadow_cull(renderState.m_state, cull);
-    bgfx::setStencil(renderState.m_fstencil, renderState.m_bstencil);
-    bgfx::setState(draw_state, renderState.m_blendFactorRgba);
-
-    bgfx::submit(viewId, prog.native_handle(), 0, BGFX_DISCARD_ALL);
+    bgfx::submit(view_id, prog.native_handle(), 0, BGFX_DISCARD_ALL);
 }
 
-auto shadowmap_generator::begin_own_caster_program(const material& mat, const std::string& vertex_variant) -> gpu_program*
+auto shadowmap_generator::begin_own_caster_program(const material& mat, hpp::string_view vertex_variant)
+    -> gpu_program*
 {
     if(auto* program = begin_graph_shadow_program(&mat, vertex_variant))
     {
@@ -3433,175 +2245,33 @@ auto shadowmap_generator::begin_own_caster_program(const material& mat, const st
     {
         return nullptr;
     }
-    auto* program = programs_.m_packDepthFoliage[settings_.m_depthImpl][get_depth_type()].get();
-    if(program == nullptr)
-    {
-        return nullptr;
-    }
-    program->set_wanted(true);
-    return program->begin() ? program : nullptr;
+    auto& program = pick_program(resources_->get_programs().casters_foliage);
+    program.set_wanted(true);
+    return program.begin() ? &program : nullptr;
 }
 
 auto shadowmap_generator::get_graph_shadow_variant() const -> std::string
 {
-    const bool is_linear = settings_.m_depthImpl == DepthImpl::Linear;
-    const bool is_vsm = get_depth_type() == PackDepth::VSM;
-    return std::string("shadow") + (is_vsm ? "_vsm" : "") + (is_linear ? "_linear" : "");
+    const bool is_vsm = get_packing() == pack_depth::vsm;
+    return std::string("shadow") + (is_vsm ? "_vsm" : "") + (has_linear_depth() ? "_linear" : "");
 }
 
-auto shadowmap_generator::begin_graph_shadow_program(const material* mat, const std::string& vertex_variant) -> gpu_program*
+auto shadowmap_generator::begin_graph_shadow_program(const material* mat, hpp::string_view vertex_variant)
+    -> gpu_program*
 {
     const auto* graph = mat != nullptr ? mat->safe_cast<graph_material>() : nullptr;
     if(graph == nullptr || !graph->draws_own_shadow())
     {
         return nullptr;
     }
-    auto* program = programs_.graph_materials.begin(*graph, vertex_variant, get_graph_shadow_variant());
+    auto& programs = resources_->get_programs().graph_materials;
+    auto* program = programs.begin(*graph, std::string(vertex_variant), get_graph_shadow_variant());
     if(program != nullptr)
     {
-        programs_.graph_materials.submit_values(*graph);
-        programs_.graph_materials.submit_camera_position(graph_camera_position_);
+        programs.submit_values(*graph);
+        programs.submit_camera_position(graph_camera_position_);
     }
     return program;
-}
-
-void Programs::request(bool soft_shadows, bool skinned_batching)
-{
-    const std::uint32_t frame = gfx::get_render_frame();
-    if(frame != frame_)
-    {
-        last_frame_ = frame_ + 1 == frame ? this_frame_ : wishes{};
-        this_frame_ = {};
-        frame_ = frame;
-    }
-    this_frame_.soft_shadows |= soft_shadows;
-    this_frame_.skinned_batching |= skinned_batching;
-    apply({this_frame_.soft_shadows || last_frame_.soft_shadows,
-           this_frame_.skinned_batching || last_frame_.skinned_batching});
-}
-
-void Programs::apply(const wishes& wanted)
-{
-    if(wanted == built_)
-    {
-        return;
-    }
-    built_ = wanted;
-    // Each pack program table by whether its casters need skinned batching.
-    const auto want = [&](gpu_program::ptr (&programs)[DepthImpl::Count][PackDepth::Count], bool needs_batching)
-    {
-        const bool is_drawn = !needs_batching || wanted.skinned_batching;
-        for(auto& depth : programs)
-        {
-            depth[PackDepth::RGBA]->set_wanted(is_drawn);
-            depth[PackDepth::VSM]->set_wanted(is_drawn && wanted.soft_shadows);
-        }
-    };
-    want(m_packDepth, false);
-    want(m_packDepthSkinned, false);
-    want(m_packDepthInstanced, false);
-    want(m_packDepthSkinnedBakedInstanced, false);
-    want(m_packDepthSkinnedInstanced, true);
-    m_vBlur[PackDepth::VSM]->set_wanted(wanted.soft_shadows);
-    m_hBlur[PackDepth::VSM]->set_wanted(wanted.soft_shadows);
-}
-
-void Programs::init(rtti::context& ctx)
-{
-    // clang-format off
-    auto& am = ctx.get_cached<asset_manager>();
-    // clang-format on
-
-    // Their programs are made at a caster's first draw, after these uniforms.
-    graph_materials.init(am.get_asset<gfx::shader>("engine:/data/shaders/deferred_geom/vs_deferred_geom.eshader"));
-    // Before the foliage programs: the GL renderer wires a program's uniforms when it links it.
-    foliage_uniforms.create();
-
-    constexpr auto defaultVariant = gfx::shader::DEFAULT_VARIANT;
-
-    // The soft shadow and skinned batching programs build when a run asks for them (request).
-    built_ = {};
-    this_frame_ = {};
-    last_frame_ = {};
-    const auto is_built_at_init = [](const std::string& vsVariant, const std::string& fsVariant)
-    {
-        // Foliage programs build at a foliage caster's first draw (begin_own_caster_program).
-        return fsVariant.find("vsm") == std::string::npos && vsVariant.find("skinned_instanced") == std::string::npos &&
-               vsVariant.find("foliage") == std::string::npos;
-    };
-
-    auto loadProgram = [&](const std::string& vs, const std::string& fs, const std::string& fsVariant = gfx::shader::DEFAULT_VARIANT)
-    {
-        auto vs_shader = am.get_asset<gfx::shader>("engine:/data/shaders/shadowmaps/" + vs + ".eshader");
-        auto fs_shadfer = am.get_asset<gfx::shader>("engine:/data/shaders/shadowmaps/" + fs + ".eshader");
-
-        return std::make_shared<gpu_program>(vs_shader, defaultVariant, fs_shadfer, fsVariant, is_built_at_init(defaultVariant, fsVariant));
-    };
-
-    auto loadPackDepth = [&](const std::string& vsVariant, const std::string& fsVariant)
-    {
-        auto vs_shader = am.get_asset<gfx::shader>("engine:/data/shaders/shadowmaps/packdepth/vs_shadowmaps_packdepth.eshader");
-        auto fs_shadfer = am.get_asset<gfx::shader>("engine:/data/shaders/shadowmaps/packdepth/fs_shadowmaps_packdepth.eshader");
-
-        return std::make_shared<gpu_program>(vs_shader, vsVariant, fs_shadfer, fsVariant, is_built_at_init(vsVariant, fsVariant));
-    };
-
-    // clang-format off
-     // Misc.
-    m_black        = loadProgram("vs_shadowmaps_color",         "fs_shadowmaps_color_black");
-    m_restore      = loadProgram("vs_shadowmaps_unpackdepth",   "fs_shadowmaps_restore");
-
-    // Blur.
-    m_vBlur[PackDepth::RGBA] = loadProgram("vs_shadowmaps_vblur", "fs_shadowmaps_blur");
-    m_hBlur[PackDepth::RGBA] = loadProgram("vs_shadowmaps_hblur", "fs_shadowmaps_blur");
-    m_vBlur[PackDepth::VSM]  = loadProgram("vs_shadowmaps_vblur", "fs_shadowmaps_blur", "vsm");
-    m_hBlur[PackDepth::VSM]  = loadProgram("vs_shadowmaps_hblur", "fs_shadowmaps_blur", "vsm");
-
-    // Draw depth.
-    m_drawDepth[PackDepth::RGBA] = loadProgram("vs_shadowmaps_unpackdepth", "fs_shadowmaps_unpackdepth");
-    m_drawDepth[PackDepth::VSM]  = loadProgram("vs_shadowmaps_unpackdepth", "fs_shadowmaps_unpackdepth");
-
-    // Pack depth.
-    m_packDepth[DepthImpl::InvZ][PackDepth::RGBA] = loadPackDepth(defaultVariant, defaultVariant);
-    m_packDepth[DepthImpl::InvZ][PackDepth::VSM]  = loadPackDepth(defaultVariant, "vsm");
-
-    m_packDepth[DepthImpl::Linear][PackDepth::RGBA] = loadPackDepth("linear", "linear");
-    m_packDepth[DepthImpl::Linear][PackDepth::VSM]  = loadPackDepth("linear", "vsm_linear");
-
-    m_packDepthSkinned[DepthImpl::InvZ][PackDepth::RGBA] = loadPackDepth("skinned", defaultVariant);
-    m_packDepthSkinned[DepthImpl::InvZ][PackDepth::VSM]  = loadPackDepth("skinned", "vsm");
-
-    m_packDepthSkinned[DepthImpl::Linear][PackDepth::RGBA] = loadPackDepth("linear_skinned", "linear");
-    m_packDepthSkinned[DepthImpl::Linear][PackDepth::VSM]  = loadPackDepth("linear_skinned", "vsm_linear");
-
-    // Pack depth instanced (for static mesh batching).
-    m_packDepthInstanced[DepthImpl::InvZ][PackDepth::RGBA] = loadPackDepth("instanced", defaultVariant);
-    m_packDepthInstanced[DepthImpl::InvZ][PackDepth::VSM]  = loadPackDepth("instanced", "vsm");
-
-    m_packDepthInstanced[DepthImpl::Linear][PackDepth::RGBA] = loadPackDepth("linear_instanced", "linear");
-    m_packDepthInstanced[DepthImpl::Linear][PackDepth::VSM]  = loadPackDepth("linear_instanced", "vsm_linear");
-
-    // Pack depth instanced skinned (skinned mesh batching; bones from the skinning palette buffer).
-    m_packDepthSkinnedInstanced[DepthImpl::InvZ][PackDepth::RGBA] = loadPackDepth("skinned_instanced", defaultVariant);
-    m_packDepthSkinnedInstanced[DepthImpl::InvZ][PackDepth::VSM]  = loadPackDepth("skinned_instanced", "vsm");
-
-    m_packDepthSkinnedInstanced[DepthImpl::Linear][PackDepth::RGBA] = loadPackDepth("linear_skinned_instanced", "linear");
-    m_packDepthSkinnedInstanced[DepthImpl::Linear][PackDepth::VSM]  = loadPackDepth("linear_skinned_instanced", "vsm_linear");
-
-    // Pack depth baked animation (instances drawn with bones from the baked animation store).
-    m_packDepthSkinnedBakedInstanced[DepthImpl::InvZ][PackDepth::RGBA] = loadPackDepth("skinned_baked_instanced", defaultVariant);
-    m_packDepthSkinnedBakedInstanced[DepthImpl::InvZ][PackDepth::VSM]  = loadPackDepth("skinned_baked_instanced", "vsm");
-
-    m_packDepthSkinnedBakedInstanced[DepthImpl::Linear][PackDepth::RGBA] = loadPackDepth("linear_skinned_baked_instanced", "linear");
-    m_packDepthSkinnedBakedInstanced[DepthImpl::Linear][PackDepth::VSM]  = loadPackDepth("linear_skinned_baked_instanced", "vsm_linear");
-
-    // Pack depth foliage (Foliage components' plants, read from their stores).
-    m_packDepthFoliage[DepthImpl::InvZ][PackDepth::RGBA] = loadPackDepth("foliage", defaultVariant);
-    m_packDepthFoliage[DepthImpl::InvZ][PackDepth::VSM]  = loadPackDepth("foliage", "vsm");
-
-    m_packDepthFoliage[DepthImpl::Linear][PackDepth::RGBA] = loadPackDepth("linear_foliage", "linear");
-    m_packDepthFoliage[DepthImpl::Linear][PackDepth::VSM]  = loadPackDepth("linear_foliage", "vsm_linear");
-
 }
 
 }

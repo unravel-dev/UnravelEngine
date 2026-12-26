@@ -822,6 +822,7 @@ auto deferred::init(rtti::context& ctx) -> bool
     auto& am = ctx.get_cached<asset_manager>();
 
     // Before any program, this pipeline's and its passes' alike (pipeline::init runs last).
+    shadow_resources_ = ctx.get_cached<rendering_system>().get_shadow_resources();
     pre_exposure_sampler_ = std::make_shared<gfx::uniform>("s_pre_exposure", bgfx::UniformType::Sampler);
     // A mesh's graph reading the terrain under it binds the terrain's uniforms, whether a terrain was ever drawn or not.
     terrain_renderer_.create_uniforms();
