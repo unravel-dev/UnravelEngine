@@ -1324,6 +1324,7 @@ void script_system::on_play_end(rtti::context& ctx)
     invoke_play_hook(cache_.end_play_invoker);
 
     seq::scope::stop_all("script");
+    scene_loads_.clear();
 
     // A shared material a script changed is the project's asset: it gets its values back with the scene.
     restore_shared_material_edits();
@@ -2056,6 +2057,11 @@ void script_system::log_gizmo_failure(const dotnet::object& script, int hook, co
 auto script_system::get_script_scene() const -> scene&
 {
     return script_scene_ != nullptr ? *script_scene_ : engine::context().get_cached<ecs>().get_scene();
+}
+
+auto script_system::get_scene_loads() -> scene_load_queue&
+{
+    return scene_loads_;
 }
 
 namespace

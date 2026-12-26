@@ -17,15 +17,13 @@
  */
 
 #include "../tests.h"
+#include "scene_asset_fixture.h"
 
-#include <engine/assets/asset_manager.h>
 #include <engine/ecs/components/id_component.h>
 #include <engine/ecs/components/tag_component.h>
 #include <engine/ecs/components/transform_component.h>
-#include <engine/ecs/prefab.h>
 #include <engine/ecs/scene.h>
 #include <engine/engine.h>
-#include <engine/meta/ecs/entity.hpp>
 #include <engine/rendering/ecs/components/light_component.h>
 #include <engine/rendering/ecs/systems/skylight_system.h>
 
@@ -42,19 +40,6 @@ using namespace unravel;
 
 namespace
 {
-
-/// Publishes a scene's document as a scene asset, so handles to it resolve.
-auto make_scene_asset(const scene& source, const std::string& id) -> asset_handle<scene_prefab>
-{
-    std::stringstream stream;
-    save_to_stream(stream, source);
-    const std::string text = stream.str();
-    auto data = std::make_shared<scene_prefab>();
-    data->buffer.data.assign(text.begin(), text.end());
-    auto& am = engine::context().get_cached<asset_manager>();
-    am.unload_asset<scene_prefab>(id);
-    return am.get_asset_from_instance<scene_prefab>(id, data);
-}
 
 /// A scene file holding one root named `root_name` with one child under it.
 auto make_scene_file(const std::string& id, const std::string& root_name) -> asset_handle<scene_prefab>

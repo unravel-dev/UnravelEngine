@@ -1,4 +1,5 @@
 #pragma once
+#include <engine/ecs/scene_load_queue.h>
 #include <engine/engine_export.h>
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/scripting/ecs/components/script_component.h>
@@ -507,6 +508,10 @@ struct script_system
      */
     auto get_script_scene() const -> scene&;
 
+    /// The scene switches and reloads scripts asked for that wait for their turn on the script queue. The end of play
+    /// forgets them. Main thread.
+    auto get_scene_loads() -> scene_load_queue&;
+
     auto get_type_by_fullname(const std::string& fullname) const -> dotnet::type;
     auto get_type(const std::string& name_space, const std::string& name) const -> dotnet::type;
 
@@ -771,6 +776,8 @@ private:
     std::vector<entt::entity> gizmo_entities_;
     /// The scene whose gizmo hooks, command or OnValidate run now, or null (get_script_scene).
     scene* script_scene_{};
+    /// See get_scene_loads.
+    scene_load_queue scene_loads_;
 
     enum class call_progress
     {

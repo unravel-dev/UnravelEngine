@@ -33,7 +33,8 @@ namespace Unravel.Core
         /// Switches to the scene, as <see cref="Scene.LoadScene(string, LoadStrategy)"/> would. On a load that
         /// is done, the switch happens on the next script update, in order with the scene calls made before and
         /// after this one. On a load still preparing, it happens on the first script update after the load is done,
-        /// and nothing waits for it: scene calls made in the meantime apply first.
+        /// and nothing waits for it: scene calls made in the meantime apply first. When a later switch replaces this
+        /// one, the load ends as <see cref="LoadState.Cancelled"/>.
         /// </summary>
         public void Switch()
         {

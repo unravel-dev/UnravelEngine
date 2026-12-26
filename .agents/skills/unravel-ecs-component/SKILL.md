@@ -196,6 +196,14 @@ belong to `unravel-prefabs`, C# mirrors to `unravel-scripting`, inspectors and u
   additive, never reused; a child follows its root. `load_from` and `reload` keep persistent
   roots (`unload_except_persistent`); `unload_group` and partial teardown go root by root
   through `destroy_entity`, so survivors get their contact exits.
+- Scene switches and reloads asked for by scripts go through `scene_load_queue`
+  (`script_system::get_scene_loads`): of the switches that wait together only the last is made, and a scene is
+  reloaded once. An additive load stays out of it and always happens, since its scripts can make what they bring
+  persistent. The frame loop runs the script queue twice, so two switches can still share a drawn frame (a scene
+  whose OnCreate loads the next).
+- `scene::load_from` holds the outgoing cameras' pipelines until the next scene is loaded, so its cameras share
+  their programs. bgfx frees a destroyed program's handle only after the frame and holds 1024; one camera
+  uses about 400.
 - Entities loaded or instantiated while the simulation runs get their play begin from
   `on_load_callback` in `scene.cpp` (`rendering_system::on_play_begin(entities, dt)` and
   `script_system::on_play_begin(entities)`). Per-entity play-begin work of a new system goes

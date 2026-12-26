@@ -26,10 +26,13 @@
  *   - a kept load ends when it is done, or for a scene when it is committed, and then stays as it ended; the end of
  *     play cancels the loads kept during it and forgets their ids, and leaves those kept outside play;
  *   - a load of an id no asset has fails at once and names the id;
- *   - an asset made from an instance is ready at once, with every worker busy.
+ *   - an asset made from an instance is ready at once, with every worker busy;
+ *   - of the switches that wait together in a scene_load_queue only the last one that can be made is made, scenes
+ *     added between them load all the same, and a scene is reloaded once however often that is asked.
  */
 
 #include "../tests.h"
+#include "scene_asset_fixture.h"
 
 #include <engine/animation/animation.h>
 #include <engine/animation/animation_controller.h>
@@ -42,6 +45,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/prefab.h>
 #include <engine/ecs/scene.h>
+#include <engine/ecs/scene_load_queue.h>
 #include <engine/engine.h>
 #include <engine/frame_times.h>
 #include <engine/meta/ecs/entity.hpp>
@@ -77,36 +81,10 @@ auto get_loader() -> asset_loader&
     return engine::context().get_cached<asset_loader>();
 }
 
-/// Publishes @p data as the asset @p id, in place of what was there, so handles to it resolve. Assets published
-/// from memory need no renderer to load: the suite runs without one.
-template<typename T>
-auto publish_asset(const std::string& id, std::shared_ptr<T> data) -> asset_handle<T>
-{
-    auto& am = engine::context().get_cached<asset_manager>();
-    am.unload_asset<T>(id);
-    return am.get_asset_from_instance<T>(id, std::move(data));
-}
-
 /// Publishes an empty clip.
 auto publish_clip(const std::string& id) -> asset_handle<animation_clip>
 {
     return publish_asset(id, std::make_shared<animation_clip>());
-}
-
-/// Publishes a buffer as a scene asset.
-auto publish_scene_buffer(const std::string& id, const std::string& text) -> asset_handle<scene_prefab>
-{
-    auto data = std::make_shared<scene_prefab>();
-    data->buffer.data.assign(text.begin(), text.end());
-    return publish_asset(id, data);
-}
-
-/// Publishes a scene's document as a scene asset.
-auto make_scene_asset(const scene& source, const std::string& id) -> asset_handle<scene_prefab>
-{
-    std::stringstream stream;
-    save_to_stream(stream, source);
-    return publish_scene_buffer(id, stream.str());
 }
 
 /// A scene file holding one root named `root_name`.
@@ -897,6 +875,198 @@ void test_an_instance_is_ready_at_once()
     check(found == clip, "its handle gives the instance at once");
 }
 
+/// Asks for scenes as scripts do, then gives every call its turn in order.
+struct scene_caller
+{
+    scene_caller()
+        : world("scene_calls")
+    {
+        world.registry->on_construct<tag_component>().connect<&scene_caller::on_entity>(*this);
+    }
+
+    ~scene_caller()
+    {
+        world.registry->on_construct<tag_component>().disconnect<&scene_caller::on_entity>(*this);
+    }
+
+    scene_caller(const scene_caller&) = delete;
+    auto operator=(const scene_caller&) -> scene_caller& = delete;
+
+    void on_entity(entt::registry& /*registry*/, entt::entity /*entity*/)
+    {
+        ++entities_made;
+    }
+
+    auto switch_to(const asset_handle<scene_prefab>& file) -> std::shared_ptr<asset_load>
+    {
+        auto load = get_loader().prepare(file, asset_load_strategy::file);
+        queue(loads.push_switch(load));
+        return load;
+    }
+
+    auto add(const asset_handle<scene_prefab>& file) -> std::shared_ptr<asset_load>
+    {
+        auto load = get_loader().prepare(file, asset_load_strategy::file);
+        turns.emplace_back(
+            [this, load, group = world.reserve_scene_group()]()
+            {
+                world.commit_additive(*load, group, false);
+            });
+        return load;
+    }
+
+    void reload()
+    {
+        queue(loads.push_reload());
+    }
+
+    void queue(uint32_t id)
+    {
+        turns.emplace_back(
+            [this, id]()
+            {
+                loads.take_turn(id, world, false);
+            });
+    }
+
+    /// Runs the turns of the calls made so far and returns how many entities they made, those gone again included.
+    auto run_turns() -> int
+    {
+        entities_made = 0;
+        for(const auto& turn : std::exchange(turns, {}))
+        {
+            turn();
+        }
+        return entities_made;
+    }
+
+    scene world;
+    scene_load_queue loads;
+    std::vector<std::function<void()>> turns;
+    int entities_made{};
+};
+
+void test_the_last_switch_counts()
+{
+    std::printf("[of the switches that wait together only the last one is made]\n");
+    auto first = make_scene_file("test:/scene_calls_first.spfb", "first");
+    auto last = make_scene_file("test:/scene_calls_last.spfb", "last");
+    auto extra = make_scene_file("test:/scene_calls_extra.spfb", "extra");
+    scene_caller caller;
+    const auto replaced = caller.switch_to(first);
+    const auto made = caller.switch_to(last);
+    check_eq(caller.run_turns(), 1, "one scene is loaded");
+    check_eq(count_named(caller.world, "last"), 1, "it is the last one");
+    check(replaced->get_state() == asset_load_state::cancelled, "the replaced load is cancelled");
+    check(made->get_state() == asset_load_state::committed, "the last load is committed");
+
+    const auto added = caller.add(extra);
+    caller.switch_to(first);
+    caller.switch_to(last);
+    caller.add(extra);
+    check_eq(caller.run_turns(), 3, "a scene added before the switches is loaded, and one after them");
+    check(added->get_state() == asset_load_state::committed, "the first add happened");
+    check_eq(count_named(caller.world, "last"), 1, "the last switch's scene is open");
+    check_eq(count_named(caller.world, "extra"), 1, "with the scene added after it");
+}
+
+void test_an_added_scene_can_outlive_the_switch_behind_it()
+{
+    std::printf("[what a scene added before a switch makes persistent stays]\n");
+    auto level = make_scene_file("test:/scene_calls_level.spfb", "level");
+    auto managers = make_scene_file("test:/scene_calls_managers.spfb", "managers");
+    scene_caller caller;
+    caller.add(managers);
+    caller.run_turns();
+    // As the added scene's scripts would while it starts.
+    for(const auto entity : caller.world.registry->view<tag_component>())
+    {
+        scene::make_persistent(caller.world.create_handle(entity));
+    }
+    caller.switch_to(level);
+    caller.run_turns();
+    check_eq(count_named(caller.world, "level"), 1, "the switch is made");
+    check_eq(count_named(caller.world, "managers"), 1, "and the persistent root is still there");
+}
+
+void test_a_failed_switch_replaces_nothing()
+{
+    std::printf("[a switch whose scene cannot be loaded replaces nothing]\n");
+    auto level = make_scene_file("test:/scene_calls_level.spfb", "level");
+    auto broken = publish_scene_buffer("test:/scene_calls_broken.spfb", "{ this is not a scene");
+    scene_caller caller;
+    const auto made = caller.switch_to(level);
+    const auto failed = caller.switch_to(broken);
+    caller.run_turns();
+    check_eq(count_named(caller.world, "level"), 1, "the switch before it is made");
+    check(made->get_state() == asset_load_state::committed, "and its load committed");
+    check(failed->get_state() == asset_load_state::failed, "the broken scene's load stays failed");
+
+    const auto cancelled = caller.switch_to(level);
+    const auto cancelled_later = caller.switch_to(level);
+    cancelled_later->cancel();
+    check_eq(caller.run_turns(), 1, "a load cancelled while it waits replaces nothing");
+    check(cancelled->get_state() == asset_load_state::committed, "so the one before it is made");
+
+    caller.switch_to(broken);
+    caller.reload();
+    check_eq(caller.run_turns(), 1, "a reload behind a failed switch is made");
+    check_eq(count_named(caller.world, "level"), 1, "of the scene that stayed open");
+}
+
+void test_a_scene_is_reloaded_once()
+{
+    std::printf("[a scene is reloaded once however often that is asked]\n");
+    auto level = make_scene_file("test:/scene_calls_level.spfb", "level");
+    auto next = make_scene_file("test:/scene_calls_next.spfb", "next");
+    auto extra = make_scene_file("test:/scene_calls_extra.spfb", "extra");
+    scene_caller caller;
+    caller.switch_to(level);
+    caller.run_turns();
+
+    caller.reload();
+    caller.reload();
+    check_eq(caller.run_turns(), 1, "two reloads load the scene once");
+    check_eq(count_named(caller.world, "level"), 1, "and it is open");
+
+    caller.reload();
+    caller.switch_to(next);
+    check_eq(caller.run_turns(), 1, "a reload before a switch is not made");
+    check_eq(count_named(caller.world, "next"), 1, "the switch is");
+
+    caller.switch_to(level);
+    caller.add(extra);
+    caller.reload();
+    check_eq(caller.run_turns(), 2, "a reload behind a switch and an add loads the switch's scene once");
+    check_eq(count_named(caller.world, "level"), 1, "that scene is open");
+    check_eq(count_named(caller.world, "extra"), 0, "without the scene added in between");
+
+    const auto switched = caller.switch_to(next);
+    caller.switch_to(publish_scene_buffer("test:/scene_calls_broken.spfb", "{ this is not a scene"));
+    caller.reload();
+    caller.reload();
+    check_eq(caller.run_turns(), 1, "reloads behind a switch and a failed one load the switch's scene once");
+    check_eq(count_named(caller.world, "next"), 1, "that scene is open");
+    check(switched->get_state() == asset_load_state::committed, "and the switch's load is committed");
+
+    caller.reload();
+    check_eq(caller.run_turns(), 1, "a reload asked for after the switch is made");
+}
+
+void test_forgotten_turns_do_nothing()
+{
+    std::printf("[a switch that was forgotten is not made, and takes no later one's turn]\n");
+    auto level = make_scene_file("test:/scene_calls_level.spfb", "level");
+    scene_caller caller;
+    const auto forgotten = caller.switch_to(level);
+    caller.reload();
+    caller.loads.clear();
+    const auto made = caller.switch_to(level);
+    check_eq(caller.run_turns(), 1, "only what is asked for after the queue was cleared is made");
+    check(forgotten->get_state() != asset_load_state::committed, "the forgotten load is not committed");
+    check(made->get_state() == asset_load_state::committed, "the later one is");
+}
+
 } // namespace
 
 void run_asset_load_suite(rtti::context& /*ctx*/)
@@ -924,6 +1094,11 @@ void run_asset_load_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_loads_kept_until_done());
     RUN_CASE(test_play_end_forgets_only_its_loads());
     RUN_CASE(test_an_instance_is_ready_at_once());
+    RUN_CASE(test_the_last_switch_counts());
+    RUN_CASE(test_an_added_scene_can_outlive_the_switch_behind_it());
+    RUN_CASE(test_a_failed_switch_replaces_nothing());
+    RUN_CASE(test_a_scene_is_reloaded_once());
+    RUN_CASE(test_forgotten_turns_do_nothing());
 }
 
 REGISTER_TEST_SUITE("asset load", run_asset_load_suite)

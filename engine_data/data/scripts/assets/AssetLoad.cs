@@ -40,7 +40,8 @@ namespace Unravel.Core
         Failed,
         /// <summary>Switched to or added. Only a <see cref="SceneLoad"/> gets here.</summary>
         Committed,
-        /// <summary>Cancelled, or ended with the play that started it.</summary>
+        /// <summary>Cancelled, ended with the play that started it, or for a <see cref="SceneLoad"/>, replaced by a
+        /// scene switch asked for after it.</summary>
         Cancelled,
     }
 

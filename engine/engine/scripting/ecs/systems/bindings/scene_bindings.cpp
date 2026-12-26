@@ -6,9 +6,11 @@
 #include "script_bindings.h"
 
 #include "../script_interop.h"
+#include "../script_system.h"
 
 #include <engine/assets/asset_manager.h>
 #include <engine/ecs/prefab.h>
+#include <engine/ecs/scene_load_queue.h>
 #include "asset_load_script_helpers.h"
 #include <engine/meta/ecs/components/all_components.h>
 #include <seq/seq.h>
@@ -63,14 +65,25 @@ auto prepare_script_scene_load(const hpp::uuid& uid, uint8_t strategy) -> std::s
                                                   to_asset_load_strategy(strategy));
 }
 
+auto get_scene_loads() -> scene_load_queue&
+{
+    return engine::context().get_cached<script_system>().get_scene_loads();
+}
+
+/// Gives the switch or reload @p id its turn on the script queue, where one that a later one replaces is not made.
+void queue_scene_load(uint32_t id)
+{
+    queue_scene_call(
+        [id](scene& target)
+        {
+            get_scene_loads().take_turn(id, target);
+        });
+}
+
 /// Switches to the prepared scene on the script queue.
 void queue_commit(const std::shared_ptr<asset_load>& load)
 {
-    queue_scene_call(
-        [load](scene& target)
-        {
-            target.commit(*load);
-        });
+    queue_scene_load(get_scene_loads().push_switch(load));
 }
 
 /// Loads the prepared scene into @p group on the script queue.
@@ -100,11 +113,7 @@ void internal_m2n_reload_scene()
     {
         return;
     }
-    queue_scene_call(
-        [](scene& target)
-        {
-            target.reload();
-        });
+    queue_scene_load(get_scene_loads().push_reload());
 }
 
 /// Scene.LoadSceneAdditive: reserves the group and prepares the scene now, and loads it into the group on the script

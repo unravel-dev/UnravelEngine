@@ -13,6 +13,12 @@ namespace Unravel.Core
         /// script update, behind any scene load or unload called before it; a file still being read then is waited
         /// for.
         /// </summary>
+        /// <remarks>
+        /// When several switches are asked for before that update, only the last one happens. The scenes it replaces
+        /// are not loaded, so none of their scripts run and nothing in them can stay with
+        /// <see cref="DontDestroyOnLoad"/>; to bring entities that stay, add their scene with
+        /// <see cref="LoadSceneAdditive(string, LoadStrategy)"/>. A scene that cannot be loaded replaces nothing.
+        /// </remarks>
         /// <param name="key">The key identifying the scene to load.</param>
         /// <param name="strategy">What loads before the switch. <see cref="LoadStrategy.File"/> reads the
         /// file only, and each asset loads when the scene first uses it.</param>
@@ -76,7 +82,9 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Reloads the current scene from its source prefab asset.
+        /// Reloads the current scene from its source prefab asset, at the same point
+        /// <see cref="LoadScene(string, LoadStrategy)"/> would switch. Called more than once before that point, it
+        /// reloads the scene once. After a switch that has not happened yet, that switch's scene loads, once.
         /// </summary>
         public static void ReloadScene()
         {

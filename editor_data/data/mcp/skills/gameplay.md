@@ -75,7 +75,8 @@ and the C# that drives them. Check exact signatures with scripting-api before wr
 ## Moving between scenes
 
 - Scene.LoadScene("app:/data/Level2.spfb"); Scene.ReloadScene() restarts the
-  current one (losing, retrying).
+  current one (losing, retrying). Of several calls in one frame only the last
+  switch happens, and a reload called twice loads once.
 - The built game starts in standalone.startup_scene (settings_set).
 
 ## Sound

@@ -224,6 +224,23 @@ auto on_load_callback(hpp::span<const entt::handle> entities) -> void
     }
 }
 
+/**
+ * @brief The pipelines of the cameras in @p registry, for a switch to hold until the next scene is loaded.
+ *
+ * The next scene's cameras then share the programs that these made. Let go of before, every switch makes all of them
+ * again, and the renderer reuses the place of a destroyed program only after the frame: a few switches in one frame
+ * would leave the last scene's cameras without programs.
+ */
+auto collect_camera_pipelines(const entt::registry& registry) -> std::vector<rendering::pipeline::sptr>
+{
+    std::vector<rendering::pipeline::sptr> pipelines;
+    for(auto&& [entity, camera] : registry.view<const camera_component>().each())
+    {
+        pipelines.push_back(camera.get_pipeline_data().get_pipeline());
+    }
+    return pipelines;
+}
+
 /// An additive load is an instance of its scene, as a prefab instance is: its entities get
 /// fresh ids before anything starts, so a second copy of the same scene shares none.
 void regenerate_ids(hpp::span<const entt::handle> entities)
@@ -560,6 +577,7 @@ auto scene::load_from(const asset_handle<scene_prefab>& pfb, bool call_callbacks
         push_on_load_callbacks({on_load_callback});
     }
 
+    const auto outgoing_pipelines = collect_camera_pipelines(*registry);
     bool result = load_from_prefab(pfb, *this);
 
     if(result)

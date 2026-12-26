@@ -34,10 +34,13 @@
  *   - a camera sees at its rect's size, or its Target's;
  *   - a hidden Game view releases what its screen cameras kept, never the histories of a camera with a Target;
  *   - the camera's Target, Order, Viewport Rect, Background, Background Color, Render Every and feature limits
- *     round-trip through a scene, and a camera saved without them loads with their defaults.
+ *     round-trip through a scene, and a camera saved without them loads with their defaults;
+ *   - a scene switch keeps the outgoing cameras' pipelines until the next scene's cameras made theirs, so both share
+ *     their programs, and no longer.
  */
 
 #include "../tests.h"
+#include "scene_asset_fixture.h"
 
 #include <asset_compiler/asset_compiler.h>
 #include <asset_compiler/texture_target.h>
@@ -700,6 +703,38 @@ void test_scene_round_trip()
           "and renders to the whole screen, with the sky, every frame, at Order 0, without feature limits");
 }
 
+/// Notes, whenever a camera is made in a scene, whether the pipeline it watches still lives.
+struct pipeline_watcher
+{
+    void on_camera(entt::registry& /*registry*/, entt::entity /*entity*/)
+    {
+        is_alive_at_camera = !pipeline.expired();
+    }
+
+    std::weak_ptr<rendering::pipeline> pipeline;
+    bool is_alive_at_camera{};
+};
+
+void test_switch_shares_programs()
+{
+    constexpr const char* scene_key = "app:/data/camera_targets/Next.spfb";
+    {
+        scene source("camera_switch_source");
+        add_camera(source, "Next Camera", 0);
+        const auto file = make_scene_asset(source, scene_key);
+
+        scene world("camera_switch");
+        pipeline_watcher watcher;
+        watcher.pipeline = add_camera(world, "Camera", 0).get<camera_component>().get_pipeline_data().get_pipeline();
+        world.registry->on_construct<camera_component>().connect<&pipeline_watcher::on_camera>(watcher);
+        check(world.load_from(file, false), "the next scene loads");
+        check(watcher.is_alive_at_camera, "the outgoing camera's pipeline lives while the next camera makes its own");
+        check(watcher.pipeline.expired(), "and goes once the scene is loaded");
+        world.registry->on_construct<camera_component>().disconnect<&pipeline_watcher::on_camera>(watcher);
+    }
+    get_asset_manager().unload_asset<scene_prefab>(scene_key);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------------
@@ -744,6 +779,7 @@ void run_camera_targets_suite(rtti::context& ctx)
     RUN_RENDERING_CASE(test_camera_view_size());
     RUN_RENDERING_CASE(test_hidden_game_view_release(ctx));
     RUN_RENDERING_CASE(test_scene_round_trip());
+    RUN_RENDERING_CASE(test_switch_shares_programs());
 #undef RUN_RENDERING_CASE
     unload_all_textures();
     gfx::shutdown();
