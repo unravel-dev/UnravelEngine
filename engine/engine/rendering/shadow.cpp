@@ -321,6 +321,34 @@ constexpr uint64_t MOVER_SETTLE_FRAMES = 30;
 /// costs less than restoring the whole tile.
 constexpr uint32_t STATIC_COPY_MIN_CASTERS = 4;
 
+/// The most render passes one light's maps take: four cascades, each blurred in two passes. A point light takes ten at
+/// most, its static copy and its map with a view ahead and four faces each.
+constexpr bgfx::ViewId SHADOW_MAX_LIGHT_PASSES = 12;
+
+/// What the maps clear to: the blur fails on completely white regions.
+constexpr uint32_t SHADOW_CLEAR_COLOR = 0xfefefefe;
+
+constexpr const char* SHADOW_MAP_PASS_NAMES[ShadowMapRenderTargets::Count] = {
+    "Shadowmap Pass 1", "Shadowmap Pass 2", "Shadowmap Pass 3", "Shadowmap Pass 4"};
+
+constexpr const char* SHADOW_VERTICAL_BLUR_PASS_NAMES[ShadowMapRenderTargets::Count] = {
+    "Shadowmap VBlur Pass 0", "Shadowmap VBlur Pass 1", "Shadowmap VBlur Pass 2", "Shadowmap VBlur Pass 3"};
+
+constexpr const char* SHADOW_HORIZONTAL_BLUR_PASS_NAMES[ShadowMapRenderTargets::Count] = {
+    "Shadowmap HBlur Pass 0", "Shadowmap HBlur Pass 1", "Shadowmap HBlur Pass 2", "Shadowmap HBlur Pass 3"};
+
+/// Sets @p view up for a quad (screenSpaceQuad) over the square of @p size texels at @p x, @p y of @p target.
+void set_quad_view(bgfx::ViewId view, uint16_t x, uint16_t y, uint16_t size, bgfx::FrameBufferHandle target)
+{
+    float quad_view[16];
+    float quad_proj[16];
+    bx::mtxIdentity(quad_view);
+    bx::mtxOrtho(quad_proj, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 100.0f, 0.0f, false);
+    bgfx::setViewRect(view, x, y, size, size);
+    bgfx::setViewTransform(view, quad_view, quad_proj);
+    bgfx::setViewFrameBuffer(view, target);
+}
+
 /// Mixes @p value into a cached-map key (shadow map caching).
 auto mix_key(uint64_t key, uint64_t value) -> uint64_t
 {
@@ -1275,6 +1303,7 @@ auto shadowmap_generator::already_resolved() const -> bool
 void shadowmap_generator::mark_resolved()
 {
     last_resolve_frame_ = gfx::get_render_frame();
+    out_of_passes_frame_ = UINT64_MAX;
     atlas_generation_ = shadow_atlas::get().get_generation();
 }
 
@@ -1299,7 +1328,17 @@ auto shadowmap_generator::make_atlas_request(const light& l, float importance) c
 
 auto shadowmap_generator::has_shadow_map() const -> bool
 {
-    return uses_atlas_ ? atlas_tile_.has_value() : bgfx::isValid(rt_shadow_map_[0]);
+    return !is_out_of_passes() && (uses_atlas_ ? atlas_tile_.has_value() : bgfx::isValid(rt_shadow_map_[0]));
+}
+
+auto shadowmap_generator::is_out_of_passes() const -> bool
+{
+    return out_of_passes_frame_ != UINT64_MAX;
+}
+
+auto shadowmap_generator::is_settled_this_frame() const -> bool
+{
+    return already_resolved() || out_of_passes_frame_ == gfx::get_render_frame();
 }
 
 auto shadowmap_generator::get_map_uv_rect() const -> math::vec4
@@ -2044,19 +2083,14 @@ void shadowmap_generator::update_bias_uniforms()
 
 void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models, const camera& cam, ::unravel::rendering::pipeline_stats* stats)
 {
-    mark_resolved();
     graph_camera_position_ = cam.get_position();
     programs_.graph_materials.release_unused();
     if(uses_atlas_ && !atlas_tile_)
     {
         // Not even the smallest tile was free: the light shades unshadowed this frame (has_shadow_map).
+        mark_resolved();
         return;
     }
-    // Where the spot and point maps go: the light's atlas tile, or its own map.
-    const bgfx::FrameBufferHandle map_target = uses_atlas_ ? shadow_atlas::get().get_frame_buffer() : rt_shadow_map_[0];
-    const uint16_t map_x = uses_atlas_ ? atlas_tile_->x : uint16_t(0);
-    const uint16_t map_y = uses_atlas_ ? atlas_tile_->y : uint16_t(0);
-
     ShadowMapSettings* currentSmSettings =
         &sm_settings_[settings_.m_lightType][settings_.m_depthImpl][settings_.m_smImpl];
 
@@ -2072,6 +2106,13 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
     }
     uint64_t view_keys[ShadowMapRenderTargets::Count] = {};
     const uint8_t render_views = collection.reuse_all ? uint8_t(0) : select_views_to_render(collection, view_keys);
+    if(render_views != 0u && !has_passes_for_maps())
+    {
+        // Not resolved: the maps hold what they held, under the keys they had, until a frame has passes for them.
+        out_of_passes_frame_ = gfx::get_render_frame();
+        return;
+    }
+    mark_resolved();
     if(stats != nullptr)
     {
         // A local light's map counts once, a cascade once each.
@@ -2110,277 +2151,157 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
         collect_shadow_casters(models, light_frustums_, currentSmSettings, &cam, caster_filter::all, collection, stats);
     }
 
-    auto& lightView = light_view_;
-    auto& lightProj = light_proj_;
-    auto& lightFrustums = light_frustums_;
-
-    float screenProj[16];
-    float screenView[16];
-    bx::mtxIdentity(screenView);
-
-    bx::mtxOrtho(screenProj, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 100.0f, 0.0f, false);
-
-    
-    /// begin generating
-    gfx::render_pass shadowmap_pass_0("ShadowmapPass 0");
-    gfx::render_pass shadowmap_pass_1("Shadowmap Pass 1");
-    gfx::render_pass shadowmap_pass_2("Shadowmap Pass 2");
-    gfx::render_pass shadowmap_pass_3("Shadowmap Pass 3");
-    gfx::render_pass shadowmap_pass_4("Shadowmap Pass 4");
-    gfx::render_pass shadowmap_vblur_pass_0("Shadowmap VBlur Pass 0");
-    gfx::render_pass shadowmap_hblur_pass_0("Shadowmap HBlur Pass 0");
-    gfx::render_pass shadowmap_vblur_pass_1("Shadowmap VBlur Pass 1");
-    gfx::render_pass shadowmap_hblur_pass_1("Shadowmap HBlur Pass 1");
-    gfx::render_pass shadowmap_vblur_pass_2("Shadowmap VBlur Pass 2");
-    gfx::render_pass shadowmap_hblur_pass_2("Shadowmap HBlur Pass 2");
-    gfx::render_pass shadowmap_vblur_pass_3("Shadowmap VBlur Pass 3");
-    gfx::render_pass shadowmap_hblur_pass_3("Shadowmap HBlur Pass 3");
-
-    auto RENDERVIEW_SHADOWMAP_0_ID = shadowmap_pass_0.id;
-    auto RENDERVIEW_SHADOWMAP_1_ID = shadowmap_pass_1.id;
-    auto RENDERVIEW_SHADOWMAP_2_ID = shadowmap_pass_2.id;
-    auto RENDERVIEW_SHADOWMAP_3_ID = shadowmap_pass_3.id;
-    auto RENDERVIEW_SHADOWMAP_4_ID = shadowmap_pass_4.id;
-    auto RENDERVIEW_VBLUR_0_ID = shadowmap_vblur_pass_0.id;
-    auto RENDERVIEW_HBLUR_0_ID = shadowmap_hblur_pass_0.id;
-    auto RENDERVIEW_VBLUR_1_ID = shadowmap_vblur_pass_1.id;
-    auto RENDERVIEW_HBLUR_1_ID = shadowmap_hblur_pass_1.id;
-    auto RENDERVIEW_VBLUR_2_ID = shadowmap_vblur_pass_2.id;
-    auto RENDERVIEW_HBLUR_2_ID = shadowmap_hblur_pass_2.id;
-    auto RENDERVIEW_VBLUR_3_ID = shadowmap_vblur_pass_3.id;
-    auto RENDERVIEW_HBLUR_3_ID = shadowmap_hblur_pass_3.id;
-
-    if(LightType::DirectionalLight != settings_.m_lightType)
+    // Views are taken only for what this light renders: a frame has a fixed number of them for all its lights.
+    const map_views views = take_map_views(render_views, uses_static_copy);
+    if(is_directional)
     {
-        /**
-         * RENDERVIEW_SHADOWMAP_0_ID - Clear (point light), stencil mask, restore from the static copy.
-         * RENDERVIEW_SHADOWMAP_1_ID..4 - The spot light's map, or the point light's tetrahedron faces.
-         * RENDERVIEW_VBLUR_0_ID - Vertical blur.
-         * RENDERVIEW_HBLUR_0_ID - Horizontal blur.
-         */
-        const bgfx::ViewId local_views[5] = {RENDERVIEW_SHADOWMAP_0_ID,
-                                             RENDERVIEW_SHADOWMAP_1_ID,
-                                             RENDERVIEW_SHADOWMAP_2_ID,
-                                             RENDERVIEW_SHADOWMAP_3_ID,
-                                             RENDERVIEW_SHADOWMAP_4_ID};
-        set_local_light_views(local_views, map_target, map_x, map_y);
-
-        bgfx::setViewRect(RENDERVIEW_VBLUR_0_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewRect(RENDERVIEW_HBLUR_0_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewTransform(RENDERVIEW_VBLUR_0_ID, screenView, screenProj);
-        bgfx::setViewTransform(RENDERVIEW_HBLUR_0_ID, screenView, screenProj);
-        bgfx::setViewFrameBuffer(RENDERVIEW_VBLUR_0_ID, rt_blur_);
-        bgfx::setViewFrameBuffer(RENDERVIEW_HBLUR_0_ID, rt_shadow_map_[0]);
+        begin_cascades(views, render_views);
     }
-    else // LightType::DirectionalLight == settings.m_lightType
+    else
     {
-        /**
-         * RENDERVIEW_SHADOWMAP_1_ID - Craft shadow map for first  split.
-         * RENDERVIEW_SHADOWMAP_2_ID - Craft shadow map for second split.
-         * RENDERVIEW_SHADOWMAP_3_ID - Craft shadow map for third  split.
-         * RENDERVIEW_SHADOWMAP_4_ID - Craft shadow map for fourth split.
-         * RENDERVIEW_VBLUR_0_ID - Vertical   blur for first  split.
-         * RENDERVIEW_HBLUR_0_ID - Horizontal blur for first  split.
-         * RENDERVIEW_VBLUR_1_ID - Vertical   blur for second split.
-         * RENDERVIEW_HBLUR_1_ID - Horizontal blur for second split.
-         * RENDERVIEW_VBLUR_2_ID - Vertical   blur for third  split.
-         * RENDERVIEW_HBLUR_2_ID - Horizontal blur for third  split.
-         * RENDERVIEW_VBLUR_3_ID - Vertical   blur for fourth split.
-         * RENDERVIEW_HBLUR_3_ID - Horizontal blur for fourth split.
-         */
-
-        bgfx::setViewRect(RENDERVIEW_SHADOWMAP_1_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewRect(RENDERVIEW_SHADOWMAP_2_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewRect(RENDERVIEW_SHADOWMAP_3_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewRect(RENDERVIEW_SHADOWMAP_4_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewRect(RENDERVIEW_VBLUR_0_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewRect(RENDERVIEW_HBLUR_0_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewRect(RENDERVIEW_VBLUR_1_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewRect(RENDERVIEW_HBLUR_1_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewRect(RENDERVIEW_VBLUR_2_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewRect(RENDERVIEW_HBLUR_2_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewRect(RENDERVIEW_VBLUR_3_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewRect(RENDERVIEW_HBLUR_3_ID, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-
-        // Each cascade now has its own light view matrix for improved stability
-        bgfx::setViewTransform(RENDERVIEW_SHADOWMAP_1_ID, lightView[0], lightProj[0]);
-        bgfx::setViewTransform(RENDERVIEW_SHADOWMAP_2_ID, lightView[0], lightProj[1]);
-        bgfx::setViewTransform(RENDERVIEW_SHADOWMAP_3_ID, lightView[0], lightProj[2]);
-        bgfx::setViewTransform(RENDERVIEW_SHADOWMAP_4_ID, lightView[0], lightProj[3]);
-        // The cascades' views take offsets from origin_ (gfx::set_view_origin).
-        gfx::set_view_origin(RENDERVIEW_SHADOWMAP_1_ID, math::value_ptr(origin_));
-        gfx::set_view_origin(RENDERVIEW_SHADOWMAP_2_ID, math::value_ptr(origin_));
-        gfx::set_view_origin(RENDERVIEW_SHADOWMAP_3_ID, math::value_ptr(origin_));
-        gfx::set_view_origin(RENDERVIEW_SHADOWMAP_4_ID, math::value_ptr(origin_));
-        // Their casters' dither counts from where the world's texel grid starts in each map.
-        const bgfx::ViewId cascade_views[] = {
-            RENDERVIEW_SHADOWMAP_1_ID, RENDERVIEW_SHADOWMAP_2_ID, RENDERVIEW_SHADOWMAP_3_ID, RENDERVIEW_SHADOWMAP_4_ID};
-        for(uint8_t ii = 0; ii < std::size(cascade_views); ++ii)
+        // The restore writes every texel of the tile: only the stencil the mask starts from is cleared.
+        const uint16_t restored_flags = uses_stencil_mask() ? BGFX_CLEAR_STENCIL : BGFX_CLEAR_NONE;
+        const uint16_t all_flags = BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL;
+        begin_local_light_map(views,
+                              uses_atlas_ ? shadow_atlas::get().get_frame_buffer() : rt_shadow_map_[0],
+                              uses_static_copy ? restored_flags : all_flags);
+        if(uses_static_copy)
         {
-            const float dither_origin[2] = {cascade_dither_origins_[ii].x, cascade_dither_origins_[ii].y};
-            gfx::set_view_dither_origin(cascade_views[ii], dither_origin);
+            submit_static_copy_restore(*views.ahead);
         }
-
-        bgfx::setViewTransform(RENDERVIEW_VBLUR_0_ID, screenView, screenProj);
-        bgfx::setViewTransform(RENDERVIEW_HBLUR_0_ID, screenView, screenProj);
-        bgfx::setViewTransform(RENDERVIEW_VBLUR_1_ID, screenView, screenProj);
-        bgfx::setViewTransform(RENDERVIEW_HBLUR_1_ID, screenView, screenProj);
-        bgfx::setViewTransform(RENDERVIEW_VBLUR_2_ID, screenView, screenProj);
-        bgfx::setViewTransform(RENDERVIEW_HBLUR_2_ID, screenView, screenProj);
-        bgfx::setViewTransform(RENDERVIEW_VBLUR_3_ID, screenView, screenProj);
-        bgfx::setViewTransform(RENDERVIEW_HBLUR_3_ID, screenView, screenProj);
-
-        bgfx::setViewFrameBuffer(RENDERVIEW_SHADOWMAP_1_ID, rt_shadow_map_[0]);
-        bgfx::setViewFrameBuffer(RENDERVIEW_SHADOWMAP_2_ID, rt_shadow_map_[1]);
-        bgfx::setViewFrameBuffer(RENDERVIEW_SHADOWMAP_3_ID, rt_shadow_map_[2]);
-        bgfx::setViewFrameBuffer(RENDERVIEW_SHADOWMAP_4_ID, rt_shadow_map_[3]);
-        bgfx::setViewFrameBuffer(RENDERVIEW_VBLUR_0_ID, rt_blur_);          // vblur
-        bgfx::setViewFrameBuffer(RENDERVIEW_HBLUR_0_ID, rt_shadow_map_[0]); // hblur
-        bgfx::setViewFrameBuffer(RENDERVIEW_VBLUR_1_ID, rt_blur_);          // vblur
-        bgfx::setViewFrameBuffer(RENDERVIEW_HBLUR_1_ID, rt_shadow_map_[1]); // hblur
-        bgfx::setViewFrameBuffer(RENDERVIEW_VBLUR_2_ID, rt_blur_);          // vblur
-        bgfx::setViewFrameBuffer(RENDERVIEW_HBLUR_2_ID, rt_shadow_map_[2]); // hblur
-        bgfx::setViewFrameBuffer(RENDERVIEW_VBLUR_3_ID, rt_blur_);          // vblur
-        bgfx::setViewFrameBuffer(RENDERVIEW_HBLUR_3_ID, rt_shadow_map_[3]); // hblur
     }
+    submit_shadow_casters(render_views, views, light_frustums_, currentSmSettings, collection, true, stats);
+    // A restored map holds its static copy's casters.
+    needs_clear_ = collection.anything_collected || uses_static_copy;
+    keep_view_keys(render_views, view_keys);
 
-    // Clear shadowmap rendertarget at beginning.
-    const bool uses_stencil_mask = LightType::PointLight == settings_.m_lightType && settings_.m_stencilPack;
-    uint8_t flags0 = (LightType::DirectionalLight == settings_.m_lightType)
-                         ? 0
-                         : BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL;
-    // The restore writes every texel of the tile: only the stencil the mask starts from is cleared.
-    if(uses_static_copy)
+    const bool is_blurred_type = SmImpl::VSM == settings_.m_smImpl || SmImpl::ESM == settings_.m_smImpl;
+    if(collection.anything_collected && is_blurred_type && currentSmSettings->m_doBlur)
     {
-        flags0 = uses_stencil_mask ? BGFX_CLEAR_STENCIL : 0;
+        blur_maps(render_views);
     }
+}
 
-    // A spot light's map clears in its one draw view, which has the same target and rect: a view of its own for the
-    // clear opens one more render pass per light. A point light clears in view 0, ahead of its stencil mask and faces,
-    // and so does a restored map, ahead of the casters that move.
-    const bgfx::ViewId clear_view = (LightType::SpotLight == settings_.m_lightType && !uses_static_copy)
-                                        ? RENDERVIEW_SHADOWMAP_1_ID
-                                        : RENDERVIEW_SHADOWMAP_0_ID;
-    bgfx::setViewClear(clear_view,
-                       flags0,
-                       0xfefefefe // blur fails on completely white regions
-                       ,
-                       clear_values_.clear_depth,
-                       clear_values_.clear_stencil);
-    // A directional light clears per cascade below: its view 0 has no clear, no draws and no target of its own, and
-    // touched it would still open a render pass on whatever that view id targeted last.
-    if(flags0 != 0)
+void shadowmap_generator::keep_view_keys(uint8_t render_views, const uint64_t keys[ShadowMapRenderTargets::Count])
+{
+    for(uint8_t ii = 0; ii < get_view_count(); ++ii)
     {
-        bgfx::touch(clear_view);
+        if((render_views & (1u << ii)) != 0u)
+        {
+            view_keys_[ii] = keys[ii];
+            // A view a geometry caster could not be drawn into renders again next frame.
+            view_key_valid_[ii] = (missed_geometry_views_ & (1u << ii)) == 0u;
+        }
     }
+    if(missed_geometry_views_ != 0u)
+    {
+        casters_key_valid_ = false;
+    }
+}
 
-    const uint8_t flags1 =
-        (LightType::DirectionalLight == settings_.m_lightType) ? BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH : 0;
+auto shadowmap_generator::has_passes_for_maps() const -> bool
+{
+    if(LightType::DirectionalLight == settings_.m_lightType)
+    {
+        return gfx::render_pass::get_passes_left() >= SHADOW_MAX_LIGHT_PASSES;
+    }
+    return gfx::render_pass::can_spare_passes(SHADOW_MAX_LIGHT_PASSES);
+}
 
-    // Only the cascades clear here (the local lights cleared above): a view without a clear needs no touch, and an empty
-    // view left untouched costs nothing, where a touched one still opens a render pass. A reused cascade keeps its
-    // content: no clear.
-    for(uint8_t ii = 0; ii < 4 && flags1 != 0; ++ii)
+auto shadowmap_generator::take_map_views(uint8_t render_views, bool is_restored) const -> map_views
+{
+    map_views views;
+    if(is_restored || LightType::PointLight == settings_.m_lightType)
+    {
+        views.ahead = gfx::render_pass("Shadowmap Pass 0").id;
+    }
+    for(uint8_t ii = 0; ii < get_view_count(); ++ii)
+    {
+        if((render_views & (1u << ii)) != 0u)
+        {
+            views.maps[ii] = gfx::render_pass(SHADOW_MAP_PASS_NAMES[ii]).id;
+        }
+    }
+    return views;
+}
+
+auto shadowmap_generator::uses_stencil_mask() const -> bool
+{
+    return LightType::PointLight == settings_.m_lightType && settings_.m_stencilPack;
+}
+
+void shadowmap_generator::begin_cascades(const map_views& views, uint8_t render_views) const
+{
+    for(uint8_t ii = 0; ii < get_view_count(); ++ii)
     {
         if((render_views & (1u << ii)) == 0u)
         {
             continue;
         }
-        bgfx::setViewClear(RENDERVIEW_SHADOWMAP_1_ID + ii,
-                           flags1,
-                           0xfefefefe // blur fails on completely white regions
-                           ,
+        const bgfx::ViewId view = views.maps[ii];
+        bgfx::setViewRect(view, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
+        bgfx::setViewTransform(view, light_view_[0], light_proj_[ii]);
+        // The cascades' views take offsets from origin_ (gfx::set_view_origin).
+        gfx::set_view_origin(view, math::value_ptr(origin_));
+        // Their casters' dither counts from where the world's texel grid starts in each map.
+        const float dither_origin[2] = {cascade_dither_origins_[ii].x, cascade_dither_origins_[ii].y};
+        gfx::set_view_dither_origin(view, dither_origin);
+        bgfx::setViewFrameBuffer(view, rt_shadow_map_[ii]);
+        bgfx::setViewClear(view,
+                           BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH,
+                           SHADOW_CLEAR_COLOR,
                            clear_values_.clear_depth,
                            clear_values_.clear_stencil);
-        bgfx::touch(RENDERVIEW_SHADOWMAP_1_ID + ii);
+        bgfx::touch(view);
     }
+}
 
-    // Render.
-
-    // uniforms_.submitConstUniforms();
-    // uniforms_.submitPerFrameUniforms();
-
-    const bool anythingDrawn = collection.anything_collected;
-    // Craft shadow map.
+void shadowmap_generator::begin_local_light_map(const map_views& views,
+                                                bgfx::FrameBufferHandle target,
+                                                uint16_t clear_flags) const
+{
+    set_local_light_views(views, target);
+    if(clear_flags != BGFX_CLEAR_NONE)
     {
-        if(uses_static_copy)
-        {
-            submit_static_copy_restore(RENDERVIEW_SHADOWMAP_0_ID);
-        }
-        // Craft stencil mask for point light shadow map packing.
-        if(uses_stencil_mask)
-        {
-            submit_stencil_mask(RENDERVIEW_SHADOWMAP_0_ID);
-        }
-
-        submit_shadow_casters(render_views, RENDERVIEW_SHADOWMAP_1_ID, lightFrustums, currentSmSettings, collection, true, stats);
-        // A restored map holds its static copy's casters.
-        needs_clear_ = anythingDrawn || uses_static_copy;
-        for(uint8_t ii = 0; ii < get_view_count(); ++ii)
-        {
-            if((render_views & (1u << ii)) != 0u)
-            {
-                view_keys_[ii] = view_keys[ii];
-                // A view a geometry caster could not be drawn into renders again next frame.
-                view_key_valid_[ii] = (missed_geometry_views_ & (1u << ii)) == 0u;
-            }
-        }
-        if(missed_geometry_views_ != 0u)
-        {
-            casters_key_valid_ = false;
-        }
+        // A spot light's map clears in its one draw view, which has the same target and rect: a view of its own for
+        // the clear opens one more render pass per light.
+        const bgfx::ViewId view = views.ahead.value_or(views.maps[0]);
+        bgfx::setViewClear(view,
+                           clear_flags,
+                           SHADOW_CLEAR_COLOR,
+                           clear_values_.clear_depth,
+                           clear_values_.clear_stencil);
+        bgfx::touch(view);
     }
-
-    if(anythingDrawn)
+    if(uses_stencil_mask())
     {
-        PackDepth::Enum depthType = (SmImpl::VSM == settings_.m_smImpl) ? PackDepth::VSM : PackDepth::RGBA;
-        bool bVsmOrEsm = (SmImpl::VSM == settings_.m_smImpl) || (SmImpl::ESM == settings_.m_smImpl);
+        submit_stencil_mask(*views.ahead);
+    }
+}
 
-        // Blur shadow map: the views rendered this time (a reused one is blurred already).
-        if(bVsmOrEsm && currentSmSettings->m_doBlur && (render_views & 1u) != 0u)
+void shadowmap_generator::blur_maps(uint8_t render_views) const
+{
+    const auto blur =
+        [&](const char* name, bgfx::FrameBufferHandle from, bgfx::FrameBufferHandle to, gpu_program& program)
+    {
+        const gfx::render_pass pass(name);
+        set_quad_view(pass.id, 0, 0, current_shadow_map_size_, to);
+        bgfx::setTexture(4, shadow_map_[0], bgfx::getTexture(from));
+        bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+        screenSpaceQuad();
+        program.begin();
+        bgfx::submit(pass.id, program.native_handle());
+        program.end();
+    };
+
+    const PackDepth::Enum depth_type = get_depth_type();
+    const uint8_t map_count = LightType::DirectionalLight == settings_.m_lightType ? get_view_count() : uint8_t(1);
+    for(uint8_t ii = 0; ii < map_count; ++ii)
+    {
+        if((render_views & (1u << ii)) != 0u)
         {
-            bgfx::setTexture(4, shadow_map_[0], bgfx::getTexture(rt_shadow_map_[0]));
-            bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
-            screenSpaceQuad();
-            programs_.m_vBlur[depthType]->begin();
-            bgfx::submit(RENDERVIEW_VBLUR_0_ID, programs_.m_vBlur[depthType]->native_handle());
-            programs_.m_vBlur[depthType]->end();
-
-            bgfx::setTexture(4, shadow_map_[0], bgfx::getTexture(rt_blur_));
-            bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
-            screenSpaceQuad();
-            programs_.m_hBlur[depthType]->begin();
-            bgfx::submit(RENDERVIEW_HBLUR_0_ID, programs_.m_hBlur[depthType]->native_handle());
-            programs_.m_hBlur[depthType]->end();
-        }
-        if(bVsmOrEsm && currentSmSettings->m_doBlur)
-        {
-            if(LightType::DirectionalLight == settings_.m_lightType)
-            {
-                for(uint8_t ii = 1, jj = 2; ii < settings_.m_numSplits; ++ii, jj += 2)
-                {
-                    if((render_views & (1u << ii)) == 0u)
-                    {
-                        continue;
-                    }
-                    const bgfx::ViewId viewId = RENDERVIEW_VBLUR_0_ID + jj;
-
-                    // Each blur begins its own program: the first cascade's blur may have been skipped.
-                    bgfx::setTexture(4, shadow_map_[0], bgfx::getTexture(rt_shadow_map_[ii]));
-                    bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
-                    screenSpaceQuad();
-                    programs_.m_vBlur[depthType]->begin();
-                    bgfx::submit(viewId, programs_.m_vBlur[depthType]->native_handle());
-                    programs_.m_vBlur[depthType]->end();
-
-                    bgfx::setTexture(4, shadow_map_[0], bgfx::getTexture(rt_blur_));
-                    bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
-                    screenSpaceQuad();
-                    programs_.m_hBlur[depthType]->begin();
-                    bgfx::submit(viewId + 1, programs_.m_hBlur[depthType]->native_handle());
-                    programs_.m_hBlur[depthType]->end();
-                }
-            }
+            blur(SHADOW_VERTICAL_BLUR_PASS_NAMES[ii], rt_shadow_map_[ii], rt_blur_, *programs_.m_vBlur[depth_type]);
+            blur(SHADOW_HORIZONTAL_BLUR_PASS_NAMES[ii], rt_blur_, rt_shadow_map_[ii], *programs_.m_hBlur[depth_type]);
         }
     }
 }
@@ -2849,8 +2770,7 @@ auto shadowmap_generator::compute_view_settings_key(uint8_t view) const -> uint6
     }
     // The matrices the view renders with (generate_shadowmaps' setViewTransform).
     const bool is_directional = LightType::DirectionalLight == settings_.m_lightType;
-    const bool is_vertical_face =
-        LightType::PointLight == settings_.m_lightType && settings_.m_stencilPack && view >= TetrahedronFaces::Blue;
+    const bool is_vertical_face = uses_stencil_mask() && view >= TetrahedronFaces::Blue;
     const float* view_matrix = light_view_[is_directional ? 0 : view];
     const float* proj_matrix =
         is_directional ? light_proj_[view] : light_proj_[is_vertical_face ? ProjType::Vertical : ProjType::Horizontal];
@@ -2909,82 +2829,63 @@ void shadowmap_generator::refresh_static_copy(const shadow_map_models_t& models,
         return;
     }
 
-    gfx::render_pass static_pass_0("Shadowmap Static Copy 0");
-    gfx::render_pass static_pass_1("Shadowmap Static Copy 1");
-    gfx::render_pass static_pass_2("Shadowmap Static Copy 2");
-    gfx::render_pass static_pass_3("Shadowmap Static Copy 3");
-    gfx::render_pass static_pass_4("Shadowmap Static Copy 4");
-    const bgfx::ViewId views[5] = {static_pass_0.id, static_pass_1.id, static_pass_2.id, static_pass_3.id, static_pass_4.id};
-    set_local_light_views(views, target, atlas_tile_->x, atlas_tile_->y);
-
-    // Depth and stencil only. A spot light clears in its one draw view, a point light ahead of its mask and faces.
-    const bgfx::ViewId clear_view = (LightType::SpotLight == settings_.m_lightType) ? views[1] : views[0];
-    bgfx::setViewClear(clear_view, BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL, 0, clear_values_.clear_depth, clear_values_.clear_stencil);
-    bgfx::touch(clear_view);
-    if(LightType::PointLight == settings_.m_lightType && settings_.m_stencilPack)
-    {
-        submit_stencil_mask(views[0]);
-    }
+    // Depth and stencil only: the copy has no colour.
+    const gfx::render_pass::scope scope("Shadowmap Static Copy");
+    const uint8_t all_views = uint8_t((1u << get_view_count()) - 1u);
+    const map_views views = take_map_views(all_views, false);
+    begin_local_light_map(views, target, BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL);
 
     collect_shadow_casters(models, light_frustums_, currentSmSettings, &cam, caster_filter::static_only, collection, stats);
-    const uint8_t all_views = uint8_t((1u << get_view_count()) - 1u);
-    submit_shadow_casters(all_views, views[1], light_frustums_, currentSmSettings, collection, false, stats);
+    submit_shadow_casters(all_views, views, light_frustums_, currentSmSettings, collection, false, stats);
 
     static_copy_key_ = collection.static_key;
     static_copy_generation_ = generation;
     static_copy_valid_ = true;
 }
 
-void shadowmap_generator::set_local_light_views(const bgfx::ViewId views[5],
-                                                bgfx::FrameBufferHandle target,
-                                                uint16_t map_x,
-                                                uint16_t map_y) const
+void shadowmap_generator::set_local_light_views(const map_views& views, bgfx::FrameBufferHandle target) const
 {
-    float screen_view[16];
-    float screen_proj[16];
-    bx::mtxIdentity(screen_view);
-    bx::mtxOrtho(screen_proj, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 100.0f, 0.0f, false);
-
+    const uint16_t map_x = uses_atlas_ ? atlas_tile_->x : uint16_t(0);
+    const uint16_t map_y = uses_atlas_ ? atlas_tile_->y : uint16_t(0);
     const uint16_t f = current_shadow_map_size_;     // full size
     const uint16_t h = current_shadow_map_size_ / 2; // half size
-    bgfx::setViewRect(views[0], map_x, map_y, f, f);
-    bgfx::setViewTransform(views[0], screen_view, screen_proj);
-    bgfx::setViewFrameBuffer(views[0], target);
+    if(views.ahead)
+    {
+        set_quad_view(*views.ahead, map_x, map_y, f, target);
+    }
+    const auto& maps = views.maps;
+    for(uint8_t ii = 0; ii < get_view_count(); ++ii)
+    {
+        // The light's views take offsets from the light (origin_, gfx::set_view_origin).
+        gfx::set_view_origin(maps[ii], math::value_ptr(origin_));
+        bgfx::setViewFrameBuffer(maps[ii], target);
+    }
     if(LightType::SpotLight == settings_.m_lightType)
     {
-        bgfx::setViewRect(views[1], map_x, map_y, f, f);
-        bgfx::setViewTransform(views[1], light_view_[0], light_proj_[ProjType::Horizontal]);
-        // The light's views take offsets from the light (origin_, gfx::set_view_origin).
-        gfx::set_view_origin(views[1], math::value_ptr(origin_));
-        bgfx::setViewFrameBuffer(views[1], target);
+        bgfx::setViewRect(maps[0], map_x, map_y, f, f);
+        bgfx::setViewTransform(maps[0], light_view_[0], light_proj_[ProjType::Horizontal]);
         return;
     }
     if(settings_.m_stencilPack)
     {
-        bgfx::setViewRect(views[1], map_x, map_y, f, h);
-        bgfx::setViewRect(views[2], map_x, uint16_t(map_y + h), f, h);
-        bgfx::setViewRect(views[3], map_x, map_y, h, f);
-        bgfx::setViewRect(views[4], uint16_t(map_x + h), map_y, h, f);
+        bgfx::setViewRect(maps[0], map_x, map_y, f, h);
+        bgfx::setViewRect(maps[1], map_x, uint16_t(map_y + h), f, h);
+        bgfx::setViewRect(maps[2], map_x, map_y, h, f);
+        bgfx::setViewRect(maps[3], uint16_t(map_x + h), map_y, h, f);
     }
     else
     {
-        bgfx::setViewRect(views[1], map_x, map_y, h, h);
-        bgfx::setViewRect(views[2], uint16_t(map_x + h), map_y, h, h);
-        bgfx::setViewRect(views[3], map_x, uint16_t(map_y + h), h, h);
-        bgfx::setViewRect(views[4], uint16_t(map_x + h), uint16_t(map_y + h), h, h);
+        bgfx::setViewRect(maps[0], map_x, map_y, h, h);
+        bgfx::setViewRect(maps[1], uint16_t(map_x + h), map_y, h, h);
+        bgfx::setViewRect(maps[2], map_x, uint16_t(map_y + h), h, h);
+        bgfx::setViewRect(maps[3], uint16_t(map_x + h), uint16_t(map_y + h), h, h);
     }
     // The stencil-packed vertical faces (blue, red) use their own projection.
     const ProjType::Enum vertical = settings_.m_stencilPack ? ProjType::Vertical : ProjType::Horizontal;
-    bgfx::setViewTransform(views[1], light_view_[TetrahedronFaces::Green], light_proj_[ProjType::Horizontal]);
-    bgfx::setViewTransform(views[2], light_view_[TetrahedronFaces::Yellow], light_proj_[ProjType::Horizontal]);
-    bgfx::setViewTransform(views[3], light_view_[TetrahedronFaces::Blue], light_proj_[vertical]);
-    bgfx::setViewTransform(views[4], light_view_[TetrahedronFaces::Red], light_proj_[vertical]);
-    for(uint8_t ii = 1; ii < 5; ++ii)
-    {
-        // The faces' views take offsets from the light (origin_, gfx::set_view_origin).
-        gfx::set_view_origin(views[ii], math::value_ptr(origin_));
-        bgfx::setViewFrameBuffer(views[ii], target);
-    }
+    bgfx::setViewTransform(maps[0], light_view_[TetrahedronFaces::Green], light_proj_[ProjType::Horizontal]);
+    bgfx::setViewTransform(maps[1], light_view_[TetrahedronFaces::Yellow], light_proj_[ProjType::Horizontal]);
+    bgfx::setViewTransform(maps[2], light_view_[TetrahedronFaces::Blue], light_proj_[vertical]);
+    bgfx::setViewTransform(maps[3], light_view_[TetrahedronFaces::Red], light_proj_[vertical]);
 }
 
 void shadowmap_generator::submit_stencil_mask(bgfx::ViewId view) const
@@ -3057,7 +2958,7 @@ void shadowmap_generator::submit_static_copy_restore(bgfx::ViewId view) const
 auto shadowmap_generator::get_face_render_state(uint8_t face, bool writes_color) const -> RenderState
 {
     uint8_t index = RenderState::ShadowMap_PackDepth;
-    if(LightType::PointLight == settings_.m_lightType && settings_.m_stencilPack)
+    if(uses_stencil_mask())
     {
         index = uint8_t((face < 2) ? RenderState::ShadowMap_PackDepthHoriz : RenderState::ShadowMap_PackDepthVert);
     }
@@ -3070,7 +2971,7 @@ auto shadowmap_generator::get_face_render_state(uint8_t face, bool writes_color)
 }
 
 void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
-                                                bgfx::ViewId shadowmap_1_id,
+                                                const map_views& views,
                                                 const math::frustum lightFrustums[ShadowMapRenderTargets::Count],
                                                 ShadowMapSettings* currentSmSettings,
                                                 const shadow_collection& collection,
@@ -3082,7 +2983,13 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
         const uint8_t caster_views = caster.view_mask & view_mask;
         if(caster_views != 0u)
         {
-            submit_individual_caster(caster, caster_views, shadowmap_1_id, lightFrustums, currentSmSettings, writes_color, stats);
+            submit_individual_caster(caster,
+                                     caster_views,
+                                     views,
+                                     lightFrustums,
+                                     currentSmSettings,
+                                     writes_color,
+                                     stats);
         }
     }
     missed_geometry_views_ = 0;
@@ -3095,7 +3002,7 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
             if(is_drawn_here &&
                !submit_geometry_caster(caster,
                                        drawn_faces,
-                                       shadowmap_1_id + ii,
+                                       views.maps[ii],
                                        ii,
                                        lightFrustums,
                                        currentSmSettings,
@@ -3119,7 +3026,7 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
         {
             continue;
         }
-        const bgfx::ViewId viewId = shadowmap_1_id + ii;
+        const bgfx::ViewId viewId = views.maps[ii];
         const RenderState renderState = get_face_render_state(ii, writes_color);
         if(collection.has_static_batches)
         {
@@ -3213,7 +3120,7 @@ auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
 
 void shadowmap_generator::submit_individual_caster(const individual_caster& caster,
                                                    uint8_t view_mask,
-                                                   bgfx::ViewId shadowmap_1_id,
+                                                   const map_views& views,
                                                    const math::frustum lightFrustums[ShadowMapRenderTargets::Count],
                                                    ShadowMapSettings* currentSmSettings,
                                                    bool writes_color,
@@ -3241,7 +3148,7 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
             continue;
         }
 
-        const bgfx::ViewId viewId = shadowmap_1_id + ii;
+        const bgfx::ViewId viewId = views.maps[ii];
         const RenderState _renderState = get_face_render_state(ii, writes_color);
 
         // One draw per submesh: the models the batches do not take (skinned without skinned batching, or with

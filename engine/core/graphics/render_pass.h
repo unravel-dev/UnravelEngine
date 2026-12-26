@@ -132,6 +132,10 @@ struct render_pass
     /// The render pass ids this frame may still hand out before it runs out of them and is flushed part-way.
     static auto get_passes_left() -> bgfx::ViewId;
 
+    /// Whether the frame can give @p count ids to work a run can go without (a light's shadow maps) and still has the
+    /// ones a run is assumed to take at least.
+    static auto can_spare_passes(bgfx::ViewId count) -> bool;
+
     /// The render pass ids this frame has handed out so far.
     static auto get_pass_count() -> bgfx::ViewId;
     ///

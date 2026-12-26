@@ -13,6 +13,8 @@
  *   - a refresh renders no more than its own Faces Per Frame, and no more than the frame has left;
  *   - a probe the view does not see takes no faces, and no face starts once the frame has no render passes left
  *     for one;
+ *   - a face the frame had no passes left for all of (lights without their shadows) ends the view's bakes, and a
+ *     later frame renders it again;
  *   - a render outside the frame's budget (an asset preview) bakes a new probe whole in one render, even with the
  *     frame's budget spent;
  *   - where the GI reflections own a view, only environment probes are baked there; a probe some view left out
@@ -80,6 +82,8 @@ struct view_conditions
     bool gi_owns_reflections = false;
     /// The faces the frame's render passes have room for.
     std::size_t faces_with_room = std::numeric_limits<std::size_t>::max();
+    /// The faces the frame's render passes have room for all of; the ones after them lack shadows.
+    std::size_t whole_faces = std::numeric_limits<std::size_t>::max();
     /// The probes the view sees, by index; empty: every probe.
     std::vector<bool> sees;
 };
@@ -100,6 +104,7 @@ auto bake_view(probe_list& probes, probe_face_budget& budget, std::uint64_t fram
 
     frame_faces rendered(probes.size(), 0);
     std::size_t room = view.faces_with_room;
+    std::size_t whole_faces = view.whole_faces;
     probe_bake_steps steps;
     steps.sees = [&](const probe_bake_candidate& candidate)
     {
@@ -114,6 +119,9 @@ auto bake_view(probe_list& probes, probe_face_budget& budget, std::uint64_t fram
     {
         ++rendered[index_of(candidate)];
         --room;
+        const bool is_whole = whole_faces > 0;
+        whole_faces -= is_whole ? 1 : 0;
+        return is_whole;
     };
     steps.end_probe = [](const probe_bake_candidate& candidate, bool is_complete)
     {
@@ -292,6 +300,24 @@ void test_unseen_probes_and_render_pass_room()
           "the first probe completes, the second keeps its two faces for a later frame");
 }
 
+void test_faces_without_all_passes_render_again()
+{
+    std::printf("test_faces_without_all_passes_render_again\n");
+    auto probes = make_probes(2);
+    probe_face_budget budget;
+    std::uint64_t frame = 0;
+
+    view_conditions tight;
+    tight.whole_faces = 3;
+    const frame_faces first = run_frame(probes, budget, 12, ++frame, tight);
+    check(first[0] == 4 && first[1] == 0, "the face that lacks passes is the view's last one this frame");
+    check(!probes[0]->has_capture() && !probes[0]->already_generated(3), "and is not kept");
+
+    const frame_faces second = run_frame(probes, budget, 12, ++frame);
+    check(second[0] == 3 && probes[0]->has_capture(), "the next frame renders it again with the faces after it");
+    check(second[1] == 6 && probes[1]->has_capture(), "and goes on with the next probe");
+}
+
 void test_preview_bakes_whole()
 {
     std::printf("test_preview_bakes_whole\n");
@@ -443,6 +469,7 @@ void run_reflection_probe_bakes_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_bake_order());
     RUN_CASE(test_refresh_slices());
     RUN_CASE(test_unseen_probes_and_render_pass_room());
+    RUN_CASE(test_faces_without_all_passes_render_again());
     RUN_CASE(test_preview_bakes_whole());
     RUN_CASE(test_gi_reflections_leave_static_probes_out());
     RUN_CASE(test_settings_round_trip());

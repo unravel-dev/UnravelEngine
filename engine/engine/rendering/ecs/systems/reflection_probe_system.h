@@ -40,8 +40,9 @@ struct probe_bake_steps
     std::function<bool()> has_room_for_face;
     /// Before the first face of the probe in this view.
     std::function<void(const probe_bake_candidate&)> begin_probe;
-    /// Renders face @p face (0-5) of the probe's cubemap.
-    std::function<void(const probe_bake_candidate&, std::uint32_t face)> render_face;
+    /// Renders face @p face (0-5) of the probe's cubemap. False when the frame had no render passes left for all of it:
+    /// a later frame renders the face again.
+    std::function<bool(const probe_bake_candidate&, std::uint32_t face)> render_face;
     /// After the probe's last face in this view; @p is_complete when its bake has every face, to prefilter.
     std::function<void(const probe_bake_candidate&, bool is_complete)> end_probe;
 };

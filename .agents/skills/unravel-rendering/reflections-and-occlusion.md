@@ -30,7 +30,8 @@ Each indirect term takes only the occlusion it has not resolved itself.
 
 - A probe face is a whole nested run of the pipeline, dozens of render passes, and a frame has a limited number of
   views (`render_pass` flushes the frame part-way when it runs out). A face starts only while the frame has render
-  passes left for one (`render_pass::get_passes_left`).
+  passes left for one (`render_pass::get_passes_left`). One whose lights found none left for their shadow maps ends the
+  view's bakes, and a later frame renders it again.
 - `reflection_probe_system::bake_due_probes` drives every bake: probes without a capture first, then whole bakes, then
   refreshes. The faces come from one budget every camera of the frame spends (`probe_face_budget`,
   `graphics.reflection_probe_faces_per_frame`).

@@ -23,6 +23,7 @@
 #include <graphics/graphics.h>
 #include <hpp/small_vector.hpp>
 
+#include <array>
 #include <cstdint>
 #include <limits>
 
@@ -854,8 +855,17 @@ public:
         return uniforms_.m_shadowStrength;
     }
 
-    /// Whether the light has a map to sample: its own, or its tile in the atlas.
+    /// Whether the light has a map to sample: its own, or its tile in the atlas. None while the frame had no render
+    /// passes left for it (is_out_of_passes).
     auto has_shadow_map() const -> bool;
+
+    /// Whether the last generate_shadowmaps left the maps as they were because the frame had too few render passes
+    /// left. The light shades unshadowed until a later frame renders its maps.
+    auto is_out_of_passes() const -> bool;
+
+    /// Whether no later view of this render frame has to render a spot or point light's maps: they hold its result
+    /// (already_resolved), or it had no render passes left for them, of which it gets none back.
+    auto is_settled_this_frame() const -> bool;
 
     /// The light's map inside the texture get_rt_texture(0) returns, in uv (x, y, width, height): its atlas tile, or
     /// the whole texture for a map of its own.
@@ -981,6 +991,17 @@ private:
         bool skinned_batched = false;
     };
 
+    /// The bgfx views one render of the light's maps takes. Each is used by its own id: a frame that runs out of ids
+    /// starts again from the first, so one id says nothing about the next.
+    struct map_views
+    {
+        /// Runs ahead of the maps, for a light that needs it: a point light's clear and stencil mask, the restore from
+        /// the static copy.
+        hpp::optional<bgfx::ViewId> ahead;
+        /// A spot light's map, a point light's tetrahedron faces or the cascades: only those that render are taken.
+        std::array<bgfx::ViewId, ShadowMapRenderTargets::Count> maps{};
+    };
+
     /// The views this light renders into: 1 for a spot light, 4 tetrahedron faces, or the cascades.
     auto get_view_count() const -> uint8_t;
 
@@ -1053,12 +1074,35 @@ private:
                              shadow_collection& collection,
                              ::unravel::rendering::pipeline_stats* stats);
 
-    /// Sets the rect, transform and frame buffer of a spot or point light's views: views[0] for the clear and the
-    /// stencil mask, views[1..4] for the faces, in the light's tile at @p map_x, @p map_y of @p target.
-    void set_local_light_views(const bgfx::ViewId views[5],
-                               bgfx::FrameBufferHandle target,
-                               uint16_t map_x,
-                               uint16_t map_y) const;
+    /// Whether the frame has the render passes this light's maps may take. A spot or point light leaves the rest of the
+    /// run its own; the sun, whose shadows cover the view, takes from those too.
+    auto has_passes_for_maps() const -> bool;
+
+    /// Takes the views of one render of the light's maps: one for each of @p render_views (a bit each), and one ahead
+    /// of them (map_views::ahead) for a point light or a map its static copy is restored into (@p is_restored).
+    auto take_map_views(uint8_t render_views, bool is_restored) const -> map_views;
+
+    /// Sets the cascades of @p render_views, a bit each, up to draw their casters and clears them. The others keep
+    /// their content.
+    void begin_cascades(const map_views& views, uint8_t render_views) const;
+
+    /// Sets a spot or point light's views up to draw its casters into @p target, clears what @p clear_flags names there
+    /// and draws the stencil mask of a light that uses one.
+    void begin_local_light_map(const map_views& views, bgfx::FrameBufferHandle target, uint16_t clear_flags) const;
+
+    /// Sets the rect, transform and frame buffer of a spot or point light's views, in the light's tile of @p target or
+    /// over all of a map of its own.
+    void set_local_light_views(const map_views& views, bgfx::FrameBufferHandle target) const;
+
+    /// Keeps the keys the views of @p render_views rendered under, which their content is reused by.
+    void keep_view_keys(uint8_t render_views, const uint64_t keys[ShadowMapRenderTargets::Count]);
+
+    /// Whether the light's map is split between its faces by a stencil mask.
+    auto uses_stencil_mask() const -> bool;
+
+    /// Blurs the maps rendered this time (@p render_views, a bit a view), in two passes each. A point light's faces
+    /// share one map.
+    void blur_maps(uint8_t render_views) const;
 
     /// Draws the stencil mask that splits a stencil-packed point light's map between its faces.
     void submit_stencil_mask(bgfx::ViewId view) const;
@@ -1072,7 +1116,7 @@ private:
     /// Draws what collect_shadow_casters gathered into the views of @p view_mask.
     /// @param writes_color False for the static copy, which has no colour.
     void submit_shadow_casters(uint8_t view_mask,
-                               bgfx::ViewId shadowmap_1_id,
+                               const map_views& views,
                                const math::frustum frustums[ShadowMapRenderTargets::Count],
                                ShadowMapSettings* currentSmSettings,
                                const shadow_collection& collection,
@@ -1082,7 +1126,7 @@ private:
     /// Draws one recorded individual caster into the views of @p view_mask.
     void submit_individual_caster(const individual_caster& caster,
                                   uint8_t view_mask,
-                                  bgfx::ViewId shadowmap_1_id,
+                                  const map_views& views,
                                   const math::frustum frustums[ShadowMapRenderTargets::Count],
                                   ShadowMapSettings* currentSmSettings,
                                   bool writes_color,
@@ -1195,6 +1239,8 @@ private:
     bool valid_{};
     /// See needs_clear.
     bool needs_clear_{true};
+    /// The render frame that had no passes left for the maps, until one resolves them; see is_out_of_passes.
+    uint64_t out_of_passes_frame_ = UINT64_MAX;
 
     /// The light renders into the shadow atlas (uses_shadow_atlas) instead of maps of its own.
     bool uses_atlas_{};

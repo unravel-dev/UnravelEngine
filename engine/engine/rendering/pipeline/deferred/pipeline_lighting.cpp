@@ -131,33 +131,14 @@ void clear_reflection_probe_face(const gfx::frame_buffer::ptr& fbo)
     pass.clear(BGFX_CLEAR_COLOR, 0, 0.0f, 0);
 }
 
-/// A face starts only while the frame has render passes left for it: a frame that runs out is flushed part-way.
-/// Until a face has been measured, a face is assumed to take this many.
-constexpr bgfx::ViewId UNMEASURED_PROBE_FACE_PASSES = 256;
+/// The render passes a frame must have left for a probe face to start: more than a face takes besides its lights'
+/// shadow maps, which take only what the frame can spare (shadowmap_generator::is_out_of_passes).
+constexpr bgfx::ViewId PROBE_FACE_PASSES = 256;
 
-/// The most render passes one probe face has taken so far.
-auto get_largest_probe_face_passes() -> hpp::optional<bgfx::ViewId>&
-{
-    static hpp::optional<bgfx::ViewId> passes;
-    return passes;
-}
-
-/// Whether the frame has render passes left for one more probe face.
+/// Whether the frame has render passes left for one more probe face: a frame that runs out is flushed part-way.
 auto has_room_for_probe_face() -> bool
 {
-    return gfx::render_pass::get_passes_left() > get_largest_probe_face_passes().value_or(UNMEASURED_PROBE_FACE_PASSES);
-}
-
-/// Records the render passes a probe face took, from the pass count before it and after it.
-void note_probe_face_passes(bgfx::ViewId before, bgfx::ViewId after)
-{
-    // A frame flushed during the face starts its count again: that face says nothing.
-    if(after < before)
-    {
-        return;
-    }
-    auto& largest = get_largest_probe_face_passes();
-    largest = std::max<bgfx::ViewId>(largest.value_or(0), bgfx::ViewId(after - before));
+    return gfx::render_pass::get_passes_left() > PROBE_FACE_PASSES;
 }
 
 } // namespace
@@ -224,9 +205,7 @@ void deferred::build_reflections(scene& scn,
     };
     steps.render_face = [&](const probe_bake_candidate& candidate, std::uint32_t face)
     {
-        const bgfx::ViewId before = gfx::render_pass::get_pass_count();
-        render_reflection_probe_face(scn, candidate, face, dt, limits);
-        note_probe_face_passes(before, gfx::render_pass::get_pass_count());
+        return render_reflection_probe_face(scn, candidate, face, dt, limits);
     };
     steps.end_probe = [&](const probe_bake_candidate& candidate, bool is_complete)
     {
@@ -239,11 +218,11 @@ void deferred::build_reflections(scene& scn,
     reflection_probe_system::bake_due_probes(candidates, budget, gi_reflections_own_view, gfx::get_render_frame(), steps);
 }
 
-void deferred::render_reflection_probe_face(scene& scn,
+auto deferred::render_reflection_probe_face(scene& scn,
                                             const probe_bake_candidate& candidate,
                                             std::uint32_t face,
                                             delta_t dt,
-                                            const feature_limits& limits)
+                                            const feature_limits& limits) -> bool
 {
     auto& probe_comp = *candidate.probe;
     const auto& probe = probe_comp.get_probe();
@@ -290,11 +269,13 @@ void deferred::render_reflection_probe_face(scene& scn,
 
     clear_reflection_probe_face(face_target);
 
+    skipped_shadow_lights_ = 0;
     run_pipeline_impl(face_target, scn, face_camera, rview, dt, params);
 
     // The capture cube first: in Debug its borrow records clears, which must come before the copy's pass.
     const auto& capture_cube = probe_comp.acquire_capture_cube();
     prefilter_pass_.copy_face(face_target->get_texture(), std::uint8_t(face), capture_cube);
+    return skipped_shadow_lights_ == 0u;
 }
 
 void deferred::prefilter_reflection_probe(reflection_probe_component& probe_comp)
@@ -1510,7 +1491,7 @@ auto find_fog_sun(scene& scn,
     sun.illuminance = picked->component->get_linear_color() * (light.intensity * light.volumetric_intensity);
     const auto& generator = picked->component->get_shadowmap_generator();
     const bool has_shadow = use_shadow_maps && light.casts_shadows && light.shadow_params.type != sm_impl::esm &&
-                            bgfx::isValid(generator.get_rt_texture(0));
+                            generator.has_shadow_map();
     sun.shadow = has_shadow ? &generator : nullptr;
     sun.shadow_cascades = has_shadow ? std::uint32_t(light.directional_shadow_params.num_splits) : 0u;
     sun.shadow_depth_offset = light.shadow_params.depth == sm_depth::linear ? 0.5f : 0.0f;

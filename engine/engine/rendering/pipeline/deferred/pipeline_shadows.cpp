@@ -158,6 +158,7 @@ void deferred::build_shadows(scene& scn,
     reserve_shadow_atlas_tiles(scn, camera, limits);
 
     bool queried = false;
+    skipped_shadow_lights_ = 0;
     const auto viewer = current_run_->get_light_viewer();
 
     scn.registry->view<transform_component, light_component>().each(
@@ -172,13 +173,14 @@ void deferred::build_shadows(scene& scn,
 
             // A point / spot light's shadow maps are the same for every view of the frame, so
             // the first view that resolves them wins and the rest skip the light (see
-            // shadowmap_generator::already_resolved). A directional light re-fits its cascades
+            // shadowmap_generator::is_settled_this_frame). A directional light re-fits its cascades
             // to the view being rendered, and a render mask makes even a local light's caster
             // set view specific, so neither is ever skipped.
             auto& generator = light_comp.get_shadowmap_generator();
             generator.request_programs(limits);
-            if(!camera_dependant && generator.already_resolved())
+            if(!camera_dependant && generator.is_settled_this_frame())
             {
+                skipped_shadow_lights_ += generator.is_out_of_passes() ? 1u : 0u;
                 return;
             }
 
@@ -259,7 +261,21 @@ void deferred::build_shadows(scene& scn,
             APP_SCOPE_PERF("Rendering/Shadow Generation Pass Per Light After Cull");
 
             generator.generate_shadowmaps(*light_casters, camera, &stats_);
+            skipped_shadow_lights_ += generator.is_out_of_passes() ? 1u : 0u;
         });
+    warn_of_skipped_shadows();
+}
+
+void deferred::warn_of_skipped_shadows()
+{
+    if(skipped_shadow_lights_ == 0u || has_warned_of_skipped_shadows_)
+    {
+        return;
+    }
+    has_warned_of_skipped_shadows_ = true;
+    APPLOG_WARNING("A frame updates more shadows than it has room for, and {} lights shine without theirs. Turn Casts "
+                   "Shadows off on some of the lights in view or give them a Max Draw Distance.",
+                   skipped_shadow_lights_);
 }
 
 void deferred::gather_instance_sources(scene& scn, const camera& camera, layer_mask render_mask)

@@ -123,6 +123,12 @@ public:
     void set_generation_frame(size_t face, uint64_t frame);
 
     /**
+     * @brief Takes back set_generation_frame: a later frame renders the face again. It still counts as one of the
+     * probe's faces of this frame.
+     */
+    void drop_generated_face(size_t face);
+
+    /**
      * @brief Requests the probe to rebuild its cubemap.
      *
      * The next reflection-generation pass will begin emitting new faces.

@@ -1,5 +1,6 @@
 /*
- * Validation suite for what shadow map caching keys on outside the shadow pass.
+ * Validation suite for what shadow map caching keys on outside the shadow pass, and for the render passes a light's
+ * shadow maps take.
  *
  * Runs inside the unravel-tests runner:
  *   cmake --build <build-dir> --target tests
@@ -11,7 +12,11 @@
  *   - model_component::update_change_stamps stamps every aspect on the first update, then only what changed: the
  *     reported placement, a setter's reasons, material aspects; an edit shadows do not read leaves their stamp;
  *   - the cached maps epoch moves on invalidate_cached_maps and when caching is switched, and not when the switch
- *     keeps its value.
+ *     keeps its value;
+ *   - a spot light's maps take one render pass, a point light's five, the sun's one a cascade, and maps that did not
+ *     change none;
+ *   - a spot or point light the frame has no render passes left for goes unshadowed instead of splitting the frame, and
+ *     renders its maps once there are some.
  */
 
 #include "../tests.h"
@@ -20,13 +25,17 @@
 #include <engine/engine.h>
 #include <engine/meta/rendering/material_instance.hpp>
 #include <engine/meta/rendering/standard_material.hpp>
+#include <engine/rendering/camera.h>
 #include <engine/rendering/ecs/components/model_component.h>
+#include <engine/rendering/light.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/material_graph/standard_material.h>
 #include <engine/rendering/model.h>
 #include <engine/rendering/shadow.h>
 #include <engine/threading/threader.h>
+#include <graphics/graphics.h>
+#include <graphics/render_pass.h>
 
 #include <cstdio>
 #include <functional>
@@ -217,6 +226,105 @@ void test_cached_maps_epoch()
     check(shadow::get_cached_maps_epoch() == initial + 3, "switching back moves it again");
 }
 
+/// A light of @p type whose maps are its own (the moments of VSM never go into the shadow atlas).
+auto make_shadow_light(light_type type) -> light
+{
+    light result;
+    result.type = type;
+    result.casts_shadows = true;
+    result.shadow_params.type = sm_impl::vsm;
+    result.point_shadow_params.stencil_pack = false;
+    return result;
+}
+
+/// Renders @p l's maps for a camera at @p eye with nothing in reach, which clears them, and returns the render pass ids
+/// that took.
+auto render_empty_maps(shadow::shadowmap_generator& generator,
+                       const light& l,
+                       const math::vec3& eye = math::vec3(0.0f, 0.0f, 0.0f)) -> uint32_t
+{
+    camera cam;
+    cam.set_viewport_size({640, 360});
+    cam.look_at(eye, eye + math::vec3(0.0f, 0.0f, 1.0f));
+    generator.update(cam, l, math::transform{}, true);
+    const uint32_t first = gfx::render_pass::get_pass_count();
+    generator.generate_shadowmaps({}, cam);
+    return gfx::render_pass::get_pass_count() - first;
+}
+
+void test_maps_take_the_passes_they_need()
+{
+    std::printf("a light's maps take render passes only for what they render\n");
+    gfx::render_pass::reset();
+    shadow::shadowmap_generator spot;
+    check_eq(render_empty_maps(spot, make_shadow_light(light_type::spot)), 1u, "a spot light's map is one pass");
+    check_eq(render_empty_maps(spot, make_shadow_light(light_type::spot)), 0u, "a map that did not change takes none");
+
+    shadow::shadowmap_generator point;
+    check_eq(render_empty_maps(point, make_shadow_light(light_type::point)),
+             5u,
+             "a point light's map is a clear and four faces");
+
+    auto sun = make_shadow_light(light_type::directional);
+    for(uint8_t splits = 1; splits <= 4; ++splits)
+    {
+        sun.directional_shadow_params.num_splits = splits;
+        shadow::shadowmap_generator cascades;
+        check_eq(render_empty_maps(cascades, sun), uint32_t(splits), "the sun's maps are one pass a cascade");
+    }
+    // A small step moves the near cascades by whole texels of theirs and less than one texel of the far ones.
+    shadow::shadowmap_generator cascades;
+    render_empty_maps(cascades, sun);
+    const uint32_t moved = render_empty_maps(cascades, sun, math::vec3(0.1f, 0.0f, 0.1f));
+    std::printf("  %u of 4 cascades render after a small step of the camera\n", moved);
+    check(moved > 0u && moved < 4u, "only the cascades that render take a pass");
+    gfx::render_pass::reset();
+}
+
+void test_lights_past_the_last_passes_go_unshadowed()
+{
+    std::printf("a light the frame has no render passes for goes unshadowed until there are some\n");
+    gfx::render_pass::reset();
+    while(gfx::render_pass::can_spare_passes(1))
+    {
+        const gfx::render_pass pass("Shadow Passes Test");
+    }
+    const uint32_t frame = gfx::get_render_frame();
+    shadow::shadowmap_generator local;
+    const auto point = make_shadow_light(light_type::point);
+    check_eq(render_empty_maps(local, point), 0u, "a local light takes none of a run's own passes");
+    check(local.is_out_of_passes() && !local.has_shadow_map(), "it has no map to sample");
+    check(!local.already_resolved() && local.is_settled_this_frame(), "and no later view of the frame tries again");
+
+    shadow::shadowmap_generator sun;
+    check(render_empty_maps(sun, make_shadow_light(light_type::directional)) > 0u, "the sun renders");
+    check(sun.has_shadow_map(), "and keeps its shadows");
+    check_eq(gfx::get_render_frame(), frame, "no light splits the frame");
+
+    gfx::frame();
+    gfx::render_pass::reset();
+    check(!local.is_settled_this_frame(), "the next frame tries again");
+    check(!local.has_shadow_map(), "and has no map to sample until it did");
+    check_eq(render_empty_maps(local, point), 5u, "the light renders in a frame that has passes for it");
+    check(!local.is_out_of_passes() && local.has_shadow_map(), "and has its shadows back");
+    gfx::render_pass::reset();
+}
+
+void run_shadow_pass_cases()
+{
+    bgfx::Init init;
+    init.type = bgfx::RendererType::Noop;
+    if(!gfx::init(init))
+    {
+        check(false, "bgfx initialises on the Noop renderer");
+        gfx::shutdown();
+        return;
+    }
+    RUN_CASE(test_maps_take_the_passes_they_need());
+    RUN_CASE(test_lights_past_the_last_passes_go_unshadowed());
+    gfx::shutdown();
+}
+
 void run_shadow_caching_suite(rtti::context& ctx)
 {
     RUN_CASE(test_materials_revisions());
@@ -224,6 +332,7 @@ void run_shadow_caching_suite(rtti::context& ctx)
     RUN_CASE(test_model_swap_stamps());
     RUN_CASE(test_material_reload_stamps(*ctx.get_cached<threader>().pool));
     RUN_CASE(test_cached_maps_epoch());
+    run_shadow_pass_cases();
 }
 
 } // namespace

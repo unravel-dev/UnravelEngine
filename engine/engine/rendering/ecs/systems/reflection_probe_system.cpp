@@ -49,26 +49,33 @@ auto take_next_face(reflection_probe_component& probe, probe_face_budget& budget
     return hpp::nullopt;
 }
 
-/// Renders the faces of one probe the view sees that its slice, @p budget and the frame's render passes allow.
-void bake_probe_faces(const probe_bake_candidate& candidate,
+/// Renders the faces of one probe the view sees that its slice, @p budget and the frame's render passes allow. False
+/// once the frame had no passes left for all of a face: the view bakes no more then.
+auto bake_probe_faces(const probe_bake_candidate& candidate,
                       probe_face_budget& budget,
                       std::uint64_t frame,
-                      const probe_bake_steps& steps)
+                      const probe_bake_steps& steps) -> bool
 {
     auto& probe = *candidate.probe;
     steps.begin_probe(candidate);
     bool rendered = false;
-    while(steps.has_room_for_face())
+    bool has_passes = true;
+    while(has_passes && steps.has_room_for_face())
     {
         const auto face = take_next_face(probe, budget, frame);
         if(!face)
         {
             break;
         }
-        steps.render_face(candidate, *face);
+        has_passes = steps.render_face(candidate, *face);
+        if(!has_passes)
+        {
+            probe.drop_generated_face(*face);
+        }
         rendered = true;
     }
     steps.end_probe(candidate, rendered && probe.is_bake_complete());
+    return has_passes;
 }
 
 } // namespace
@@ -182,9 +189,11 @@ void reflection_probe_system::bake_due_probes(hpp::span<const probe_bake_candida
             {
                 return;
             }
-            if(needs_faces_at_rank(*candidate.probe, rank, gi_reflections_own_view) && steps.sees(candidate))
+            const bool is_due = needs_faces_at_rank(*candidate.probe, rank, gi_reflections_own_view) &&
+                                steps.sees(candidate);
+            if(is_due && !bake_probe_faces(candidate, budget, frame, steps))
             {
-                bake_probe_faces(candidate, budget, frame, steps);
+                return;
             }
         }
     }

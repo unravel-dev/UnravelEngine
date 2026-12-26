@@ -45,6 +45,9 @@ requirements, its debug view and its stats.
   be read; otherwise `release_unused` drops it after the idle window.
 - Views: one `gfx::render_pass` per bgfx view, the same set every frame (touch an idle one). Bind or clear the
   view, then set uniforms, textures and state; within a view, compute runs before draws.
+- A view's id is its own `render_pass`'s, never another's plus a number: the ids start over when a frame uses them up,
+  and a view past the last one corrupts bgfx's memory. Work whose number of passes grows with the scene asks
+  `render_pass::can_spare_passes` first and is skipped for the frame when it says no.
 - Compute goes through `gfx::dispatch` / `gfx::dispatch_indirect`; draws through `bgfx::submit` (indirect:
   `gfx::submit_indirect`).
 - Run on another resolution than the G-buffer's: point-sample the full-resolution inputs, one source pixel per

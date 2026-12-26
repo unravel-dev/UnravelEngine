@@ -558,12 +558,13 @@ public:
                            bool gi_reflections_own_view);
 
     /// Renders face @p face (0-5) of @p candidate's cubemap: a nested run of the pipeline from the probe's position,
-    /// into a face target borrowed for it, then copied into the probe's capture cube.
-    void render_reflection_probe_face(scene& scn,
+    /// into a face target borrowed for it, then copied into the probe's capture cube. False when the frame had no
+    /// render passes left for the shadows of all its lights.
+    auto render_reflection_probe_face(scene& scn,
                                       const probe_bake_candidate& candidate,
                                       std::uint32_t face,
                                       delta_t dt,
-                                      const feature_limits& limits);
+                                      const feature_limits& limits) -> bool;
 
     /// Prefilters @p probe_comp's capture cube into its product cubemap, gives the capture cube back to the shared
     /// pool and marks the capture ready.
@@ -578,6 +579,10 @@ public:
                        delta_t dt,
                        const feature_limits& limits,
                        layer_mask render_mask = layer_mask{layer_reserved::everything_layer});
+
+    /// Says once that lights got no shadows from a run whose frame had no render passes left for them
+    /// (skipped_shadow_lights_).
+    void warn_of_skipped_shadows();
 
     /// Lists a camera run's instanced sources, mesh particle emitters and scripted instance draws: the ones the G-buffer
     /// draws and the ones casting shadows. The run's probe captures draw none (a capture would keep one moment of their
@@ -1288,6 +1293,10 @@ private:
     sky_radiance sky_radiance_{};
     /// The atlas requests of the view being rendered (reserve_shadow_atlas_tiles), kept to reuse the allocation.
     std::vector<shadow::shadow_atlas_request> shadow_atlas_requests_;
+    /// The lights the last build_shadows left without shadows: the frame had no render passes left for their maps.
+    uint32_t skipped_shadow_lights_{};
+    /// See warn_of_skipped_shadows.
+    bool has_warned_of_skipped_shadows_{};
 
     struct indirect_lighting_program : uniforms_cache
     {

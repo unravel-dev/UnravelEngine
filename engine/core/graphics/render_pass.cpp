@@ -243,6 +243,11 @@ auto render_pass::get_passes_left() -> bgfx::ViewId
     return count < last ? bgfx::ViewId(last - count) : bgfx::ViewId(0);
 }
 
+auto render_pass::can_spare_passes(bgfx::ViewId count) -> bool
+{
+    return uint32_t(get_passes_left()) >= uint32_t(MIN_RUN_PASSES_ESTIMATE) + count;
+}
+
 auto render_pass::get_pass_count() -> bgfx::ViewId
 {
     return get_counter();

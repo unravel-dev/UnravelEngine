@@ -197,7 +197,7 @@ auto gather_particle_lighting(scene& scn,
         const auto& light = sun->settings;
         const auto& generator = sun->component->get_shadowmap_generator();
         const bool has_shadow = use_shadow_maps && light.casts_shadows && light.shadow_params.type != sm_impl::esm &&
-                                bgfx::isValid(generator.get_rt_texture(0));
+                                generator.has_shadow_map();
         const float stored_depth_offset = light.shadow_params.depth == sm_depth::linear ? 0.5f : 0.0f;
         const math::vec3 color = sun->component->get_linear_color() * light.intensity * pre_exposure;
         lighting.sun_direction = math::vec4(sun->frame.z_unit_axis(),

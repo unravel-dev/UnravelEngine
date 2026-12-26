@@ -30,6 +30,7 @@
  *   - free pool textures and frame buffers expire after the idle window, held ones never do, and
  *     an expiring frame buffer lets its textures expire in the same call;
  *   - a run scope marks a run as recording while it lives, nested scopes included;
+ *   - work a run can go without gets render pass ids only while a run's own 512 stay free;
  *   - a run starts with the frame submitted first when fewer render pass ids are left than the
  *     largest run of this frame and the last took, and with the frame as it is when enough are
  *     left; a nested run never submits it, and a large run stops counting two frames later.
@@ -418,6 +419,19 @@ void test_run_scope_submits_between_runs()
     gfx::render_pass::reset();
 }
 
+void test_spare_passes_keep_a_runs_own()
+{
+    constexpr std::uint32_t RUN_PASSES = 512;
+    constexpr std::uint32_t WANTED = 12;
+    gfx::render_pass::reset();
+    check(gfx::render_pass::can_spare_passes(WANTED), "spare passes: a fresh frame has them");
+    take_render_pass_ids(gfx::render_pass::get_passes_left() - (RUN_PASSES + WANTED));
+    check(gfx::render_pass::can_spare_passes(WANTED), "spare passes: the last ones above a run's own");
+    take_render_pass_ids(1);
+    check(!gfx::render_pass::can_spare_passes(WANTED), "spare passes: none once they would cut into a run's own");
+    gfx::render_pass::reset();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------------
@@ -447,6 +461,7 @@ void run_render_view_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_pool_expires_free_entries());
     RUN_CASE(test_run_scope_marks_recording());
     RUN_CASE(test_run_scope_submits_between_runs());
+    RUN_CASE(test_spare_passes_keep_a_runs_own());
     gfx::shutdown();
 }
 

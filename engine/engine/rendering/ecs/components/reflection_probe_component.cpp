@@ -287,6 +287,11 @@ void reflection_probe_component::set_generation_frame(size_t face, uint64_t fram
     generated_faces_count_++;
 }
 
+void reflection_probe_component::drop_generated_face(size_t face)
+{
+    generated_frame_[face] = uint64_t(-1);
+}
+
 void reflection_probe_component::mark_dirty(bool force_full_first_frame)
 {
     // Reset per-face tracking so the pipeline starts a new bake cycle.
