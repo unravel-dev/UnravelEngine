@@ -183,7 +183,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 |-------|--------|
 | `ecs serialization / prefabs / cloning` | save and load, prefabs, overrides, cloning, binary documents |
 | `ecs serialization / binary documents` | the same cases with every prefab and scene asset compiled to a binary document, as a shipped game loads them |
-| `binary archive` | packed lists and vectors in compiled documents, converted JSON, refused and damaged files, reading a document's start alone |
+| `binary archive` | packed lists and vectors in compiled documents, floats in JSON, converted JSON, refused and damaged files, reading a document's start alone |
 | `scene groups` | additive loads, group unloads, persistent roots |
 | `scene change recorder` | the record a script command's undo step is made from: undo and redo give byte-equal scene saves; its cost follows what it touches |
 | `transform math` | `math::transform_t` and the rotation helpers |

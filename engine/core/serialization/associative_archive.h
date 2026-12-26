@@ -1,6 +1,7 @@
 #pragma once
 #include "cereal_optional_nvp.h"
 #include "serialization.h"
+#include "short_decimal.h"
 
 #include <array>
 
@@ -68,6 +69,21 @@ inline auto create_iarchive_associative(const char* buf, size_t len)
 #include <ser20/archives/simdjson.hpp>
 namespace ser20
 {
+namespace simd
+{
+/**
+ * @brief Saves a float as its short decimal (serialization::get_short_decimal).
+ *
+ * A specialization of ser20's save of numbers and not an overload, which every type that converts to a number (a color,
+ * an unscoped enum) would match beside its own save.
+ */
+template<>
+inline void SER20_SAVE_FUNCTION_NAME(JSONOutputArchive& ar, const float& value)
+{
+    ar.saveValue(serialization::get_short_decimal(value));
+}
+} // namespace simd
+
 using oarchive_associative_t = simd::JSONOutputArchive;
 using iarchive_associative_t = simd::JSONInputArchive;
 

@@ -15,6 +15,9 @@
  *   - vectors, quaternions and colors are one packed value in a binary document while JSON keeps the same
  *     objects of named numbers, a converted object still loads, an override of one component still applies,
  *     and numbers saved as one type read into another;
+ *   - JSON writes a float as the shortest number that reads back as it, which loads into the same bits from JSON and
+ *     from a document converted to binary, and a double whole;
+ *   - a converted document holds such a number in the bytes of a float, and a double field still reads the double;
  *   - a binary document starts with the 32 zero bytes that keep an older positional reader from reading
  *     sizes out of its header;
  *   - the start of a document reads alone: its first values, and the count of a list the bytes read cut short;
@@ -47,10 +50,14 @@
 #include <serialization/binary_archive.h>
 #include <serialization/document_archive.h>
 #include <serialization/document_convert.h>
+#include <serialization/short_decimal.h>
 
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <streambuf>
@@ -590,6 +597,134 @@ void test_packed_values_keep_json()
     check(is_same_math_values(loaded, values), "and reads them back");
 }
 
+/// Whether two lists hold the same floats bit for bit, which tells -0 from 0.
+auto is_same_bits(const std::vector<float>& lhs, const std::vector<float>& rhs) -> bool
+{
+    return lhs.size() == rhs.size() && std::memcmp(lhs.data(), rhs.data(), lhs.size() * sizeof(float)) == 0;
+}
+
+/// The text JSON writes for @p value.
+template<typename T>
+auto get_json_number(const T& value) -> std::string
+{
+    std::stringstream stream;
+    {
+        auto ar = ser20::create_oarchive_associative(stream);
+        try_save(ar, ser20::make_nvp("value", value));
+    }
+    const auto text = stream.str();
+    const auto start = text.find(':') + 2;
+    return text.substr(start, text.find_first_of("\r\n}", start) - start);
+}
+
+void test_floats_written_short()
+{
+    check_eq(get_json_number(0.2f), "0.2", "JSON writes a float with the digits it takes to read it back");
+    check_eq(get_json_number(-1.6f), "-1.6", "a negative one too");
+    check_eq(get_json_number(1.0f / 3.0f), "0.33333334", "and one no short decimal is equal to");
+    check_eq(get_json_number(45.0f), "45.0", "a whole one stays a fraction");
+    check(std::stod(get_json_number(double(0.2f))) == double(0.2f), "a double is written whole");
+
+    std::size_t missed = 0;
+    for(int thousandths = -100000; thousandths <= 100000; ++thousandths)
+    {
+        const double typed = thousandths / 1000.0;
+        missed += serialization::get_short_decimal(static_cast<float>(typed)) == typed ? 0 : 1;
+    }
+    check_eq(missed, 0, "every number typed with three decimal places is written as it was typed");
+}
+
+void test_short_floats_keep_their_bits()
+{
+    using limits = std::numeric_limits<float>;
+    std::vector<float> values{0.0f,
+                              -0.0f,
+                              1.0e-10f,
+                              limits::max(),
+                              limits::lowest(),
+                              limits::min(),
+                              limits::denorm_min()};
+    std::mt19937 random(7);
+    while(values.size() < 100000)
+    {
+        const auto bits = static_cast<uint32_t>(random());
+        float value{};
+        std::memcpy(&value, &bits, sizeof(value));
+        if(std::isfinite(value))
+        {
+            values.push_back(value);
+        }
+    }
+
+    std::stringstream stream;
+    {
+        auto ar = ser20::create_oarchive_associative(stream);
+        try_save(ar, ser20::make_nvp("values", values));
+    }
+    const auto json = stream.str();
+
+    std::vector<float> loaded;
+    {
+        auto ar = ser20::create_iarchive_associative(stream);
+        try_load(ar, ser20::make_nvp("values", loaded));
+    }
+    check(is_same_bits(loaded, values), "every float loads from JSON with the bits it was saved with");
+
+    std::string error;
+    const auto converted = serialization::json_to_binary_document(json, error);
+    loaded.clear();
+    serialization::read_binary(converted.data(),
+                               converted.size(),
+                               [&](auto& ar) { return try_load(ar, ser20::make_nvp("values", loaded)); });
+    check(is_same_bits(loaded, values), "and from the document converted to binary");
+
+    check(std::isnan(serialization::get_short_decimal(limits::quiet_NaN())) &&
+              std::isinf(serialization::get_short_decimal(limits::infinity())),
+          "what is not a finite number stays what it is");
+}
+
+/// The binary document of one JSON number named "value".
+auto convert_number(const std::string& number) -> std::vector<uint8_t>
+{
+    std::string error;
+    return serialization::json_to_binary_document("{\"value\": " + number + "}", error);
+}
+
+/// Reads the "value" of a binary document into @p value, and returns whether it loaded.
+template<typename T>
+auto read_number(const std::vector<uint8_t>& document, T& value) -> bool
+{
+    return serialization::read_binary(document.data(),
+                                      document.size(),
+                                      [&](auto& ar) { return try_load(ar, ser20::make_nvp("value", value)); });
+}
+
+void test_converted_short_floats()
+{
+    const auto short_float = convert_number("0.2");
+    const auto exact_float = convert_number("0.5");
+    const auto other_double = convert_number("0.123456789012");
+    check_eq(short_float.size(), exact_float.size(), "a converted 0.2 takes the bytes of a float");
+    check_eq(other_double.size(), exact_float.size() + 4, "a number no float is written as takes those of a double");
+
+    float as_float = 0.0f;
+    double as_double = 0.0;
+    int32_t as_integer = 7;
+    check(read_number(short_float, as_float) && as_float == 0.2f, "a float field reads the float");
+    check(read_number(short_float, as_double) && as_double == 0.2, "a double field reads the double 0.2");
+    check(!read_number(short_float, as_integer) && as_integer == 7, "an integer field refuses it as any fraction");
+    check(read_number(other_double, as_double) && as_double == 0.123456789012, "the other double loads whole");
+
+    std::size_t changed = 0;
+    for(int millionths = -100000; millionths <= 100000; millionths += 7)
+    {
+        const double saved = millionths / 1000000.0;
+        double loaded = 1.0;
+        changed += read_number(convert_number(get_json_number(saved)), loaded) && loaded == saved ? 0 : 1;
+    }
+    check_eq(changed, 0, "every double loads from the converted document as it was saved");
+}
+
 void test_packed_values_round_trip()
 {
     const math_values values;
@@ -1100,6 +1235,9 @@ void run_binary_archive_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_broken_compiled_mesh_refused());
     RUN_CASE(test_member_keys_listed_alike());
     RUN_CASE(test_packed_values_keep_json());
+    RUN_CASE(test_floats_written_short());
+    RUN_CASE(test_short_floats_keep_their_bits());
+    RUN_CASE(test_converted_short_floats());
     RUN_CASE(test_packed_values_round_trip());
     RUN_CASE(test_packed_value_component_override());
     RUN_CASE(test_packed_value_converts_numbers());

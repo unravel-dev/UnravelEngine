@@ -550,14 +550,16 @@ template<>
 inline auto get_format_version<unravel::prefab>() -> uint64_t
 {
     // 2: compiled as a binary document (serialization/binary_archive.h) starting with 32 zero bytes.
-    return 2;
+    // 3: fractions that are the short decimal of a float are stored as that float, marked.
+    return 3;
 }
 
 template<>
 inline auto get_format_version<unravel::scene_prefab>() -> uint64_t
 {
     // 2: compiled as a binary document (serialization/binary_archive.h) starting with 32 zero bytes.
-    return 2;
+    // 3: fractions that are the short decimal of a float are stored as that float, marked.
+    return 3;
 }
 
 inline auto get_format_version(const std::string& extension) -> uint64_t

@@ -66,6 +66,10 @@ void convert_json_value(tagged::writer& out, simdjson::dom::element value)
             {
                 out.value_number(as_float);
             }
+            else if(get_short_decimal(as_float) == number)
+            {
+                out.value_short_decimal(as_float);
+            }
             else
             {
                 out.value_number(number);

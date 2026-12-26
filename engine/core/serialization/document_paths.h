@@ -42,6 +42,9 @@ auto get_leaf_paths(hpp::string_view document, hpp::string_view root, path_set& 
 /**
  * @brief The leaf paths whose values differ between two documents of one type, walked as
  * get_leaf_paths walks them. A path one document has and the other lacks counts as changed.
+ *
+ * Numbers are compared by their text, so both documents are ones this build has just saved: a file saved by an older
+ * build can hold the same float with other digits. Load such a file and save it again to compare it.
  * @return False when either document does not parse or lacks `root`; `out` is then empty.
  */
 auto get_changed_paths(hpp::string_view before, hpp::string_view after, hpp::string_view root, path_set& out) -> bool;

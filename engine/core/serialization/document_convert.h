@@ -16,9 +16,10 @@ namespace serialization
  *        that loads the same.
  *
  * Every member keeps its name and order. Numbers keep what they hold: integers as 32-bit when they
- * fit, fractions as float when float holds them exactly and as double otherwise; the binary reader
- * converts to whatever a field asks for. Lists of numbers stay lists, which the binary reader reads
- * like the blobs its own writer makes.
+ * fit, fractions as float when float holds them exactly or they are the short decimal of one, and as
+ * double otherwise; the binary reader converts to whatever a field asks for. The text does not say whether
+ * a float or a double field wrote 0.2, so a short decimal is marked as one and loads right into either.
+ * Lists of numbers stay lists, which the binary reader reads like the blobs its own writer makes.
  *
  * @param json The document.
  * @param error Set to why the document did not convert; left alone on success.

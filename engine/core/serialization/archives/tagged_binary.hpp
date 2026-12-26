@@ -1,6 +1,7 @@
 #pragma once
 #include "../name_index.h"
 #include "../packed_value.h"
+#include "../short_decimal.h"
 
 #include <ser20/ser20.hpp>
 
@@ -41,7 +42,9 @@
  *
  * A member is found by comparing the hash of the name asked for with the dictionary's hash of the
  * member's key: a number, never text. Scalars keep the width of the C++ type that wrote them and are
- * converted on read, so a field can change from float to double or from int32 to int64. Every read
+ * converted on read, so a field can change from float to double or from int32 to int64. A fraction that
+ * came from text as a float's short decimal (0.2) is stored as that float under a type of its own,
+ * short_f32: a float field reads the float, a double field the decimal, and both get what was saved. Every read
  * is checked against the end of the node that holds it, so a broken document fails the load that
  * reads it instead of reading past its end or allocating what a corrupt length says.
  *
@@ -83,9 +86,10 @@ enum class value_type : uint8_t
     array,
     packed,
     numbers,
+    short_f32,
 };
 
-constexpr uint8_t last_value_type = static_cast<uint8_t>(value_type::numbers);
+constexpr uint8_t last_value_type = static_cast<uint8_t>(value_type::short_f32);
 constexpr uint32_t document_magic = 0x31425455u; // "UTB1"
 constexpr uint32_t document_version = 1;
 constexpr size_t preamble_size = 32;
@@ -132,7 +136,8 @@ inline auto is_document(const void* data, size_t size) noexcept -> bool
 namespace detail
 {
 /// Bytes of a fixed-size payload by type; -1 for a length-prefixed one, -2 for a node, -3 for numbers.
-constexpr int8_t fixed_payload_size[last_value_type + 1] = {0, 0, 0, 1, 1, 2, 2, 4, 4, 8, 8, 4, 8, -1, -1, -2, -2, -2, -3};
+constexpr int8_t fixed_payload_size[last_value_type + 1] = {0, 0, 0, 1,  1,  2,  2,  4,  4, 8,
+                                                            8, 4, 8, -1, -1, -2, -2, -2, -3, 4};
 
 /// Whether a type byte names a number type, the element types of a numbers value.
 constexpr auto is_number_type(uint8_t type) noexcept -> bool
@@ -332,6 +337,14 @@ public:
         begin_value(detail::value_type_of<T>());
         std::memcpy(reserve(sizeof(T)), &value, sizeof(T));
         pos_ += sizeof(T);
+    }
+
+    /// A number read from text that is the short decimal of a float (serialization::get_short_decimal): stored as the
+    /// float, and still read as the decimal into a double.
+    void value_short_decimal(float value)
+    {
+        begin_value(value_type::short_f32);
+        put_raw(&value, sizeof(value));
     }
 
     void value_string(const char* data, size_t size)
@@ -1092,6 +1105,8 @@ public:
                 return from_fraction<T>(detail::read_raw<float>(p));
             case value_type::f64:
                 return from_fraction<T>(detail::read_raw<double>(p));
+            case value_type::short_f32:
+                return from_short_decimal<T>(detail::read_raw<float>(p));
             default:
                 detail::fail("A value read as a number in the binary document is not a number.");
         }
@@ -1137,6 +1152,19 @@ public:
         else
         {
             return static_cast<T>(value);
+        }
+    }
+
+    template<typename T>
+    static auto from_short_decimal(float value) -> T
+    {
+        if constexpr(std::is_same_v<T, float>)
+        {
+            return value;
+        }
+        else
+        {
+            return from_fraction<T>(get_short_decimal(value));
         }
     }
 

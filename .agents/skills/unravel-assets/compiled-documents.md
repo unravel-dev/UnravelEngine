@@ -31,4 +31,6 @@ The format of compiled assets, scenes and prefabs, and the rules for a type's SA
   version, so a change to what a compiled file holds bumps `get_format_version`. The 32 zero bytes a document starts
   with make an older build that reads one without a manifest (a graph material's shader files) read empty sizes and
   compile again instead of allocating what the header says.
+- JSON holds a float as its short decimal (`serialization::get_short_decimal`), older files with more digits: what that
+  means for comparing and converting documents is in `document_paths.h` and `document_convert.h`.
 - Source files stay the JSON every build writes: never change their text for the binary format.
