@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,9 @@ auto extract_substring(const std::string& str, const std::string& from, const st
 /// The last `count` lines of `text` (a tool's output), without the line breaks that end it; all of it when it
 /// has fewer lines.
 auto get_last_lines(const std::string& text, std::size_t count) -> std::string;
+
+/// `count` with its thousands set apart: "12,480".
+auto format_grouped_count(std::uint64_t count) -> std::string;
 
 /// `text` escaped for the inside of a JSON string: quotes, backslashes and control characters. Bytes from 0x80 up
 /// pass as they are, so UTF-8 stays UTF-8.

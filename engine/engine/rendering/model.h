@@ -318,6 +318,10 @@ auto compute_bounds_screen_radius_squared(const math::vec3& origin,
                                           const math::vec3& view_origin,
                                           const math::mat4& projection) -> float;
 
+/// The same for the sphere around @p world_bounds in @p view, which a model's LOD Screen Sizes and Cull Screen Size are
+/// compared with; those are diameters.
+auto compute_bounds_screen_radius_squared(const math::bbox& world_bounds, const camera& view) -> float;
+
 /// The submeshes a pass draws, by where their material draws.
 enum class model_material_pass : uint8_t
 {
@@ -642,6 +646,16 @@ public:
      */
     void set_lod_override_level(uint32_t level);
 
+    /// The screen sizes set for this model's levels of detail (see set_lod_screen_sizes); empty for the default ones.
+    auto get_lod_screen_sizes() const -> const std::vector<float>&;
+
+    /**
+     * @brief Sets the screen size at which each level of detail takes over from the one before, level 0 first.
+     * @param sizes Shares of a view's height (as a diameter). Empty takes the default sizes, and so does every level
+     *              past the list's end (see get_lod_screen_size).
+     */
+    void set_lod_screen_sizes(const std::vector<float>& sizes);
+
     /**
      * @brief Gets the LOD selection bias.
      * @return The bias value added to the calculated LOD index.
@@ -770,12 +784,6 @@ public:
     auto compute_lod_index(const math::bbox& world_bounds, const camera& cam, float extra_bias = 0.0f) const
         -> uint32_t;
 
-
-    /**
-     * @brief Recalculates the screen-size LOD thresholds for the provided LOD count (see calculate_lod_data).
-     * @param lod_count Number of LOD levels to calculate thresholds for.
-     */
-    void recalulate_lod_screen_size_limits(uint32_t lod_count);
 
     /**
      * @struct submit_callbacks
@@ -1120,6 +1128,7 @@ private:
     /// The share of a view's height the model must cover to be drawn there (get_cull_screen_size).
     float cull_screen_size_{DEFAULT_CULL_SCREEN_SIZE};
 
+    /// The screen sizes set for the levels (get_lod_screen_sizes).
     std::vector<float> lod_screen_sizes_;
 };
 

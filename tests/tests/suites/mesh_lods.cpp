@@ -24,20 +24,31 @@
  *   - the trunk it finds is the box of the tube under the leaf cards, the tube's radius across, from its foot up to half
  *     the plant's height (or where high cards start), where a node places it, in metres from centimetres under a
  *     scaling node, kept by a loaded mesh; a mesh without cards stands on its lower half;
- *     its hull points are a few of the vertices that reach farthest.
+ *     its hull points are a few of the vertices that reach farthest;
+ *   - the sizes on screen at which levels take over: the default ones, a model's own, that they stay in order, that a
+ *     mesh imported again with more levels draws them, and that a scene keeps them.
  */
 
 #include "../tests.h"
+#include "scene_asset_fixture.h"
 
 #include <engine/foliage/foliage_renderer.h>
+#include <engine/meta/rendering/model.hpp>
+#include <engine/rendering/camera.h>
+#include <engine/rendering/lod_screen_sizes.h>
 #include <engine/rendering/mesh.h>
+#include <engine/rendering/model.h>
 #include <engine/rendering/morph_targets.h>
+#include <serialization/associative_archive.h>
+#include <serialization/binary_archive.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -883,8 +894,155 @@ void test_canopy()
           "a mesh with morph targets keeps its normals and gets no canopy");
 }
 
+void test_lod_screen_sizes()
+{
+    check(resolve_lod_screen_sizes({}, 4) == std::vector<float>{1.0f, 0.3f, 0.15f, 0.075f} &&
+              resolve_lod_screen_sizes({}, 0).empty(),
+          "the default sizes are the whole view, 0.3, then half of the one before");
+    check(resolve_lod_screen_sizes({1.0f, 0.5f}, 4) == std::vector<float>{1.0f, 0.5f, 0.15f, 0.075f},
+          "a level past the list's end takes its default size");
+    check(resolve_lod_screen_sizes({1.0f, 0.1f}, 4) == std::vector<float>{1.0f, 0.1f, 0.1f, 0.075f},
+          "a size above the one before it is held at that");
+    check(resolve_lod_screen_sizes({1.0f, 0.5f, 0.4f, 0.2f, 0.1f}, 2) == std::vector<float>{1.0f, 0.5f},
+          "sizes past the last level are left out");
+    const float not_a_number = std::numeric_limits<float>::quiet_NaN();
+    check(resolve_lod_screen_sizes({1.0f, not_a_number, -1.0f}, 3) == std::vector<float>{1.0f, 0.3f, 0.0f},
+          "a size that is no number takes the default, and none is below 0");
+}
+
+/// A view at the origin where get_box_at's boxes cover their size.
+auto make_level_view() -> camera
+{
+    camera view;
+    view.set_fov(90.0f);
+    view.set_aspect_ratio(1.0f);
+    return view;
+}
+
+/// A box that covers @p screen_size of make_level_view's height: at 90 degrees a bounding sphere of radius r covers
+/// r / distance of it.
+auto get_box_at(float screen_size) -> math::bbox
+{
+    const math::bbox box(math::vec3(-1.0f), math::vec3(1.0f));
+    const math::vec3 offset(0.0f, 0.0f, math::length(box.get_extents()) / screen_size);
+    return math::bbox(box.min + offset, box.max + offset);
+}
+
+/// The level @p drawn chooses where it covers @p screen_size of the view's height.
+auto get_level_at(const model& drawn, float screen_size) -> uint32_t
+{
+    return drawn.compute_lod_index(get_box_at(screen_size), make_level_view());
+}
+
+/// The level @p drawn draws where it covers @p screen_size of the height of a view it drew level @p last_level in.
+auto get_next_level_at(const model& drawn, float screen_size, uint32_t last_level) -> uint32_t
+{
+    lod_data data;
+    data.current_lod_index = last_level;
+    data.target_lod_index = last_level;
+    check(drawn.calculate_lod_data(data, get_box_at(screen_size), make_level_view(), 0.0f), "the model is drawn");
+    return data.current_lod_index;
+}
+
+/// Publishes a tree as the asset @p id, with the levels an import makes or its first one alone.
+auto publish_tree(const std::string& id, bool has_lods) -> asset_handle<mesh>
+{
+    auto data = make_tree_load_data();
+    if(has_lods)
+    {
+        mesh::generate_lods_for_load_data(data, mesh::generate_default_lod_configs(data, 0.01f));
+    }
+    const auto made = std::make_shared<mesh>();
+    require(made->load_mesh(std::move(data), false), "the tree loads");
+    return test::publish_asset<mesh>(id, made);
+}
+
+void test_model_levels_follow_their_sizes()
+{
+    model drawn;
+    drawn.set_lods({publish_tree("test/lod_sizes/level_0", false),
+                    publish_tree("test/lod_sizes/level_1", false),
+                    publish_tree("test/lod_sizes/level_2", false)});
+    check(get_level_at(drawn, 0.35f) == 0 && get_level_at(drawn, 0.25f) == 1 && get_level_at(drawn, 0.1f) == 2,
+          "a model without sizes of its own takes the default ones");
+    check(get_next_level_at(drawn, 0.35f, 2) == 0 && get_next_level_at(drawn, 0.25f, 0) == 1 &&
+              get_next_level_at(drawn, 0.1f, 0) == 2,
+          "a view draws the level the size chooses");
+    check(get_next_level_at(drawn, 0.303f, 0) == 0 && get_next_level_at(drawn, 0.303f, 1) == 1,
+          "a model close to a level's size stays on the level it is on");
+    const model before = drawn;
+    drawn.set_lod_screen_sizes({1.0f, 0.6f, 0.2f});
+    check(get_level_at(drawn, 0.65f) == 0 && get_level_at(drawn, 0.35f) == 1 && get_level_at(drawn, 0.18f) == 2,
+          "each level takes over at the size set for it");
+    check((drawn.get_changes_from(before) & render_change::geometry) != render_change::none,
+          "new sizes change what the model draws");
+    drawn.set_lod_screen_sizes({});
+    check(drawn.get_lod_screen_sizes().empty() && get_level_at(drawn, 0.35f) == 0, "an empty list takes them back");
+}
+
+void test_model_takes_a_mesh_with_more_levels()
+{
+    const auto single = publish_tree("test/lod_sizes/single", false);
+    const auto layered = publish_tree("test/lod_sizes/layered", true);
+    const uint32_t last_level = layered.get()->get_lod_count() - 1;
+    require(last_level > 0, "the tree has levels");
+    model drawn;
+    drawn.set_lod(single, 0);
+    check(get_level_at(drawn, 0.001f) == 0 && get_next_level_at(drawn, 0.01f, 0) == 0,
+          "a mesh of one level draws it at every size");
+    drawn.set_lod(layered, 0);
+    check(get_level_at(drawn, 0.001f) == last_level, "a mesh set in its place draws every level it has");
+    // As an import brings them: into the mesh the model holds already.
+    drawn.set_lod(single, 0);
+    auto data = make_tree_load_data();
+    mesh::generate_lods_for_load_data(data, mesh::generate_default_lod_configs(data, 0.01f));
+    require(single.get()->load_mesh(std::move(data), false), "the tree loads again");
+    check(get_level_at(drawn, 0.001f) == last_level, "its own mesh loaded again with levels draws them too");
+}
+
+/// Saves @p saved through the archives @p Out and @p In and gives what they load.
+template<typename Out, typename In>
+auto save_and_load_model(const model& saved, std::ios::openmode mode) -> model
+{
+    std::stringstream stream(std::ios::in | std::ios::out | mode);
+    {
+        Out ar(stream);
+        try_save(ar, ser20::make_nvp("model", saved));
+    }
+    model loaded;
+    In ar(stream);
+    check(try_load(ar, ser20::make_nvp("model", loaded)), "the model loads");
+    return loaded;
+}
+
+void test_model_saves_its_sizes()
+{
+    model saved;
+    saved.set_lod_screen_sizes({1.0f, 0.6f, 0.2f});
+    saved.set_lod_selection_bias(1.0f);
+    const auto is_same = [&](const model& loaded)
+    {
+        return loaded.get_lod_screen_sizes() == saved.get_lod_screen_sizes() &&
+               loaded.get_lod_selection_bias() == saved.get_lod_selection_bias();
+    };
+    check(is_same(save_and_load_model<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(saved, {})),
+          "a scene file keeps the sizes");
+    check(is_same(save_and_load_model<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(saved, std::ios::binary)),
+          "a copy keeps the sizes");
+    std::stringstream old_file(R"({"model": {"lod_selection_bias": 1.0}})");
+    model loaded;
+    ser20::iarchive_associative_t ar(old_file);
+    check(try_load(ar, ser20::make_nvp("model", loaded)) && loaded.get_lod_screen_sizes().empty() &&
+              loaded.get_lod_selection_bias() == 1.0f,
+          "a file saved without them takes the default ones");
+}
+
 void run_mesh_lods_suite(rtti::context& /*ctx*/)
 {
+    RUN_CASE(test_lod_screen_sizes());
+    RUN_CASE(test_model_levels_follow_their_sizes());
+    RUN_CASE(test_model_takes_a_mesh_with_more_levels());
+    RUN_CASE(test_model_saves_its_sizes());
     RUN_CASE(test_small_pieces_drop());
     RUN_CASE(test_seams_everywhere());
     RUN_CASE(test_preserve_area());

@@ -199,6 +199,17 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// The share of the view's height at which each level of detail takes over from the one before, level 0 first.
+        /// Empty takes the default sizes: 1, 0.3, then half of the one before. Setting null empties it. The array is a
+        /// copy: change it and set it again.
+        /// </summary>
+        public float[] lodScreenSizes
+        {
+            get => internal_m2n_model_get_lod_screen_sizes(owner) ?? Array.Empty<float>();
+            set => internal_m2n_model_set_lod_screen_sizes(owner, value ?? Array.Empty<float>());
+        }
+
+        /// <summary>
         /// The share of the view's height the model must cover to be drawn and to cast a shadow, 0 to 1: at 0.005 it
         /// disappears once it is smaller than half a percent of the view; at 0 it is never hidden for its size.
         /// </summary>
@@ -326,6 +337,12 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void internal_m2n_model_set_lod_selection_bias(Entity eid, float bias);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern float[] internal_m2n_model_get_lod_screen_sizes(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_model_set_lod_screen_sizes(Entity eid, float[] sizes);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern float internal_m2n_model_get_cull_screen_size(Entity eid);

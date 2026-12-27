@@ -72,8 +72,8 @@ struct foliage_type
     /// One material per material slot of the mesh; a slot left empty draws the mesh's imported material.
     std::vector<asset_handle<material>> materials;
 
-    /// The screen size each level of detail is drawn down to, level 0 first; empty takes the models' default steps
-    /// (1.0, 0.3, then half of the step before each).
+    /// The screen size at which each level of detail takes over from the one before, level 0 first; empty takes the
+    /// default sizes (resolve_lod_screen_sizes).
     std::vector<float> lod_screen_sizes;
     /// Below this screen size the plant is not drawn and casts no shadow.
     float cull_screen_size = 0.01f;
@@ -367,9 +367,6 @@ ENGINE_EXPORT auto get_foliage_sink(float sink,
                                     const math::vec3& normal,
                                     const foliage_ground_sampler& height_at = {}) -> hpp::optional<float>;
 
-/// The models' default LOD screen sizes for @p lod_count levels: 1.0, 0.3, then half of the size before.
-ENGINE_EXPORT auto get_default_foliage_lod_screen_sizes(uint32_t lod_count) -> std::vector<float>;
-
 /// What a plant of a type draws for one view: a level, and the dither it draws it with (lod_params.x of the G-buffer
 /// shaders: above 0 the share of the pixels it keeps, below 0 the share a fading-in level keeps, 0 all of them).
 struct foliage_lod_draw
@@ -390,7 +387,8 @@ struct foliage_lod_choice
  */
 struct foliage_lod_table
 {
-    /// The screen size each level is drawn down to (foliage_type::lod_screen_sizes or the default steps), one per level.
+    /// The screen size at which each level takes over (foliage_type::lod_screen_sizes or the default sizes), one per
+    /// level.
     std::vector<float> screen_sizes;
     float cull_screen_size = 0.01f;
     float fade_width = 0.15f;

@@ -832,6 +832,10 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   materials find it by that value, also through walls; 0 none) and
   sort_priority (where its translucency-pass surfaces draw among the other
   see-through surfaces and particles: lower first; equal values far to near).
+  Its levels of detail switch by size on screen: lod_screen_sizes holds the
+  share of the view's height at which each level takes over from the one
+  before, level 0 first (empty: 1.0, 0.3, then half of the one before), and
+  below cull_screen_size nothing draws (0 never hides it).
   A mesh with morph targets (blend shapes) gets one weight per target: 0 is
   the rest shape, 1 the target's full shape, values past 1 or below 0 are
   kept. Set them with scene_set_morph_weights_batch {"items":[{"entity_id":
@@ -919,7 +923,7 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
 - A Foliage Type (.foliage, assets_create_batch with type foliage_type; edit
   with assets_set_properties_batch) is one kind of plant: mesh (any imported model, its
   levels of detail from its import), materials (one per slot; empty slots
-  draw the mesh's own), lod_screen_sizes (empty: the models' steps), cull_screen_size,
+  draw the mesh's own), lod_screen_sizes (as a Model's), cull_screen_size,
   fade_width (the share of a size over which levels dither into each other and
   a plant dithers out, so nothing pops), max_distance, casts_shadows,
   shadow_distance, and how a brush places it: scale_range, random_yaw,
@@ -1058,9 +1062,9 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   until the scene loads again; isLoaded says the placed plants can be read.
   The plants Around Camera rules grow are not instances and are not found.
 - foliage_convert {entity_ids, foliage_entity_id} turns Model entities into
-  instances (one type per mesh, made beside the mesh with the model's materials
-  and Cull Screen Size) and deletes them, as the Hierarchy's Convert to Foliage
-  does.
+  instances (one type per mesh, materials and LOD Screen Sizes, made beside the
+  mesh with the model's Cull Screen Size) and deletes them, as the Hierarchy's
+  Convert to Foliage does.
 - stats_get counts each view's foliage {drawn, draws, cells, gpu_triangles}:
   plants drawn (once a submesh), draws, cells that passed the cell tests, and
   the triangles of the plants culled on the GPU, which draw.triangles includes

@@ -107,6 +107,17 @@ auto extract_substring(const std::string& str, const std::string& from, const st
     return {};
 }
 
+auto format_grouped_count(std::uint64_t count) -> std::string
+{
+    constexpr std::size_t group_size = 3;
+    std::string digits = std::to_string(count);
+    for(std::size_t at = digits.size(); at > group_size; at -= group_size)
+    {
+        digits.insert(at - group_size, 1, ',');
+    }
+    return digits;
+}
+
 auto get_last_lines(const std::string& text, std::size_t count) -> std::string
 {
     const auto last = text.find_last_not_of("\r\n");

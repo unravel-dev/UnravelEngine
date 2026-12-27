@@ -624,16 +624,49 @@ using sub_object_drawer = std::function<bool(entt::meta_any& object,
                                              const entt::meta_data& prop,
                                              inspect_result& result)>;
 
+/// Draws the value of a property's row, changing the value it is given.
+using property_value_drawer = std::function<inspect_result(entt::meta_any& value)>;
+
 /**
  * @brief Inspects one reflected property of `object` the way inspect_var_properties draws each of
  * its properties: a labeled row (or group), its tooltip, and the edit recorded for undo. When the property is a
- * sub-object without an inspector of its own, `drawer` takes over the rows it knows.
+ * sub-object without an inspector of its own, `drawer` takes over the rows it knows. With `draw_value` the row shows
+ * what it draws in place of the value's own widget, and is a row like any other in the rest.
  */
 auto inspect_property(rtti::context& ctx,
                       entt::meta_any& object,
                       const meta_any_proxy& var_proxy,
                       const entt::meta_data& prop,
-                      const sub_object_drawer& drawer = {}) -> inspect_result;
+                      const sub_object_drawer& drawer = {},
+                      const property_value_drawer& draw_value = {}) -> inspect_result;
+
+/**
+ * @brief inspect_var_properties, with `drawer` taking over the rows it knows inside the object's sub-objects.
+ */
+auto inspect_var_sub_objects(rtti::context& ctx,
+                             entt::meta_any& var,
+                             const meta_any_proxy& var_proxy,
+                             const var_info& info,
+                             const entt::meta_custom& custom,
+                             const sub_object_drawer& drawer) -> inspect_result;
+
+/**
+ * @brief Gives @p prop of @p object the value @p value as its own row would: the undo step, the prefab override and the
+ * other selected entities. A value it has already writes nothing. For a widget drawn among the object's rows, whose
+ * path is the one being drawn.
+ */
+auto write_property(rtti::context& ctx,
+                    entt::meta_any& object,
+                    const meta_any_proxy& object_proxy,
+                    const entt::meta_data& prop,
+                    const entt::meta_any& value) -> inspect_result;
+
+/// write_property from inside the row of another property of @p object, for a row that edits more than its own.
+auto write_sibling_property(rtti::context& ctx,
+                            entt::meta_any& object,
+                            const meta_any_proxy& object_proxy,
+                            const entt::meta_data& sibling,
+                            const entt::meta_any& value) -> inspect_result;
 
 /// Custom attribute of a property: the name of a sibling bool that turns it on, drawn as a checkbox before the
 /// property's value. The bool has no row of its own: the property's row answers for it in the filter, in what differs

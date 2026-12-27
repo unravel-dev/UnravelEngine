@@ -1,4 +1,5 @@
 #include "inspector_light.h"
+#include "inspector_split_bar.h"
 #include "inspectors.h"
 
 #include <editor/editing/editing_manager.h>
@@ -378,36 +379,6 @@ auto round_cascade_bar_value(float value) -> float
     return std::round(value / CASCADE_BAR_STEP) * CASCADE_BAR_STEP;
 }
 
-/// Writes @p value to the property @p property of the drawn parameters @p object as its row would: one undo step per
-/// drag, the prefab override and the other selected lights. A value the property holds already writes nothing.
-void write_cascade_bar_value(rtti::context& ctx,
-                             entt::meta_any& object,
-                             const meta_any_proxy& var_proxy,
-                             const char* property,
-                             float value,
-                             inspect_result& result)
-{
-    const auto prop = object.type().data(entt::hashed_string::value(property));
-    if(!prop)
-    {
-        return;
-    }
-    const auto old_value = prop.get(object);
-    const auto* old_float = old_value.try_cast<float>();
-    if(old_float == nullptr || *old_float == value || !prop.set(object, value))
-    {
-        return;
-    }
-    auto& override_ctx = ctx.get_cached<prefab_override_context>();
-    override_ctx.push_segment(entt::get_name(prop), entt::get_pretty_name(prop));
-    auto prop_proxy = make_property_proxy(var_proxy, prop);
-    inspect_result edit{};
-    edit.changed = true;
-    add_property_action(ctx, override_ctx, edit, prop_proxy, old_value, entt::meta_any{value}, prop.custom());
-    override_ctx.pop_segment();
-    result |= edit;
-}
-
 /// One boundary the bar drags: a split, or the start of the last cascade's fade.
 struct cascade_bar_handle
 {
@@ -475,7 +446,6 @@ void draw_cascade_bar_segments(const std::array<float, shadow::max_cascade_count
     {
         return bar_min.x + width * std::clamp(distance / far_plane, 0.0f, 1.0f);
     };
-    const ImU32 text_color = IM_COL32(255, 255, 255, 230);
     const ImU32 faded_color = ImGui::GetColorU32(ImGuiCol_FrameBg);
     draw_list->AddRectFilled(bar_min, bar_max, faded_color);
     float start = near_plane;
@@ -504,18 +474,7 @@ void draw_cascade_bar_segments(const std::array<float, shadow::max_cascade_count
         // The cascade's index, and its range where it fits.
         const std::string range = fmt::format("{}: {:.1f} - {:.1f} m", index, start, end);
         const std::string number = fmt::format("{}", index);
-        const float room = segment_max.x - segment_min.x - ImGui::GetStyle().FramePadding.x * 2.0f;
-        const std::string* label = ImGui::CalcTextSize(range.c_str()).x <= room    ? &range
-                                   : ImGui::CalcTextSize(number.c_str()).x <= room ? &number
-                                                                                   : nullptr;
-        if(label != nullptr)
-        {
-            const ImVec2 size = ImGui::CalcTextSize(label->c_str());
-            draw_list->AddText(ImVec2(0.5f * (segment_min.x + segment_max.x - size.x),
-                                      0.5f * (segment_min.y + segment_max.y - size.y)),
-                               text_color,
-                               label->c_str());
-        }
+        split_bar::draw_label(ImRect(segment_min, segment_max), {range.c_str(), number.c_str()});
         if(ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
            ImGui::IsMouseHoveringRect(segment_min, segment_max) && !ImGui::IsAnyItemHovered() && !ImGui::IsAnyItemActive())
         {
@@ -542,39 +501,30 @@ auto draw_cascade_bar(rtti::context& ctx,
     const float fade_distance = far_plane * shadow::get_cascade_fade_start(far_plane, params.last_border);
 
     const ImVec2 bar_min = ImGui::GetCursorScreenPos();
-    const ImVec2 bar_size(std::max(ImGui::GetContentRegionAvail().x, 1.0f), ImGui::GetFrameHeight() * 1.25f);
+    const ImVec2 bar_size(std::max(ImGui::GetContentRegionAvail().x, 1.0f), split_bar::get_height());
     const ImVec2 bar_max(bar_min.x + bar_size.x, bar_min.y + bar_size.y);
     draw_cascade_bar_segments(ends, count, near_plane, far_plane, fade_distance, bar_min, bar_max);
 
     // The boundaries, over the bar: a drag moves one between its neighbours.
-    const float grip_width = std::max(ImGui::GetFontSize() * 0.5f, 4.0f);
-    auto* draw_list = ImGui::GetWindowDrawList();
+    const float grip_width = split_bar::get_grip_width();
     ImGui::BeginDisabled(ImGui::IsReadonly());
     for(const auto& handle : make_cascade_bar_handles(ends, count, near_plane, far_plane, fade_distance))
     {
         const float x = bar_min.x + bar_size.x * std::clamp(handle.distance / far_plane, 0.0f, 1.0f);
         const float grip_top = handle.is_fade ? bar_min.y + bar_size.y * 0.5f : bar_min.y;
         ImGui::PushID(handle.property);
-        ImGui::SetCursorScreenPos(ImVec2(x - grip_width * 0.5f, grip_top));
-        ImGui::InvisibleButton("##boundary", ImVec2(grip_width, bar_max.y - grip_top));
-        const bool is_engaged = ImGui::IsItemHovered() || ImGui::IsItemActive();
-        if(is_engaged)
-        {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-        }
-        draw_list->AddLine(ImVec2(x, grip_top),
-                           ImVec2(x, bar_max.y),
-                           ImGui::GetColorU32(is_engaged ? ImGuiCol_Text : ImGuiCol_Border),
-                           is_engaged ? 2.0f : 1.0f);
-        if(ImGui::IsItemActive())
+        const ImRect grip(x - grip_width * 0.5f, grip_top, x + grip_width * 0.5f, bar_max.y);
+        const auto grip_state = split_bar::draw_grip(grip, x);
+        if(grip_state.is_dragged)
         {
             const float mouse_distance = (ImGui::GetIO().MousePos.x - bar_min.x) / bar_size.x * far_plane;
             const float distance =
                 std::clamp(round_cascade_bar_value(mouse_distance), handle.min_distance, handle.max_distance);
             const float value = handle.is_fade ? round_cascade_bar_value(far_plane - distance) : distance;
-            write_cascade_bar_value(ctx, object, var_proxy, handle.property, value, result);
+            const auto prop = object.type().data(entt::hashed_string::value(handle.property));
+            result |= write_property(ctx, object, var_proxy, prop, entt::meta_any{value});
         }
-        result.edit_finished |= ImGui::IsItemDeactivated();
+        result.edit_finished |= grip_state.is_drag_finished;
         ImGui::SetItemTooltipEx("%s", handle.tooltip.c_str());
         ImGui::PopID();
     }
@@ -734,16 +684,7 @@ auto inspector_light_component::inspect(rtti::context& ctx,
         {
             return color_rows.draw(ctx, object, object_proxy, prop, row);
         };
-        result = inspect_var_properties(ctx,
-                                        var,
-                                        var_proxy,
-                                        info,
-                                        custom,
-                                        [&](entt::meta_any& object, const entt::meta_data& prop, inspect_result& row)
-                                        {
-                                            row |= inspect_property(ctx, object, var_proxy, prop, draw_light_row);
-                                            return true;
-                                        });
+        result = inspect_var_sub_objects(ctx, var, var_proxy, info, custom, draw_light_row);
     }
     const auto& light_val = data.get_light();
     // A light no view has drawn a shadow of yet has no maps to show.

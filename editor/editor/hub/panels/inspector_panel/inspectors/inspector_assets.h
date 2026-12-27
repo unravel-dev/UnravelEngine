@@ -204,6 +204,17 @@ struct inspector_asset_handle_foliage_type : public crtp_meta_type<inspector_ass
 };
 REFLECT_INSPECTOR_INLINE(inspector_asset_handle_foliage_type, asset_handle<foliage_type>)
 
+/// The settings of a Foliage Type: the sizes its levels take over at show as a bar.
+struct inspector_foliage_type : public crtp_meta_type<inspector_foliage_type, inspector>
+{
+    auto inspect(rtti::context& ctx,
+                 entt::meta_any& var,
+                 const meta_any_proxy& var_proxy,
+                 const var_info& info,
+                 const entt::meta_custom& custom) -> inspect_result override;
+};
+REFLECT_INSPECTOR_INLINE(inspector_foliage_type, foliage_type)
+
 /// A Foliage component's instances: picked as a field; selected, a summary of what it holds.
 struct inspector_asset_handle_foliage_store : public crtp_meta_type<inspector_asset_handle_foliage_store, inspector_asset_handle>
 {

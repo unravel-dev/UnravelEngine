@@ -19,6 +19,7 @@
 #include <engine/rendering/mesh.h>
 
 #include <logging/logging.h>
+#include <string_utils/utils.h>
 
 #include <imgui/imgui_internal.h>
 #include <imgui_widgets/utils.h>
@@ -81,17 +82,6 @@ auto make_uniform_scale(const math::mat4& start, const math::mat4& dragged) -> m
     return uniform;
 }
 
-/// @p count with its thousands set apart: 12,345.
-auto format_foliage_count(size_t count) -> std::string
-{
-    std::string digits = std::to_string(count);
-    for(size_t at = digits.size(); at > 3; at -= 3)
-    {
-        digits.insert(at - 3, 1, ',');
-    }
-    return digits;
-}
-
 /// How many of the palette entries @p chosen names the component's @p types hold: the brush passes over the others,
 /// which another Foliage component's palette may hold.
 auto count_foliage_chosen_types(const std::vector<uint16_t>& chosen, size_t types) -> size_t
@@ -107,7 +97,7 @@ auto count_foliage_chosen_types(const std::vector<uint16_t>& chosen, size_t type
 /// "1 plant", "12,345 plants".
 auto format_foliage_plants(size_t count) -> std::string
 {
-    return format_foliage_count(count) + (count == 1 ? " plant" : " plants");
+    return string_utils::format_grouped_count(count) + (count == 1 ? " plant" : " plants");
 }
 } // namespace
 
@@ -633,7 +623,7 @@ void foliage_tool::draw_footer(rtti::context& ctx, entt::handle foliage, const f
     const auto& stats = get_stats(ctx, foliage);
     ImGui::TextDisabled("%s in %s cells.",
                         format_foliage_plants(stats.instances).c_str(),
-                        format_foliage_count(stats.used_cells).c_str());
+                        string_utils::format_grouped_count(stats.used_cells).c_str());
     footer_height_ = ImGui::GetCursorPosY() - start;
 }
 

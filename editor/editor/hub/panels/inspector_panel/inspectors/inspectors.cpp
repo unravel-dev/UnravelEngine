@@ -459,8 +459,14 @@ prefab_override_path_cut_scope::~prefab_override_path_cut_scope()
     override_ctx_.pretty_row_segments = pretty_rows_;
 }
 
+/// How many segments of the drawn row's path name the object the row is a property of.
+static auto get_row_object_depth(const prefab_override_context& override_ctx) -> size_t
+{
+    return override_ctx.row_segments.size() - std::min<size_t>(override_ctx.row_segments.size(), 1);
+}
+
 sibling_row_path_scope::sibling_row_path_scope(prefab_override_context& override_ctx, const entt::meta_data& sibling)
-    : cut_(override_ctx, override_ctx.row_segments.size() - std::min<size_t>(override_ctx.row_segments.size(), 1))
+    : cut_(override_ctx, get_row_object_depth(override_ctx))
     , override_ctx_(override_ctx)
 {
     override_ctx_.push_segment(entt::get_name(sibling), entt::get_pretty_name(sibling));
@@ -2268,26 +2274,6 @@ void draw_row_toggle(const entt::meta_data& toggle_prop, bool& is_on, bool is_re
     ImGui::SetItemTooltipEx("%s", entt::get_attribute_as<std::string>(toggle_prop, "tooltip").c_str());
 }
 
-/// Gives @p toggle_prop of @p object, which the drawn row shows as its checkbox, the value @p is_on, as a row of its
-/// own would.
-auto write_row_toggle(rtti::context& ctx,
-                      entt::meta_any& object,
-                      const meta_any_proxy& object_proxy,
-                      const entt::meta_data& toggle_prop,
-                      bool is_on) -> inspect_result
-{
-    const auto old_value = toggle_prop.get(object);
-    toggle_prop.set(object, is_on);
-    auto& override_ctx = ctx.get_cached<prefab_override_context>();
-    const sibling_row_path_scope path(override_ctx, toggle_prop);
-    auto toggle_proxy = make_property_proxy(object_proxy, toggle_prop);
-    inspect_result edit{};
-    edit.changed = true;
-    edit.edit_finished = true;
-    add_property_action(ctx, override_ctx, edit, toggle_proxy, old_value, entt::meta_any{is_on}, toggle_prop.custom());
-    return edit;
-}
-
 /// The value of a row with a checkbox: the checkbox, which changes @p is_on, then @p value.
 auto inspect_toggled_value(rtti::context& ctx,
                            const meta_any_proxy& object_proxy,
@@ -2337,11 +2323,63 @@ auto inspect_sub_object(rtti::context& ctx,
 }
 } // namespace
 
+auto inspect_var_sub_objects(rtti::context& ctx,
+                             entt::meta_any& var,
+                             const meta_any_proxy& var_proxy,
+                             const var_info& info,
+                             const entt::meta_custom& custom,
+                             const sub_object_drawer& drawer) -> inspect_result
+{
+    return inspect_var_properties(ctx,
+                                  var,
+                                  var_proxy,
+                                  info,
+                                  custom,
+                                  [&](entt::meta_any& object, const entt::meta_data& prop, inspect_result& result)
+                                  {
+                                      result |= inspect_property(ctx, object, var_proxy, prop, drawer);
+                                      return true;
+                                  });
+}
+
+auto write_property(rtti::context& ctx,
+                    entt::meta_any& object,
+                    const meta_any_proxy& object_proxy,
+                    const entt::meta_data& prop,
+                    const entt::meta_any& value) -> inspect_result
+{
+    const auto old_value = prop.get(object);
+    if(old_value == value || !prop.set(object, value))
+    {
+        return {};
+    }
+    auto& override_ctx = ctx.get_cached<prefab_override_context>();
+    override_ctx.push_segment(entt::get_name(prop), entt::get_pretty_name(prop));
+    auto prop_proxy = make_property_proxy(object_proxy, prop);
+    inspect_result edit{};
+    edit.changed = true;
+    add_property_action(ctx, override_ctx, edit, prop_proxy, old_value, value, prop.custom());
+    override_ctx.pop_segment();
+    return edit;
+}
+
+auto write_sibling_property(rtti::context& ctx,
+                            entt::meta_any& object,
+                            const meta_any_proxy& object_proxy,
+                            const entt::meta_data& sibling,
+                            const entt::meta_any& value) -> inspect_result
+{
+    auto& override_ctx = ctx.get_cached<prefab_override_context>();
+    const prefab_override_path_cut_scope object_path(override_ctx, get_row_object_depth(override_ctx));
+    return write_property(ctx, object, object_proxy, sibling, value);
+}
+
 auto inspect_property(rtti::context& ctx,
                       entt::meta_any& object,
                       const meta_any_proxy& var_proxy,
                       const entt::meta_data& prop,
-                      const sub_object_drawer& drawer) -> inspect_result
+                      const sub_object_drawer& drawer,
+                      const property_value_drawer& draw_value) -> inspect_result
 {
     if(!entt::is_property_visible(object, prop))
     {
@@ -2362,7 +2400,7 @@ auto inspect_property(rtti::context& ctx,
     bool is_associative_container = prop_type.is_associative_container();
     bool is_container = is_array || is_associative_container;
     bool is_enum = prop_type.is_enum();
-    auto prop_inspector = get_inspector(ctx, prop_type);
+    auto prop_inspector = draw_value ? nullptr : get_inspector(ctx, prop_type);
 
     auto prop_name = entt::get_name(prop);
     auto pretty_name = entt::get_pretty_name(prop);
@@ -2420,7 +2458,13 @@ auto inspect_property(rtti::context& ctx,
                                                                   : std::string{});
 
     {
-        if(is_array)
+        if(draw_value)
+        {
+            property_layout layout(prop, object);
+            result |= draw_value(prop_var);
+            current_row_scope::draw_notes();
+        }
+        else if(is_array)
         {
             auto pairing = make_array_pairing(object, var_proxy, prop);
             result |= inspect_array(ctx, prop_var, prop_proxy, prop, info, prop.custom(), pairing ? &*pairing : nullptr);
@@ -2511,7 +2555,8 @@ auto inspect_property(rtti::context& ctx,
         }
         if(is_on != was_on)
         {
-            result |= write_row_toggle(ctx, object, var_proxy, toggle, is_on);
+            result |= write_sibling_property(ctx, object, var_proxy, toggle, entt::meta_any{is_on});
+            result.edit_finished = true;
         }
 
         focus_row_on_undo_redo(ctx, prop_proxy.impl->name);

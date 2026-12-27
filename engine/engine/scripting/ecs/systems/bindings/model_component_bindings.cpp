@@ -165,6 +165,25 @@ void internal_m2n_model_set_lod_selection_bias(entt::entity id, float bias)
     }
 }
 
+auto internal_m2n_model_get_lod_screen_sizes(entt::entity id) -> std::vector<float>
+{
+    if(auto comp = safe_get_component<model_component>(id))
+    {
+        return comp->get_model().get_lod_screen_sizes();
+    }
+    return {};
+}
+
+void internal_m2n_model_set_lod_screen_sizes(entt::entity id, const std::vector<float>& sizes)
+{
+    if(auto comp = safe_get_component<model_component>(id))
+    {
+        auto model = comp->get_model();
+        model.set_lod_screen_sizes(sizes);
+        comp->set_model(model);
+    }
+}
+
 auto internal_m2n_model_get_cull_screen_size(entt::entity id) -> float
 {
     if(auto comp = safe_get_component<model_component>(id))
@@ -775,6 +794,10 @@ void register_model_component_script_bindings()
                           script_internal_call(internal_m2n_model_get_lod_selection_bias));
     reg.add_internal_call("internal_m2n_model_set_lod_selection_bias",
                           script_internal_call(internal_m2n_model_set_lod_selection_bias));
+    reg.add_internal_call("internal_m2n_model_get_lod_screen_sizes",
+                          script_internal_call(internal_m2n_model_get_lod_screen_sizes));
+    reg.add_internal_call("internal_m2n_model_set_lod_screen_sizes",
+                          script_internal_call(internal_m2n_model_set_lod_screen_sizes));
     reg.add_internal_call("internal_m2n_model_get_cull_screen_size",
                           script_internal_call(internal_m2n_model_get_cull_screen_size));
     reg.add_internal_call("internal_m2n_model_set_cull_screen_size",

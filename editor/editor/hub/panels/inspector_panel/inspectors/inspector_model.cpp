@@ -1,13 +1,16 @@
 #include "inspector_model.h"
 #include "inspector_container_widgets.h"
+#include "inspector_lod_sizes.h"
 #include "inspectors.h"
 #include "multi_edit.h"
 #include "property_override_view.h"
 
 #include <editor/editing/editing_manager.h>
+#include <editor/hub/hub.h>
 #include <editor/imgui/integration/fonts/icons/icons_material_design_icons.h>
 #include <editor/imgui/integration/imgui_style.h>
 #include <engine/ecs/scene.h>
+#include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/mesh.h>
 
 #include <imgui/imgui_internal.h>
@@ -22,6 +25,38 @@ namespace unravel
 {
 namespace
 {
+
+/// Whether the Scene view shows the scene @p entity is in; a prefab's preview, say, is in another.
+auto is_in_scene_view(rtti::context& ctx, entt::const_handle entity) -> bool
+{
+    const auto* shown = ctx.get_cached<editing_manager>().get_active_scene(ctx);
+    return entity && shown != nullptr && entity.registry() == shown->registry.get();
+}
+
+/// The share of the Scene view's height @p data covers, as its LODs are chosen; empty for a model the view does not
+/// show or whose bounds are not known.
+auto find_scene_view_size(rtti::context& ctx, const model_component& data) -> hpp::optional<float>
+{
+    const auto view = ctx.get_cached<hub>().get_panels().get_scene_panel().get_camera();
+    const auto* view_camera = view ? view.try_get<camera_component>() : nullptr;
+    const auto& bounds = data.get_world_bounds();
+    if(view_camera == nullptr || !bounds.is_populated() || !is_in_scene_view(ctx, data.get_owner()))
+    {
+        return hpp::nullopt;
+    }
+    return 2.0f * std::sqrt(compute_bounds_screen_radius_squared(bounds, view_camera->get_camera()));
+}
+
+/// The levels of detail of @p shown and the size below which it is hidden; empty until its mesh is loaded.
+auto make_model_lod_steps(const model& shown) -> std::vector<lod_size_step>
+{
+    auto steps = make_lod_level_steps(shown.get_lod_screen_sizes(), shown.get_lods());
+    if(!steps.empty())
+    {
+        steps.push_back(make_hidden_lod_step(shown.get_cull_screen_size()));
+    }
+    return steps;
+}
 
 /// The segment of the model's saved document that holds its weights by target name, as its rows and overrides name it.
 constexpr const char* MORPH_WEIGHTS_SEGMENT = "morph_weights";
@@ -315,8 +350,30 @@ auto inspector_model_component::inspect(rtti::context& ctx,
                                         const var_info& info,
                                         const entt::meta_custom& custom) -> inspect_result
 {
-    auto result = inspect_var_properties(ctx, var, var_proxy, info, custom);
     auto& data = var.cast<model_component&>();
+    row_notes notes(var.base().data());
+    const auto& shown_model = data.get_model();
+    if(shown_model.get_lod_selection_bias() != 0.0f && !shown_model.get_lod_override_enabled())
+    {
+        notes.add("model.lod_screen_sizes",
+                  {false,
+                   fmt::format("The LOD Selection Bias adds {:g} to the level these sizes choose.",
+                               shown_model.get_lod_selection_bias())});
+    }
+    const auto shown_size = find_scene_view_size(ctx, data);
+    const sub_object_drawer draw_model_row = [&](entt::meta_any& object,
+                                                 const meta_any_proxy& object_proxy,
+                                                 const entt::meta_data& prop,
+                                                 inspect_result& row)
+    {
+        if(entt::get_name(prop) != "lod_screen_sizes")
+        {
+            return false;
+        }
+        row |= inspect_lod_screen_sizes(ctx, object, object_proxy, prop, make_model_lod_steps(shown_model), shown_size);
+        return true;
+    };
+    const auto result = inspect_var_sub_objects(ctx, var, var_proxy, info, custom, draw_model_row);
     ImGui::PushID("morph_targets_section");
     draw_morph_targets_section(ctx, data);
     ImGui::PopID();

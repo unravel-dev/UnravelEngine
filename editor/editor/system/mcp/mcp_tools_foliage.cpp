@@ -838,10 +838,11 @@ void register_foliage_tools(mcp_tool_registry& registry)
         {.name = "foliage_convert",
          .description =
              "Convert model entities into Foliage instances, as the Hierarchy's Convert to Foliage does: each model "
-             "becomes an instance at its world place, turn and (averaged) scale, one Foliage Type per mesh is found in "
-             "the palette or made beside the mesh (with the model's materials and Cull Screen Size), and the entities "
-             "are deleted. foliage_entity_id names the Foliage component that takes them; without it the scene's "
-             "first one does, or a new Foliage entity. One undo step (two with a new Foliage entity). Edit mode only.",
+             "becomes an instance at its world place, turn and (averaged) scale, one Foliage Type per mesh, materials "
+             "and LOD Screen Sizes is found in the palette or made beside the mesh (with the model's Cull Screen "
+             "Size), and the entities are deleted. foliage_entity_id names the Foliage component that takes them; "
+             "without it the scene's first one does, or a new Foliage entity. "
+             "One undo step (two with a new Foliage entity). Edit mode only.",
          .input_schema_json =
              R"json({"type":"object","properties":{"entity_ids":{"type":"array","minItems":1,"items":{"type":"string"},"description":"Entities with a Model component"},"foliage_entity_id":{"type":"string","description":"The entity with the Foliage component that takes them"}},"required":["entity_ids"]})json",
          .handler =

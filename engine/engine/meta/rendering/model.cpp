@@ -169,6 +169,14 @@ REFLECT(model)
             entt::attribute{"min", 0},
             entt::attribute{"max", mesh::get_max_generated_lod_count()},
         })
+        .data<&model::set_lod_screen_sizes, &model::get_lod_screen_sizes>("lod_screen_sizes"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "lod_screen_sizes"},
+            entt::attribute{"pretty_name", "LOD Screen Sizes"},
+            entt::attribute{"tooltip", "The share of the view's height at which each level of detail takes over from the one before, level 0 first. Empty takes the default sizes: 1.0, 0.3, then half of the one before."},
+            entt::attribute{"readonly_predicate", is_lod_override_enabled_predicate},
+            entt::attribute{"element_label", "LOD"},
+        })
         .data<&model::set_lod_selection_bias, &model::get_lod_selection_bias>("lod_selection_bias"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "lod_selection_bias"},
@@ -212,6 +220,7 @@ SAVE(model)
     try_save(ar, ser20::make_nvp(MATERIAL_INSTANCES_NAME, instances));
     try_save(ar, ser20::make_nvp("lod_override_enabled", obj.lod_override_enabled_));
     try_save(ar, ser20::make_nvp("lod_override_level", obj.lod_override_level_));
+    try_save(ar, ser20::make_nvp("lod_screen_sizes", obj.lod_screen_sizes_));
     try_save(ar, ser20::make_nvp("lod_selection_bias", obj.lod_selection_bias_));
     try_save(ar, ser20::make_nvp("lod_transition_time", obj.lod_transition_time_));
     try_save(ar, ser20::make_nvp("cull_screen_size", obj.cull_screen_size_));
@@ -231,6 +240,9 @@ LOAD(model)
     obj.fit_materials_to_mesh();
     try_load(ar, ser20::make_nvp("lod_override_enabled", obj.lod_override_enabled_));
     try_load(ar, ser20::make_nvp("lod_override_level", obj.lod_override_level_));
+    std::vector<float> lod_screen_sizes = obj.lod_screen_sizes_;
+    try_load(ar, ser20::make_nvp("lod_screen_sizes", lod_screen_sizes));
+    obj.set_lod_screen_sizes(lod_screen_sizes);
     try_load(ar, ser20::make_nvp("lod_selection_bias", obj.lod_selection_bias_));
     try_load(ar, ser20::make_nvp("lod_transition_time", obj.lod_transition_time_));
     float cull_screen_size = obj.cull_screen_size_;

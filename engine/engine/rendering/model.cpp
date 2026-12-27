@@ -3,6 +3,7 @@
 #include "graphics/graphics.h"
 #include "graphics/index_buffer.h"
 #include "graphics/vertex_buffer.h"
+#include "lod_screen_sizes.h"
 #include "material.h"
 #include "material_graph/graph_material.h"
 #include "mesh.h"
@@ -44,10 +45,6 @@ namespace
 constexpr float PERCENT_PER_SCREEN_RADIUS = 200.0f;
 /// The radius (fraction of the view height) of one lod_data::percent.
 constexpr float SCREEN_RADIUS_PER_PERCENT = 0.005f;
-/// Default screen size limits: LOD 0, LOD 1, and the factor every further level applies to the one before.
-constexpr float LOD0_SCREEN_SIZE = 1.0f;
-constexpr float LOD1_SCREEN_SIZE = 0.3f;
-constexpr float LOD_SCREEN_SIZE_FALLOFF = 0.5f;
 /// Below this, projection[2][3] is 0: clip w does not grow with distance, the projection is orthographic.
 constexpr float MIN_PERSPECTIVE_W_SCALE = 0.000001f;
 /// Keeps the division finite for bounds at the camera, (1cm)^2.
@@ -131,25 +128,35 @@ auto compute_bounds_screen_radius_squared(const math::vec3& origin, float radius
     return unravel::compute_bounds_screen_radius_squared(origin, radius, view.get_position(), view.get_projection().get_matrix());
 }
 
-/// The coarsest level whose screen size limit still contains @p screen_radius_squared, walking from the last of
-/// @p lod_count levels. The level @p sticky_lod widens its limit by @p hysteresis and every other level narrows it, so
-/// a size near a limit stays on the level it is on.
-auto select_lod_by_screen_size(const std::vector<float>& screen_sizes,
+/// The coarsest of @p lod_count levels whose screen size (get_lod_screen_size of @p own_sizes) still contains
+/// @p screen_radius_squared. The level @p sticky_lod widens its size by @p hysteresis and every other level narrows it,
+/// so a model near a size stays on the level it is on.
+auto select_lod_by_screen_size(const std::vector<float>& own_sizes,
                                uint32_t lod_count,
                                float screen_radius_squared,
                                uint32_t sticky_lod,
-                               float hysteresis) -> std::size_t
+                               float hysteresis) -> uint32_t
 {
-    for(std::int32_t lod_index = static_cast<std::int32_t>(lod_count) - 1; lod_index >= 0; --lod_index)
+    uint32_t selected = 0;
+    float size = 0.0f;
+    for(uint32_t level = 0; level < lod_count; ++level)
     {
-        const auto index = static_cast<size_t>(lod_index);
-        const float adjusted_size = screen_sizes[index] * (sticky_lod == index ? 1.0f + hysteresis : 1.0f - hysteresis);
+        size = get_lod_screen_size(own_sizes, level, size);
+        const float adjusted_size = size * (sticky_lod == level ? 1.0f + hysteresis : 1.0f - hysteresis);
         if(math::square(adjusted_size * 0.5f) >= screen_radius_squared)
         {
-            return index;
+            selected = level;
         }
     }
-    return 0;
+    return selected;
+}
+
+/// Whether a model of @p screen_radius_squared may draw a level past the first, whatever level it is on: a larger one
+/// draws level 0 however many levels it has.
+auto may_draw_coarser_lod(const std::vector<float>& own_sizes, float screen_radius_squared, float hysteresis) -> bool
+{
+    const float size = get_lod_screen_size(own_sizes, 1, get_lod_screen_size(own_sizes, 0, 0.0f));
+    return math::square(size * (1.0f + hysteresis) * 0.5f) >= screen_radius_squared;
 }
 
 /// The LOD of one placed submesh instance: from its cached world bounds, else from its matrix.
@@ -231,6 +238,12 @@ auto compute_bounds_screen_radius_squared(const math::vec3& origin,
     return math::square(screen_multiple * radius) / std::max(MIN_VIEW_DISTANCE_SQUARED, distance_squared);
 }
 
+auto compute_bounds_screen_radius_squared(const math::bbox& world_bounds, const camera& view) -> float
+{
+    const float radius = glm::length(world_bounds.get_extents());
+    return compute_bounds_screen_radius_squared(world_bounds.get_center(), radius, view);
+}
+
 void lod_data::calculate_screen_rect(const camera& cam)
 {
     float screen_radius = percent * SCREEN_RADIUS_PER_PERCENT;
@@ -267,21 +280,11 @@ auto model::get_lod(uint32_t lod) const -> const asset_handle<mesh>&
 
 void model::set_lod(asset_handle<mesh> mesh, uint32_t lod)
 {
-    bool recalculate_lod_limits = false;
     if(lod >= mesh_lods_.size())
     {
         mesh_lods_.resize(lod + 1);
-
-        recalculate_lod_limits = true;
-
     }
     mesh_lods_[lod] = mesh;
-
-    if(recalculate_lod_limits)
-    {
-        recalulate_lod_screen_size_limits(get_lods_count());
-    }
-
     resize_materials(mesh);
 }
 
@@ -383,11 +386,9 @@ auto model::get_lods_count() const -> uint32_t
 
 void model::set_lods(const std::vector<asset_handle<mesh>>& lods)
 {
-    // Waits for the first mesh: the lod count and the material slots are read from it.
+    // Waits for the first mesh: the material slots are read from it.
     APP_SCOPE_PERF("Model/Set Lods");
     mesh_lods_ = lods;
-
-    recalulate_lod_screen_size_limits(get_lods_count());
 
     if(!mesh_lods_.empty())
     {
@@ -541,9 +542,8 @@ auto model::calculate_lod_data(lod_data& data, const math::bbox& world_bounds, c
         return false;
     }
     // The LOD count is resolved on demand, because for a single mesh with internal LODs it lives
-    // on the LOADED asset and get_lods_count() pays a get() to ask (see above). The selection
-    // loop needs a screen-size limit per LOD, so with fewer than two limits it can never run
-    // whatever the count is; without an override or a bias the count is never needed at all.
+    // on the LOADED asset. A model too large on screen for level 1, without an override or a bias,
+    // draws level 0 whatever the count is.
     uint32_t lod_count = 0;
     bool lod_count_resolved = false;
     const auto resolve_lod_count = [&]() -> uint32_t
@@ -570,14 +570,11 @@ auto model::calculate_lod_data(lod_data& data, const math::bbox& world_bounds, c
         return false;
     }
 
-    // Enclosing sphere of the pose-aware world AABB. Same conservative construction the
-    // bind-pose path used, but built from the box that tracks the actual rendered geometry.
-    const math::bsphere bsphere{world_bounds.get_center(), glm::length(world_bounds.get_extents())};
-    const float screen_radius_squared = compute_bounds_screen_radius_squared(bsphere.position, bsphere.radius, cam);
+    const float screen_radius_squared = compute_bounds_screen_radius_squared(world_bounds, cam);
 
     const float screen_radius = std::sqrt(std::max(0.0f, screen_radius_squared));
     data.percent = math::clamp(screen_radius * PERCENT_PER_SCREEN_RADIUS, 0.0f, 100.0f);
-    data.center = bsphere.position;
+    data.center = world_bounds.get_center();
 
     const float cull_threshold_squared = math::square(cull_screen_size_ * 0.5f);
     const bool is_visible = cull_threshold_squared <= screen_radius_squared;
@@ -591,12 +588,14 @@ auto model::calculate_lod_data(lod_data& data, const math::bbox& world_bounds, c
     {
         lod = math::clamp<std::size_t>(lod_override_level_, 0, resolve_lod_count() - 1);
     }
-    // Left to right: the count is only resolved once the limits exist for it to matter, and
-    // the third test reads the value that resolution stored.
-    else if(lod_screen_sizes_.size() > 1 && resolve_lod_count() > 1 && lod_screen_sizes_.size() >= lod_count)
+    else if(may_draw_coarser_lod(lod_screen_sizes_, screen_radius_squared, lod_hysteresis_))
     {
         // The current LOD (what is being displayed, accounting for transitions) holds on to its place.
-        lod = select_lod_by_screen_size(lod_screen_sizes_, lod_count, screen_radius_squared, data.current_lod_index, lod_hysteresis_);
+        lod = select_lod_by_screen_size(lod_screen_sizes_,
+                                        resolve_lod_count(),
+                                        screen_radius_squared,
+                                        data.current_lod_index,
+                                        lod_hysteresis_);
     }
 
     // Every path above leaves lod below the count, so with no bias the clamp is an identity and
@@ -658,38 +657,19 @@ auto model::select_submesh_lod_for_sphere(const mesh& m,
         return base_lod;
     }
 
-    if(lod_screen_sizes_.size() < lod_count)
-    {
-        return base_lod;
-    }
-
     const float screen_radius_squared =
         compute_bounds_screen_radius_squared(world_sphere.position, world_sphere.radius, cam);
 
-    // Walk from the lowest-quality LOD toward base_lod and pick the coarsest LOD whose
-    // screen-size threshold still fits the submesh's projected size. This mirrors the model-
-    // wide selection but without hysteresis / transitions (submesh-level ping-pong is bounded
-    // by the model LOD floor and is generally imperceptible for small distant submeshes).
-    for(std::int32_t lod_index = static_cast<std::int32_t>(lod_count) - 1;
-        lod_index >= static_cast<std::int32_t>(base_lod);
-        --lod_index)
+    // The coarsest level that still fits the submesh's projected size, as the model-wide selection picks it but without
+    // hysteresis or transitions (submesh-level ping-pong is bounded by the model LOD floor and is generally
+    // imperceptible for small distant submeshes).
+    uint32_t lod = select_lod_by_screen_size(lod_screen_sizes_, lod_count, screen_radius_squared, 0, 0.0f);
+    // A level that does not carry this submesh index at all (its topology diverges) gives way to the one before.
+    while(lod > base_lod && submesh_index >= m.get_submeshes(lod).size())
     {
-        const float screen_size = lod_screen_sizes_[static_cast<std::size_t>(lod_index)];
-        const float screen_size_squared = math::square(screen_size * 0.5f);
-        if(screen_size_squared < screen_radius_squared)
-        {
-            continue;
-        }
-        // If the LOD does not carry this submesh index at all (topology diverges), fall back.
-        if(submesh_index >= m.get_submeshes(static_cast<uint32_t>(lod_index)).size())
-        {
-            continue;
-        }
-
-        return static_cast<uint32_t>(lod_index);
+        --lod;
     }
-
-    return base_lod;
+    return std::max(lod, base_lod);
 }
 
 auto model::calculate_submesh_lod(const mesh& m,
@@ -750,51 +730,27 @@ auto model::compute_lod_index(const math::bbox& world_bounds, const camera& cam,
         return math::clamp<uint32_t>(lod_override_level_, 0, lod_count - 1);
     }
 
-    if(lod_screen_sizes_.size() < lod_count)
-    {
-        return 0;
-    }
-
     if(!world_bounds.is_populated())
     {
         return 0;
     }
 
-    // Enclosing sphere of the pose-aware world AABB (see calculate_lod_data).
-    const math::bsphere bsphere{world_bounds.get_center(), glm::length(world_bounds.get_extents())};
-    const float screen_radius_squared = compute_bounds_screen_radius_squared(bsphere.position, bsphere.radius, cam);
-
-    const std::size_t lod = select_lod_by_screen_size(lod_screen_sizes_, lod_count, screen_radius_squared, 0, 0.0f);
+    const float screen_radius_squared = compute_bounds_screen_radius_squared(world_bounds, cam);
+    const uint32_t lod = select_lod_by_screen_size(lod_screen_sizes_, lod_count, screen_radius_squared, 0, 0.0f);
 
     float biased_lod = static_cast<float>(lod) + lod_selection_bias_ + extra_bias;
     biased_lod = math::clamp(biased_lod, 0.0f, static_cast<float>(lod_count - 1));
     return static_cast<uint32_t>(biased_lod);
 }
 
-
-void model::recalulate_lod_screen_size_limits(uint32_t lod_count)
+auto model::get_lod_screen_sizes() const -> const std::vector<float>&
 {
-    lod_screen_sizes_.clear();
-    if(lod_count == 0)
-    {
-        return;
-    }
-    lod_screen_sizes_.resize(lod_count);
-    for(uint32_t i = 0; i < lod_count; ++i)
-    {
-        if(i == 0)
-        {
-            lod_screen_sizes_[i] = LOD0_SCREEN_SIZE;
-        }
-        else if(i == 1)
-        {
-            lod_screen_sizes_[i] = LOD1_SCREEN_SIZE;
-        }
-        else
-        {
-            lod_screen_sizes_[i] = lod_screen_sizes_[i - 1] * LOD_SCREEN_SIZE_FALLOFF;
-        }
-    }
+    return lod_screen_sizes_;
+}
+
+void model::set_lod_screen_sizes(const std::vector<float>& sizes)
+{
+    lod_screen_sizes_ = sizes;
 }
 
 auto model::get_lod_override_enabled() const -> bool
@@ -843,10 +799,7 @@ auto model::is_too_small_on_screen(const math::bbox& world_bounds, const camera&
     {
         return false;
     }
-    // The enclosing sphere of the world box, as calculate_lod_data measures it.
-    const math::bsphere bsphere{world_bounds.get_center(), glm::length(world_bounds.get_extents())};
-    const float screen_radius_squared = compute_bounds_screen_radius_squared(bsphere.position, bsphere.radius, cam);
-    return screen_radius_squared < math::square(cull_screen_size_ * 0.5f);
+    return compute_bounds_screen_radius_squared(world_bounds, cam) < math::square(cull_screen_size_ * 0.5f);
 }
 
 auto model::get_lod_transition_time() const -> seconds_t

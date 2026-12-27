@@ -33,6 +33,11 @@ Normal maps of a model: [texture-import.md](texture-import.md).
   that loses over 10 % of a submesh's area, retry a submesh that stalls over its budget with collapses across attribute
   seams (meshopt Permissive), and skip a level that is not 2 % smaller. Import option Preserve Area drops and grows leaf
   cards (vertex copies after the mesh's own vertices).
+- Generated LODs preserve the shape as much as possible (user rule): a change to their error limits is judged by the
+  outline and the surface at the sizes the levels take over, against full detail, before the triangles it saves.
+- A level draws from its own screen size (the share of the view's height, as a diameter) down to the next level's.
+  `resolve_lod_screen_sizes` (`engine/engine/rendering/lod_screen_sizes.h`) gives models and Foliage Types their sizes:
+  the list set on them, and the default steps where it ends.
 
 ## Morph targets
 

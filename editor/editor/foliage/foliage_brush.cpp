@@ -1403,8 +1403,9 @@ auto get_convert_type_folder(const asset_handle<mesh>& mesh_handle) -> fs::path
 }
 
 /**
- * @brief The palette entry of @p types that draws @p source's mesh with its materials: an entry drawing them already,
- * else a type beside the mesh (found from an earlier conversion, or made), added to @p types. -1 when none can be made.
+ * @brief The palette entry of @p types that draws @p source's mesh with its materials and LOD Screen Sizes: an entry
+ * drawing them already, else a type beside the mesh (found from an earlier conversion, or made), added to @p types. -1
+ * when none can be made.
  */
 auto find_or_make_convert_type(rtti::context& ctx, std::vector<asset_handle<foliage_type>>& types, const model& source) -> int
 {
@@ -1421,7 +1422,9 @@ auto find_or_make_convert_type(rtti::context& ctx, std::vector<asset_handle<foli
     const auto draws_them = [&](const asset_handle<foliage_type>& handle)
     {
         const auto type = handle.get();
-        return type && type->mesh_asset.uid() == mesh_handle.uid() && foliage_same_materials(type->materials, materials);
+        return type && type->mesh_asset.uid() == mesh_handle.uid() &&
+               foliage_same_materials(type->materials, materials) &&
+               type->lod_screen_sizes == source.get_lod_screen_sizes();
     };
     for(size_t t = 0; t < types.size(); ++t)
     {
@@ -1452,9 +1455,10 @@ auto find_or_make_convert_type(rtti::context& ctx, std::vector<asset_handle<foli
         {
             return -1;
         }
-        // The type draws as the models did: their materials, their Cull Screen Size and their shadows.
+        // The type draws as the models did: their materials, their LOD and Cull Screen Sizes and their shadows.
         auto type = type_handle.get();
         type->materials = materials;
+        type->lod_screen_sizes = source.get_lod_screen_sizes();
         type->cull_screen_size = source.get_cull_screen_size();
         asset_actions::save_foliage_type(ctx, type_handle);
     }

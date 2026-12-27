@@ -1,6 +1,7 @@
 #include "inspector_assets.h"
 #include "inspector_asset_picker.h"
 #include "inspector_asset_preview.h"
+#include "inspector_lod_sizes.h"
 #include "property_override_view.h"
 #include <editor/editing/authoring_root.h>
 #include "inspectors.h"
@@ -3216,6 +3217,37 @@ void add_foliage_type_notes(row_notes& notes, const foliage_type& type, float in
     }
 }
 
+/// What a plant of @p type draws by its size on screen: the mesh's levels, the impostor and its far form while it has
+/// them, and nothing below the Cull Screen Size. Empty until the mesh is loaded.
+auto make_foliage_lod_steps(const foliage_type& type) -> std::vector<lod_size_step>
+{
+    auto steps = make_lod_level_steps(type.lod_screen_sizes, {type.mesh_asset});
+    if(steps.empty())
+    {
+        return steps;
+    }
+    const auto level_count = uint32_t(steps.size());
+    if(type.use_impostor)
+    {
+        steps.push_back({.name = "Impostor",
+                         .short_name = "Imp",
+                         .details = "A picture of the plant takes the place of its mesh. This is the Impostor Screen "
+                                    "Size.",
+                         .size = type.impostor_screen_size,
+                         .property = "impostor_screen_size"});
+    }
+    if(has_foliage_far_impostor(type, level_count))
+    {
+        steps.push_back({.name = "Far Impostor",
+                         .short_name = "Far",
+                         .details = "The impostor's cheaper far form. This is the Far Impostor Screen Size.",
+                         .size = type.far_impostor_screen_size,
+                         .property = "far_impostor_screen_size"});
+    }
+    steps.push_back(make_hidden_lod_step(type.cull_screen_size));
+    return steps;
+}
+
 /// The other selected Foliage Types the drawn one's edits reach, in the project and loaded, after a load still running;
 /// one whose load failed is left out.
 auto get_other_foliage_types(rtti::context& ctx) -> std::vector<asset_handle<foliage_type>>
@@ -3530,6 +3562,25 @@ auto inspector_asset_handle_foliage_type::inspect(rtti::context& ctx,
     }
     inspect_foliage_impostor_bake(ctx, data);
     return result;
+}
+
+auto inspector_foliage_type::inspect(rtti::context& ctx,
+                                     entt::meta_any& var,
+                                     const meta_any_proxy& var_proxy,
+                                     const var_info& info,
+                                     const entt::meta_custom& custom) -> inspect_result
+{
+    const property_drawer draw_lod_sizes = [&](entt::meta_any& object, const entt::meta_data& prop, inspect_result& row)
+    {
+        if(entt::get_name(prop) != "lod_screen_sizes")
+        {
+            return false;
+        }
+        const auto steps = make_foliage_lod_steps(object.cast<const foliage_type&>());
+        row |= inspect_lod_screen_sizes(ctx, object, var_proxy, prop, steps, hpp::nullopt);
+        return true;
+    };
+    return inspect_var_properties(ctx, var, var_proxy, info, custom, draw_lod_sizes);
 }
 
 auto inspector_asset_handle_foliage_store::inspect_as_property(rtti::context& ctx, asset_handle<foliage_store>& data) -> inspect_result

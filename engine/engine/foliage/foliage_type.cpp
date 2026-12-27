@@ -1,5 +1,6 @@
 #include "foliage_type.h"
 
+#include <engine/rendering/lod_screen_sizes.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
@@ -17,11 +18,6 @@ namespace unravel
 
 namespace
 {
-/// The models' default screen sizes (model.cpp): level 0, level 1, and what each further level takes of the one before.
-constexpr float FOLIAGE_LOD0_SCREEN_SIZE = 1.0f;
-constexpr float FOLIAGE_LOD1_SCREEN_SIZE = 0.3f;
-constexpr float FOLIAGE_LOD_SCREEN_SIZE_FALLOFF = 0.5f;
-
 /// The coarsest level whose screen size still holds @p screen_size, as the models choose (no hysteresis): level 0 for a
 /// size above every limit.
 auto foliage_find_base_lod(const std::vector<float>& sizes, float screen_size) -> int
@@ -111,33 +107,11 @@ auto get_foliage_sink(float sink,
     return depth + fall;
 }
 
-auto get_default_foliage_lod_screen_sizes(uint32_t lod_count) -> std::vector<float>
-{
-    std::vector<float> sizes(lod_count);
-    for(uint32_t i = 0; i < lod_count; ++i)
-    {
-        sizes[i] = i == 0 ? FOLIAGE_LOD0_SCREEN_SIZE
-                 : i == 1 ? FOLIAGE_LOD1_SCREEN_SIZE
-                          : sizes[i - 1] * FOLIAGE_LOD_SCREEN_SIZE_FALLOFF;
-    }
-    return sizes;
-}
-
 void foliage_lod_table::prepare(const foliage_type& type, uint32_t lod_count, bool with_impostor)
 {
     // The impostor takes the last level a draw can name, and its far form the one after it where one is left.
     lod_count = std::clamp(lod_count, 1u, with_impostor ? FOLIAGE_MAX_LODS - 1u : FOLIAGE_MAX_LODS);
-    screen_sizes = get_default_foliage_lod_screen_sizes(lod_count);
-    // The type's own sizes replace the defaults level by level; a size larger than the one before it is held at that.
-    for(uint32_t i = 0; i < lod_count && i < type.lod_screen_sizes.size(); ++i)
-    {
-        const float size = type.lod_screen_sizes[i];
-        screen_sizes[i] = std::isfinite(size) ? std::max(size, 0.0f) : screen_sizes[i];
-        if(i > 0)
-        {
-            screen_sizes[i] = std::min(screen_sizes[i], screen_sizes[i - 1]);
-        }
-    }
+    screen_sizes = resolve_lod_screen_sizes(type.lod_screen_sizes, lod_count);
     cull_screen_size = std::isfinite(type.cull_screen_size) ? std::clamp(type.cull_screen_size, 0.0f, 1.0f) : 0.01f;
     fade_width = std::isfinite(type.fade_width) ? std::clamp(type.fade_width, 0.0f, 1.0f) : 0.0f;
     // Thinning runs down to the cull size, so it needs one. It is for ground cover: a type drawing an impostor far away

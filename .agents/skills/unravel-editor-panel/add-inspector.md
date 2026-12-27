@@ -95,6 +95,12 @@ together, previews, or extra rows a component shows besides its fields.
 
 - What `inspect_property` does for an inspector (the write through the proxy, the undo step, the
   override) and how proxies are named: SKILL.md, "Editing and undo".
+- A widget of its own for one property's value (the LOD size bar in `inspector_lod_sizes.cpp`) goes in
+  `inspect_property`'s `draw_value`: the row keeps its label, notes, undo and override. One that also
+  edits a sibling property writes it with `write_sibling_property`; a widget outside any property's row (the cascade
+  bar) writes with `write_property`. Bars split into colored stretches share `inspector_split_bar.h`.
+- A component whose sub-object needs its own drawing for a row or two passes a `sub_object_drawer` to
+  `inspect_var_sub_objects`.
 - `inspect_without_undo_scope` is for import settings staged until Apply and for documents with
   a history of their own. `end_inspection` settles staged state when the Inspector stops
   showing the object.

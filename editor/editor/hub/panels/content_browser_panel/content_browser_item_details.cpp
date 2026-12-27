@@ -11,6 +11,7 @@
 #include <engine/video/video_clip.h>
 #include <graphics/texture.h>
 #include <logging/logging.h>
+#include <string_utils/utils.h>
 
 #include <bimg/bimg.h>
 
@@ -25,7 +26,6 @@ namespace item_details
 namespace
 {
 constexpr double BYTES_PER_KILOBYTE = 1024.0;
-constexpr uint64_t DIGIT_GROUP_SIZE = 1000;
 constexpr double COMPACT_COUNT_STEP = 1000.0;
 /// Half of the last decimal the badge prints.
 constexpr double COMPACT_ROUNDING_MARGIN = 0.05;
@@ -51,15 +51,7 @@ auto format_byte_size(uint64_t bytes) -> std::string
     return fmt::format("{:.1f} {}", value, units[unit]);
 }
 
-/// A count with its thousands grouped, e.g. "12,480".
-auto format_grouped_count(uint64_t count) -> std::string
-{
-    if(count < DIGIT_GROUP_SIZE)
-    {
-        return std::to_string(count);
-    }
-    return fmt::format("{},{:03}", format_grouped_count(count / DIGIT_GROUP_SIZE), count % DIGIT_GROUP_SIZE);
-}
+using string_utils::format_grouped_count;
 
 /// A grouped count followed by the noun in agreement with it, e.g. "1 set", "12 sets".
 auto format_counted_noun(uint64_t count, const char* singular, const char* plural) -> std::string
