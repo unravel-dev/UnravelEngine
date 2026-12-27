@@ -116,34 +116,45 @@ struct reflection_probe
     };
 
     /**
-     * @brief How far the view of a capture face reaches (its far clip), for the probe at @p transform.
+     * @brief The point the faces are captured from, for the probe at @p transform: its offset from the probe's centre
+     * along the world axes.
+     *
+     * Zero for an Environment probe: the sky it captures looks the same from every point.
+     */
+    auto get_world_capture_offset(const math::transform& transform) const -> math::vec3
+    {
+        return method == reflect_method::environment ? math::vec3(0.0f) : transform.transform_vector(capture_offset);
+    }
+
+    /**
+     * @brief How far the view of a capture face reaches (its far clip) from the capture point, @p capture_offset from
+     * the centre along the world axes, for the probe at @p transform.
      *
      * Faces look along the world axes, +X, -X, +Y, -Y, +Z, -Z (camera::get_face_camera). A box reaches along a
      * face's axis as far as its farthest corner, with the probe's rotation and scale; a sphere reaches its range
-     * times the largest scale in every direction.
+     * times the largest scale in every direction. Zero when the capture point lies past the shape on that side.
      */
-    auto get_face_extents(uint32_t face, const math::transform& transform) const -> float
+    auto get_face_extents(uint32_t face, const math::transform& transform, const math::vec3& capture_offset) const
+        -> float
     {
+        const int axis = int(face / 2);
+        const float side = face % 2 == 0 ? 1.0f : -1.0f;
+        float reach = 0.0f;
         if(type == probe_type::sphere)
         {
-            return get_sphere_radius(transform.get_scale());
+            reach = get_sphere_radius(transform.get_scale());
         }
-
-        if(type == probe_type::box)
+        else if(type == probe_type::box)
         {
-            // The box's half axes in the world are the transform's columns times the extents; a face's reach is
-            // the sum of their lengths along its world axis.
+            // The box's half axes in the world are the transform's columns times the extents; its reach is the sum
+            // of their lengths along the face's axis.
             const auto& matrix = transform.get_matrix();
-            const int axis = int(face / 2);
-            float reach = 0.0f;
             for(int column = 0; column < 3; ++column)
             {
                 reach += math::abs(matrix[column][axis]) * box_data.extents[column];
             }
-            return reach;
         }
-
-        return {};
+        return math::max(reach - side * capture_offset[axis], 0.0f);
     }
 
     /**
@@ -188,6 +199,10 @@ struct reflection_probe
     reflect_method method = reflect_method::environment;
     /// Intensity
     float intensity = 1.0f;
+    /// The point the probe captures from, as an offset from its centre in its own space: it turns and scales with the
+    /// probe. The shape and what it lights stay where they are. Unused by Environment probes
+    /// (get_world_capture_offset).
+    math::vec3 capture_offset = {0.0f, 0.0f, 0.0f};
     /// Data describing box projection.
     box box_data;
     /// Data describing sphere projection.
@@ -205,6 +220,7 @@ inline auto operator==(const reflection_probe& pr1, const reflection_probe& pr2)
 {
     return pr1.type == pr2.type && pr1.method == pr2.method &&
            math::equal(pr1.intensity, pr2.intensity, math::epsilon<float>()) &&
+           math::all(math::equal(pr1.capture_offset, pr2.capture_offset, math::epsilon<float>())) &&
            math::all(math::equal(pr1.box_data.extents, pr2.box_data.extents, math::epsilon<float>())) &&
            math::equal(pr1.box_data.transition_distance, pr2.box_data.transition_distance, math::epsilon<float>()) &&
            math::equal(pr1.sphere_data.range, pr2.sphere_data.range, math::epsilon<float>());

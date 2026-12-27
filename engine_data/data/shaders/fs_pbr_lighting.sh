@@ -106,10 +106,12 @@ SAMPLER2D(s_screen_ao, 9);
 // The view's only reflection probe, a sphere probe, sampled here in place of the layer the probe
 // pass would have drawn (deferred::run_reflection_probe_pass): u_probe_sphere = its position and
 // influence radius; u_probe_sample = x the cubemap's mip count, y its intensity in the buffers'
-// pre-exposed space, z 1 when the mips hold the prefiltered lobes, w the source validity.
+// pre-exposed space, z 1 when the mips hold the prefiltered lobes, w the source validity;
+// u_probe_capture_offset = from its position to the point the cubemap was captured from, world axes.
 SAMPLERCUBE(s_probe_cube, 10);
 uniform vec4 u_probe_sphere;
 uniform vec4 u_probe_sample;
+uniform vec4 u_probe_capture_offset;
 #include "reflection_probe/sphere_probe.sh"
 #else
 // The untraced reflection layer (u_probe_layer_params): PBUFFER (probes, sky), or the GI's rough
@@ -1217,7 +1219,8 @@ vec4 pbr_indirect(vec2 texcoord0, vec2 fragCoord)
 #if PROBE_LAYER_INLINE
     // What the layer would hold for one probe over its clear: rgb premultiplied by the coverage.
     vec4 probe_texel = SampleSphereProbe(s_probe_cube, world_position, reflect(-V, N), data.roughness, u_probe_sphere,
-                                         u_probe_sample.x, u_probe_sample.y * pre_exposure_gpu.x, u_probe_sample.z);
+                                         u_probe_capture_offset.xyz, u_probe_sample.x,
+                                         u_probe_sample.y * pre_exposure_gpu.x, u_probe_sample.z);
     probe_texel.w *= u_probe_sample.w;
     probe_texel.xyz *= probe_texel.w;
 #else
@@ -1276,7 +1279,8 @@ vec4 pbr_indirect(vec2 texcoord0, vec2 fragCoord)
     // What the layer would hold for one probe over its clear: rgb premultiplied by the coverage.
     vec3 world_position = u_camera_position.xyz + world_offset;
     vec4 probe_texel = SampleSphereProbe(s_probe_cube, world_position, reflect(-V, N), data.roughness, u_probe_sphere,
-                                         u_probe_sample.x, u_probe_sample.y * pre_exposure_gpu.x, u_probe_sample.z);
+                                         u_probe_capture_offset.xyz, u_probe_sample.x,
+                                         u_probe_sample.y * pre_exposure_gpu.x, u_probe_sample.z);
     probe_texel.w *= u_probe_sample.w;
     probe_texel.xyz *= probe_texel.w;
 #else

@@ -567,8 +567,8 @@ public:
                                       delta_t dt,
                                       const feature_limits& limits) -> bool;
 
-    /// Prefilters @p probe_comp's capture cube into its product cubemap, gives the capture cube back to the shared
-    /// pool and marks the capture ready.
+    /// Prefilters @p probe_comp's capture cube into its product cubemap and gives the capture cube back to the shared
+    /// pool.
     void prefilter_reflection_probe(reflection_probe_component& probe_comp);
 
     /// Renders the shadow maps the camera needs, every light as `limits` limit it (limit_light).
@@ -1346,6 +1346,7 @@ private:
             cache_uniform(program.get(), s_probe_cube, "s_probe_cube", bgfx::UniformType::Sampler);
             cache_uniform(program.get(), u_probe_sphere, "u_probe_sphere", bgfx::UniformType::Vec4);
             cache_uniform(program.get(), u_probe_sample, "u_probe_sample", bgfx::UniformType::Vec4);
+            cache_uniform(program.get(), u_probe_capture_offset, "u_probe_capture_offset", bgfx::UniformType::Vec4);
         }
         gfx::program::uniform_ptr u_pre_exposure;
         gfx::program::uniform_ptr u_camera_position;
@@ -1371,6 +1372,7 @@ private:
         gfx::program::uniform_ptr s_probe_cube;
         gfx::program::uniform_ptr u_probe_sphere;
         gfx::program::uniform_ptr u_probe_sample;
+        gfx::program::uniform_ptr u_probe_capture_offset;
 
         std::unique_ptr<gpu_program> program;
 
@@ -1406,10 +1408,12 @@ private:
         math::vec4 sphere{0.0f};
         /// u_probe_sample: mip count, pre-exposed intensity, prefiltered mips (0/1), source validity.
         math::vec4 sample{0.0f};
+        /// u_probe_capture_offset: from that position to the point the cubemap was captured from, world axes.
+        math::vec4 capture_offset{0.0f};
     };
     inline_probe inline_probe_{};
 
-    /// The inline probe for @p probe, or none for a probe the indirect pass cannot sample itself.
+    /// The inline probe for @p probe, or none for a probe the indirect pass cannot sample itself (a box).
     auto make_inline_probe(scene& scn, entt::entity probe, gfx::render_view& rview) const -> inline_probe;
 
     /// Whether the active debug view reads the probe layer (run_debug_visualization_pass).

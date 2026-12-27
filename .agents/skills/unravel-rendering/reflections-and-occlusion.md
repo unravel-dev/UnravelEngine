@@ -37,6 +37,10 @@ Each indirect term takes only the occlusion it has not resolved itself.
   `graphics.reflection_probe_faces_per_frame`).
 - A view on the engine's defaults (thumbnails, the graph preview: `run_params::shares_probe_face_budget` off) bakes its
   probes whole within that room, so its picture has resolved reflections.
+- A Static Only probe captures from `reflection_probe::get_world_capture_offset`, and its shape and influence stay at the
+  centre. A bake holds the point its first face took for all six (`hold_bake_offset`). What draws a capture subtracts `reflection_probe_component::get_captured_offset` (the point the cubemap it holds
+  was taken from) from the point the ray meets the shape at: the probe layer (`u_capture.yzw`), the indirect pass that
+  samples a lone sphere probe itself (`u_probe_capture_offset`) and the translucency pass (`u_fwd_probe[3]`).
 - Where the GI reflections own a view, only Environment probes are baked and drawn there (`is_used_in_view`). A probe
   some view left out and none used is set aside as if disabled ("Not used" in the inspector) and bakes whole when a view
   uses it again.

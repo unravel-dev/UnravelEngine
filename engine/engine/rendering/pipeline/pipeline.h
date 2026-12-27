@@ -248,8 +248,8 @@ struct forward_probe
     kind type = kind::none;
     bgfx::TextureHandle cubemap = BGFX_INVALID_HANDLE;
     /// (position, influence radius), (mips, intensity x the CPU's pre-exposure, 1 when prefiltered, 0), (a box's half
-    /// extents, transition distance).
-    std::array<math::vec4, 3> data{};
+    /// extents, transition distance), (the capture point's offset from the position, 0).
+    std::array<math::vec4, 4> data{};
     /// A box's world to its -1..1 space.
     math::mat4 inv_world{1.0f};
 };

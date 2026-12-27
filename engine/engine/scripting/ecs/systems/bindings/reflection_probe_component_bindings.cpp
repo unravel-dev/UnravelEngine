@@ -49,6 +49,25 @@ void internal_m2n_probe_set_method(entt::entity id, uint8_t method)
     }
 }
 
+auto internal_m2n_probe_get_capture_offset(entt::entity id) -> math::vec3
+{
+    if(auto comp = safe_get_component<reflection_probe_component>(id))
+    {
+        return comp->get_probe().capture_offset;
+    }
+    return {};
+}
+
+void internal_m2n_probe_set_capture_offset(entt::entity id, const math::vec3& offset)
+{
+    if(auto comp = safe_get_component<reflection_probe_component>(id))
+    {
+        auto probe = comp->get_probe();
+        probe.capture_offset = offset;
+        comp->set_probe(probe);
+    }
+}
+
 auto internal_m2n_probe_get_intensity(entt::entity id) -> float
 {
     if(auto comp = safe_get_component<reflection_probe_component>(id))
@@ -218,6 +237,10 @@ void register_reflection_probe_component_script_bindings()
     reg.add_internal_call("internal_m2n_probe_set_type", script_internal_call(internal_m2n_probe_set_type));
     reg.add_internal_call("internal_m2n_probe_get_method", script_internal_call(internal_m2n_probe_get_method));
     reg.add_internal_call("internal_m2n_probe_set_method", script_internal_call(internal_m2n_probe_set_method));
+    reg.add_internal_call("internal_m2n_probe_get_capture_offset",
+                          script_internal_call(internal_m2n_probe_get_capture_offset));
+    reg.add_internal_call("internal_m2n_probe_set_capture_offset",
+                          script_internal_call(internal_m2n_probe_set_capture_offset));
     reg.add_internal_call("internal_m2n_probe_get_intensity",
                           script_internal_call(internal_m2n_probe_get_intensity));
     reg.add_internal_call("internal_m2n_probe_set_intensity",

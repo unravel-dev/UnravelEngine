@@ -212,6 +212,7 @@ void deferred::build_reflections(scene& scn,
         if(is_complete)
         {
             prefilter_reflection_probe(*candidate.probe);
+            candidate.probe->mark_capture_ready();
         }
         gfx::render_pass::pop_scope();
     };
@@ -228,9 +229,12 @@ auto deferred::render_reflection_probe_face(scene& scn,
     const auto& probe = probe_comp.get_probe();
     const auto& world_transform = scn.registry->get<transform_component>(candidate.entity).get_transform_global();
 
-    auto face_camera = camera::get_face_camera(face, world_transform);
+    const math::vec3& capture_offset = probe_comp.hold_bake_offset(world_transform);
+    auto face_camera =
+        camera::get_face_camera(face, math::transform::translation(world_transform.get_position() + capture_offset));
     // A flat or zero-size probe still needs a far plane past the near one for a valid projection.
-    face_camera.set_far_clip(math::max(probe.get_face_extents(face, world_transform), face_camera.get_near_clip() * 2.0f));
+    face_camera.set_far_clip(math::max(probe.get_face_extents(face, world_transform, capture_offset),
+                                       face_camera.get_near_clip() * 2.0f));
     auto& rview = probe_comp.get_render_view(face);
     // Held past the run, which gives its view's targets back: the copy into the capture cube reads it after.
     const gfx::frame_buffer::ptr face_target = probe_comp.acquire_face_target(face);
@@ -288,7 +292,6 @@ void deferred::prefilter_reflection_probe(reflection_probe_component& probe_comp
 
     prefilter_pass_.run(prefilter_params);
     probe_comp.release_capture_cube();
-    probe_comp.mark_capture_ready();
 }
 
 void deferred::run_temporal_probe_pass(const camera& camera,
@@ -971,6 +974,7 @@ auto deferred::run_indirect_lighting_pass(const camera& camera,
         gfx::set_uniform(iprogram.u_probe_sphere,
                          math::vec4(math::vec3(inline_probe_.sphere) - camera_pos, inline_probe_.sphere.w));
         gfx::set_uniform(iprogram.u_probe_sample, inline_probe_.sample);
+        gfx::set_uniform(iprogram.u_probe_capture_offset, inline_probe_.capture_offset);
         gfx::set_uniform(iprogram.u_probe_layer_params, probe_layer_inputs{}.params.data());
     }
     else
@@ -1228,7 +1232,11 @@ void deferred::run_reflection_probe_pass(scene& scn,
             const float source_validity = 1.0f;
             // PBUFFER holds pre-exposed reflections; the captured cubemaps are absolute radiance.
             float data1[4] = {mips, probe.intensity * pre_exposure.value, is_global_fallback ? 1.0f : 0.0f, source_validity};
-            float capture[4] = {probe_comp_ref.get_apply_prefilter() ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f};
+            const math::vec3& capture_offset = probe_comp_ref.get_captured_offset();
+            float capture[4] = {probe_comp_ref.get_apply_prefilter() ? 1.0f : 0.0f,
+                                capture_offset.x,
+                                capture_offset.y,
+                                capture_offset.z};
 
             gfx::set_uniform(ref_probe_program->u_data0, data0);
             gfx::set_uniform(ref_probe_program->u_data1, data1);
@@ -1283,6 +1291,7 @@ auto deferred::make_inline_probe(scene& scn, entt::entity probe, gfx::render_vie
                                settings.intensity * get_pre_exposure(rview).value,
                                probe_comp.get_apply_prefilter() ? 1.0f : 0.0f,
                                1.0f);
+    result.capture_offset = math::vec4(probe_comp.get_captured_offset(), 0.0f);
     return result;
 }
 

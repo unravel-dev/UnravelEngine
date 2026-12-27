@@ -20,6 +20,12 @@ REFLECT(reflection_probe)
             auto data = obj.try_cast<reflection_probe>();
             return data->type == probe_type::sphere;
         });
+    auto static_only_predicate_entt = entt::property_predicate<bool>(
+        [](const entt::meta_any& obj)
+        {
+            auto data = obj.try_cast<reflection_probe>();
+            return data->method == reflect_method::static_only;
+        });
     // EnTT meta registration mirroring RTTR
     entt::meta_factory<probe_type>{}
         .type("probe_type"_hs)
@@ -170,6 +176,16 @@ REFLECT(reflection_probe)
                             "captures the static scene around the probe. Where global illumination reflects the "
                             "scene, Static Only probes are not baked or drawn."},
         })
+        .data<&reflection_probe::capture_offset>("capture_offset"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "capture_offset"},
+            entt::attribute{"pretty_name", "Capture Offset"},
+            entt::attribute{"tooltip",
+                            "The point the probe captures from, measured from its centre along its own axes. Move it "
+                            "when something at the centre fills the capture. The box or sphere stays where it is, and "
+                            "the reflections still line up with it."},
+            entt::attribute{"predicate", static_only_predicate_entt},
+        })
         .data<&reflection_probe::intensity>("intensity"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "intensity"},
@@ -232,6 +248,7 @@ SAVE(reflection_probe)
     try_save(ar, ser20::make_nvp("type", obj.type));
     try_save(ar, ser20::make_nvp("method", obj.method));
     try_save(ar, ser20::make_nvp("intensity", obj.intensity));
+    try_save(ar, ser20::make_nvp("capture_offset", obj.capture_offset));
     if(obj.type == probe_type::box)
     {
         try_save(ar, ser20::make_nvp(PROBE_BOX_NODE, obj.box_data));
@@ -249,6 +266,7 @@ LOAD(reflection_probe)
     try_load(ar, ser20::make_nvp("type", obj.type));
     try_load(ar, ser20::make_nvp("method", obj.method));
     try_load(ar, ser20::make_nvp("intensity", obj.intensity));
+    try_load(ar, ser20::make_nvp("capture_offset", obj.capture_offset));
     if(obj.type == probe_type::box)
     {
         if(!try_load(ar, ser20::make_nvp(PROBE_BOX_NODE, obj.box_data)))

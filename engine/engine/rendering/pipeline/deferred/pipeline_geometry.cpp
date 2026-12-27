@@ -1679,6 +1679,7 @@ auto deferred::find_forward_probe(const run_context& run, const math::vec3& posi
     const float prefiltered = probe_comp.get_apply_prefilter() ? 1.0f : 0.0f;
     result.cubemap = cubemap->native_handle();
     result.data[1] = math::vec4(float(cubemap->info.numMips), intensity, prefiltered, 0.0f);
+    result.data[3] = math::vec4(probe_comp.get_captured_offset(), 0.0f);
     // The translucency pass draws around the camera (camera::set_pass_view_proj): the probe as offsets from it.
     const math::vec3& camera_position = run.cam.get_position();
     const math::vec3 probe_offset = world.get_position() - camera_position;

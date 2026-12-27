@@ -1128,11 +1128,13 @@ void test_value_loads_keep_the_members_they_leave_out()
     target_probe.intensity = 0.5f;
     target_probe.box_data.extents = {7.0f, 8.0f, 9.0f};
     target_probe.box_data.transition_distance = 4.0f;
+    target_probe.capture_offset = {4.0f, 5.0f, 6.0f};
     source.emplace<reflection_probe_component>().set_probe(source_probe);
     target.emplace<reflection_probe_component>().set_probe(target_probe);
     load_component_paths<reflection_probe_component>(source, target, {"probe/box_data/extents/x"});
     const auto& probe = target.get<reflection_probe_component>().get_probe();
     check_near(probe.box_data.extents, {1.0f, 8.0f, 9.0f}, "probe extents: the listed axis is the document's, the others stay");
+    check_near(probe.capture_offset, {4.0f, 5.0f, 6.0f}, "probe: its capture offset stays");
     test::check_near(probe.intensity, 0.5f, tolerance, "probe: its intensity stays");
     test::check_near(probe.box_data.transition_distance, 4.0f, tolerance, "probe: its transition distance stays");
 
@@ -1317,6 +1319,7 @@ void test_probe_shape_values_are_saved_under_their_reflected_names()
     saved_box.intensity = 2.0f;
     saved_box.box_data.extents = {1.0f, 2.0f, 3.0f};
     saved_box.box_data.transition_distance = 0.5f;
+    saved_box.capture_offset = {-1.0f, 0.5f, 2.0f};
     std::stringstream stream;
     {
         ser20::oarchive_associative_t ar(stream);
@@ -1329,6 +1332,7 @@ void test_probe_shape_values_are_saved_under_their_reflected_names()
     check(load_probe_document(document, loaded_box), "the box probe loads");
     check_near(loaded_box.box_data.extents, {1.0f, 2.0f, 3.0f}, "its extents round-trip");
     test::check_near(loaded_box.box_data.transition_distance, 0.5f, tolerance, "its transition distance round-trips");
+    check_near(loaded_box.capture_offset, {-1.0f, 0.5f, 2.0f}, "its capture offset round-trips");
 
     reflection_probe saved_sphere;
     saved_sphere.type = probe_type::sphere;
@@ -1352,6 +1356,7 @@ void test_probe_shape_values_are_saved_under_their_reflected_names()
     test::check_near(from_flat_box.intensity, 3.0f, tolerance, "it keeps its intensity");
     check_near(from_flat_box.box_data.extents, {4.0f, 5.0f, 6.0f}, "it keeps its extents");
     test::check_near(from_flat_box.box_data.transition_distance, 0.25f, tolerance, "it keeps its transition distance");
+    check_near(from_flat_box.capture_offset, {0.0f, 0.0f, 0.0f}, "and captures from its centre");
 
     reflection_probe from_flat_sphere;
     check(load_probe_document(R"({"probe": {"type": 1, "range": 9.0}})", from_flat_sphere),

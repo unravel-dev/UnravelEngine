@@ -117,6 +117,7 @@ auto bake_view(probe_list& probes, probe_face_budget& budget, std::uint64_t fram
     steps.begin_probe = [](const probe_bake_candidate& /*candidate*/) {};
     steps.render_face = [&](const probe_bake_candidate& candidate, std::uint32_t /*face*/)
     {
+        candidate.probe->hold_bake_offset(math::transform::identity());
         ++rendered[index_of(candidate)];
         --room;
         const bool is_whole = whole_faces > 0;
@@ -383,6 +384,120 @@ void test_gi_reflections_leave_static_probes_out()
     check_eq(bake_view(probes, budget, ++frame)[1], 6, "and a view without GI reflections bakes it");
 }
 
+void test_capture_offset()
+{
+    std::printf("test_capture_offset\n");
+    // Turned a quarter around Y and stretched along its own X, which lies along the world -Z axis.
+    math::transform transform;
+    transform.set_position(math::vec3(1.0f, 2.0f, 3.0f));
+    transform.set_rotation_euler_degrees(0.0f, 90.0f, 0.0f);
+    transform.set_scale(math::vec3(2.0f, 1.0f, 1.0f));
+
+    reflection_probe probe;
+    probe.method = reflect_method::static_only;
+    probe.box_data.extents = math::vec3(1.0f, 2.0f, 3.0f);
+    probe.capture_offset = math::vec3(0.5f, 1.0f, 0.0f);
+    const math::vec3 offset = probe.get_world_capture_offset(transform);
+    check_near(offset, math::vec3(0.0f, 1.0f, -1.0f), 1e-4f, "the capture point turns and scales with the probe");
+    // Without the offset the faces reach 3, 2 and 2 along X, Y and Z, either way.
+    const float box_reach[6] = {3.0f, 3.0f, 1.0f, 3.0f, 3.0f, 1.0f};
+    for(uint32_t face = 0; face < 6; ++face)
+    {
+        check_near(probe.get_face_extents(face, transform, offset), box_reach[face], 1e-4f,
+                   "box face " + std::to_string(face) + " reaches the box's side from the capture point");
+    }
+
+    const math::vec3 over(0.0f, 5.0f, 0.0f);
+    check_near(probe.get_face_extents(2, transform, over), 0.0f, 1e-4f,
+               "nothing of the box lies above a point over it");
+    check_near(probe.get_face_extents(3, transform, over), 7.0f, 1e-4f, "and all of it lies below");
+
+    probe.type = probe_type::sphere;
+    probe.sphere_data.range = 5.0f;
+    probe.capture_offset = math::vec3(2.0f, 0.0f, 0.0f);
+    const auto mirrored = math::transform::scaling(math::vec3(-1.0f, 1.0f, 1.0f));
+    const math::vec3 aside = probe.get_world_capture_offset(mirrored);
+    check_near(aside, math::vec3(-2.0f, 0.0f, 0.0f), 1e-4f, "a mirrored probe mirrors it");
+    check_near(probe.get_face_extents(0, mirrored, aside), 7.0f, 1e-4f,
+               "the sphere's far side is further from the point");
+    check_near(probe.get_face_extents(1, mirrored, aside), 3.0f, 1e-4f, "and its near side nearer");
+
+    probe.method = reflect_method::environment;
+    check_near(probe.get_world_capture_offset(mirrored), math::vec3(0.0f), 1e-4f,
+               "an Environment probe captures from its centre");
+}
+
+void test_captured_offset_is_the_cubemaps_own()
+{
+    std::printf("test_captured_offset_is_the_cubemaps_own\n");
+    probe_list probes = make_probes(1);
+    set_method(*probes[0], reflect_method::static_only);
+    probe_face_budget budget;
+    std::uint64_t frame = 0;
+    run_frame(probes, budget, 6, ++frame);
+    require(probes[0]->has_capture() && !probes[0]->is_dirty(), "the probe has baked at its centre");
+    check_near(probes[0]->get_captured_offset(), math::vec3(0.0f), 1e-4f, "its cubemap was captured there");
+
+    const math::vec3 offset(1.0f, 2.0f, 3.0f);
+    auto edited = probes[0]->get_probe();
+    edited.capture_offset = offset;
+    probes[0]->set_probe(edited);
+    check(probes[0]->is_dirty(), "a new offset asks for a bake");
+    for(int face = 0; face < 6; ++face)
+    {
+        check_near(probes[0]->get_captured_offset(), math::vec3(0.0f), 1e-4f,
+                   "the old point is drawn until the bake completes");
+        run_frame(probes, budget, 1, ++frame);
+    }
+    check_near(probes[0]->get_captured_offset(), offset, 1e-4f,
+               "and the new point with the new cubemap, six faces later");
+}
+
+void test_a_bake_holds_one_capture_point()
+{
+    std::printf("test_a_bake_holds_one_capture_point\n");
+    probe_list probes = make_probes(1);
+    set_method(*probes[0], reflect_method::static_only);
+    // An On Demand probe goes on with its bake when it is edited.
+    probes[0]->set_update_mode(probe_update_mode::on_demand);
+    probe_face_budget budget;
+    std::uint64_t frame = 0;
+    run_frame(probes, budget, 6, ++frame);
+    require(!probes[0]->is_dirty(), "the probe has baked once");
+
+    const auto move_capture_point = [&](const math::vec3& offset)
+    {
+        auto edited = probes[0]->get_probe();
+        edited.capture_offset = offset;
+        probes[0]->set_probe(edited);
+    };
+    const math::vec3 first(1.0f, 0.0f, 0.0f);
+    const math::vec3 second(0.0f, 2.0f, 0.0f);
+    move_capture_point(first);
+    probes[0]->mark_dirty();
+    for(int face = 0; face < 3; ++face)
+    {
+        run_frame(probes, budget, 1, ++frame);
+    }
+    move_capture_point(second);
+    check_near(probes[0]->hold_bake_offset(math::transform::identity()), first, 1e-4f,
+               "a point moved in the middle of a bake leaves the bake's own");
+    for(int face = 0; face < 3; ++face)
+    {
+        run_frame(probes, budget, 1, ++frame);
+    }
+    check(!probes[0]->is_dirty(), "the bake completes");
+    check_near(probes[0]->get_captured_offset(), first, 1e-4f,
+               "and its cubemap is drawn from the point it was taken from");
+
+    probes[0]->mark_dirty();
+    for(int face = 0; face < 6; ++face)
+    {
+        run_frame(probes, budget, 1, ++frame);
+    }
+    check_near(probes[0]->get_captured_offset(), second, 1e-4f, "the next bake takes the new point");
+}
+
 void test_settings_round_trip()
 {
     std::printf("test_settings_round_trip\n");
@@ -432,7 +547,7 @@ void test_face_cameras_and_reach()
     const float box_reach[6] = {3.0f, 3.0f, 2.0f, 2.0f, 2.0f, 2.0f};
     for(uint32_t face = 0; face < 6; ++face)
     {
-        check_near(probe.get_face_extents(face, transform), box_reach[face], 1e-4f,
+        check_near(probe.get_face_extents(face, transform, math::vec3(0.0f)), box_reach[face], 1e-4f,
                    "box face " + std::to_string(face) + " reaches as far as the box along its axis");
     }
 
@@ -440,7 +555,8 @@ void test_face_cameras_and_reach()
     probe.sphere_data.range = 5.0f;
     math::transform mirrored;
     mirrored.set_scale(math::vec3(-2.0f, 1.0f, 1.0f));
-    check_near(probe.get_face_extents(0, mirrored), 10.0f, 1e-4f, "a mirrored sphere reaches its range times its largest scale");
+    check_near(probe.get_face_extents(0, mirrored, math::vec3(0.0f)), 10.0f, 1e-4f,
+               "a mirrored sphere reaches its range times its largest scale");
     check_near(probe.get_sphere_radius(math::vec3(-2.0f, -3.0f, -1.0f)), 15.0f, 1e-4f, "and lights that radius");
 
     probe.type = probe_type::box;
@@ -474,6 +590,9 @@ void run_reflection_probe_bakes_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_gi_reflections_leave_static_probes_out());
     RUN_CASE(test_settings_round_trip());
     RUN_CASE(test_face_cameras_and_reach());
+    RUN_CASE(test_capture_offset());
+    RUN_CASE(test_captured_offset_is_the_cubemaps_own());
+    RUN_CASE(test_a_bake_holds_one_capture_point());
 }
 
 } // namespace

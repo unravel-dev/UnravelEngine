@@ -76,6 +76,27 @@ void draw_light_source_shape(gfx::dd_raii& dd, const light& light_data, const ma
     dd.encoder.lineTo(vec3_to_bx(center + half_axis));
 }
 
+/// The marker of the point a reflection probe captures from.
+constexpr float PROBE_CAPTURE_POINT_SIZE = 0.1f;
+
+/// Marks the point @p probe captures from, with a line to it from the probe's centre. Nothing while it is the centre.
+void draw_probe_capture_point(gfx::dd_raii& dd, const reflection_probe& probe, const math::transform& world)
+{
+    const math::vec3 offset = probe.get_world_capture_offset(world);
+    if(offset == math::vec3(0.0f))
+    {
+        return;
+    }
+    const math::vec3 center = world.get_position();
+    DebugDrawEncoderScopePush scope(dd.encoder);
+    dd.encoder.setColor(0xff00ff00);
+    dd.encoder.setWireframe(true);
+    dd.encoder.setLod(LIGHT_SOURCE_SHAPE_LOD);
+    dd.encoder.moveTo(vec3_to_bx(center));
+    dd.encoder.lineTo(vec3_to_bx(center + offset));
+    dd.encoder.draw(bx::Sphere{vec3_to_bx(center + offset), PROBE_CAPTURE_POINT_SIZE});
+}
+
 /// Colour of a particle emitter's forces (ABGR), apart from its bounds, shape and direction gizmos.
 constexpr uint32_t EMITTER_FORCE_COLOR = 0xffff60e0;
 /// The ring the axis forces are drawn on, in the simulation's units, the arrows on it, and the marker of the point the
@@ -630,6 +651,7 @@ void gizmo_entity::draw(rtti::context& ctx, entt::meta_any& var, const camera& c
             dd.encoder.drawCircle(Axis::Z, center.x, center.y, center.z, radius);
         
         }
+        draw_probe_capture_point(dd, probe, world_transform);
     }
 
     if(e.all_of<volume_component>() && em.gizmos.show_volume)

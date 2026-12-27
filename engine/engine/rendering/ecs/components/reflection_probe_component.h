@@ -5,6 +5,7 @@
 
 #include <graphics/render_pass.h>
 #include <graphics/render_view.h>
+#include <hpp/optional.hpp>
 
 #include <array>
 
@@ -165,9 +166,28 @@ public:
     auto has_capture() const -> bool;
 
     /**
-     * @brief Records that a bake has written the product cubemaps. Called by the pipeline after the prefilter.
+     * @brief The point the bake in progress captures from, as an offset from the probe's centre along the world axes.
+     *
+     * The bake's first face takes it from the probe at @p transform (reflection_probe::get_world_capture_offset) and
+     * the others get the same, so a bake spread over several frames shows one point even when the probe is edited or
+     * turns meanwhile.
+     */
+    auto hold_bake_offset(const math::transform& transform) -> const math::vec3&;
+
+    /**
+     * @brief Records that a bake has written the product cubemaps, captured from the point it held
+     * (hold_bake_offset). Called by the pipeline after the prefilter.
      */
     void mark_capture_ready();
+
+    /**
+     * @brief The point the product cubemaps were captured from, as an offset from the probe's centre along the world
+     * axes.
+     *
+     * What draws the capture reads this and not the probe's own offset: until the bake after an edit completes, the
+     * cubemaps still show the scene from the point before it.
+     */
+    auto get_captured_offset() const -> const math::vec3&;
 
     /**
      * @brief Records whether a view that drew the probe's scene used the probe (@p is_used) or left it out,
@@ -296,6 +316,10 @@ private:
     bool has_pending_bake_{true};
     /// True once a bake has written the product cubemaps; cleared when they are released or recreated.
     bool has_capture_{false};
+    /// The point that bake was captured from (get_captured_offset).
+    math::vec3 captured_offset_{0.0f, 0.0f, 0.0f};
+    /// The point the bake in progress captures from, from its first face on (hold_bake_offset).
+    hpp::optional<math::vec3> bake_offset_;
     /// What the views reported this frame (note_view_use): some view left the probe out, some view used it.
     bool is_left_out_by_view_{false};
     bool is_used_by_view_{false};
@@ -304,6 +328,8 @@ private:
 
     /// Settles is_set_aside_ from the frame's reports and treats the probe as disabled while it holds.
     void settle_view_use();
+    /// Forgets the faces the bake in progress rendered and the point it held: the next face is a bake's first.
+    void restart_bake();
     /// Forgets the pending bake and the faces it rendered: nothing waits on the probe.
     void drop_pending_bake();
 

@@ -780,11 +780,14 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
 
 ## Reflection Probe / Volume / post effects
 
-- Reflection Probe: probe {type, method, intensity, box_data {extents,
-  transition_distance}, sphere_data {range}}. Type box with extents as HALF
-  extents fitted to the room interior plus transition_distance for the blend
-  skirt; type sphere uses range. update_mode once is right for static
-  showcases; resolution res_16 ... res_1024.
+- Reflection Probe: probe {type, method, capture_offset, intensity, box_data
+  {extents, transition_distance}, sphere_data {range}}. Type box with extents
+  as HALF extents fitted to the room interior plus transition_distance for the
+  blend skirt; type sphere uses range. update_mode once is right for static
+  showcases; resolution res_16 ... res_1024. When an object stands at the
+  middle of the room and fills the reflections, keep the box on the room and
+  move only capture_offset, from the centre along the probe's axes, to a clear
+  spot (method static_only; an environment probe ignores it).
 - Volume: mode local + extents (half size, from the centre) + blend_distance scopes co-located
   post components (e.g. Bloom) to a region; higher priority wins over the
   global volume. Put Volume and Bloom on the same entity, then raise bloom

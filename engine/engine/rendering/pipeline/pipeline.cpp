@@ -107,7 +107,8 @@ constexpr size_t k_forward_light_shadow_vec4s = k_particle_max_lights * fog_pass
 static_assert(k_forward_light_shadow_vec4s == 72, "mg_forward.sh declares u_fwd_light_shadows[72]");
 static_assert(k_particle_light_vec4s == 12, "pipeline::forward_light_pick holds 12 light vec4s");
 /// vec4s of u_fwd_probe.
-constexpr uint16_t k_forward_probe_vec4s = 3;
+constexpr uint16_t k_forward_probe_vec4s = uint16_t(std::tuple_size_v<decltype(forward_probe::data)>);
+static_assert(k_forward_probe_vec4s == 4, "mg_forward.sh declares u_fwd_probe[4]");
 /// Cosine a point light's cone mask passes everything at (LocalLightSpotMask).
 constexpr float k_point_light_cos_outer = -2.0f;
 

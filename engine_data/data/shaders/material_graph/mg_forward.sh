@@ -210,8 +210,9 @@ uniform vec4 u_fwd_lighting;
 /// 1 / (cos inner - cos outer half angle)). A point light has cos outer -2, so its cone mask is 1.
 uniform vec4 u_fwd_lights[12];
 /// The probe: (position, influence radius), (mips, intensity x the CPU's pre-exposure, 1 when its mips are
-/// prefiltered, 0), (a box's half extents, transition distance).
-uniform vec4 u_fwd_probe[3];
+/// prefiltered, 0), (a box's half extents, transition distance), (the capture point's offset from the position along
+/// the world axes, 0).
+uniform vec4 u_fwd_probe[4];
 /// A box probe's world to its -1..1 space.
 uniform mat4 u_fwd_probe_inv_world;
 /// The vec4s of one light's record in u_fwd_light_shadows.
@@ -385,13 +386,22 @@ vec4 forward_probe_sample(vec3 position, vec3 R, float roughness)
 	}
 	if(u_fwd_lighting.y < 1.5)
 	{
-		return SampleSphereProbe(s_fwd_probe, position, R, roughness, u_fwd_probe[0], u_fwd_probe[1].x, u_fwd_probe[1].y, u_fwd_probe[1].z);
+		return SampleSphereProbe(s_fwd_probe,
+		                         position,
+		                         R,
+		                         roughness,
+		                         u_fwd_probe[0],
+		                         u_fwd_probe[3].xyz,
+		                         u_fwd_probe[1].x,
+		                         u_fwd_probe[1].y,
+		                         u_fwd_probe[1].z);
 	}
 	return SampleBoxProbe(s_fwd_probe,
 	                      position,
 	                      R,
 	                      roughness,
 	                      u_fwd_probe[0],
+	                      u_fwd_probe[3].xyz,
 	                      u_fwd_probe_inv_world,
 	                      u_fwd_probe[2],
 	                      u_fwd_probe[1].x,

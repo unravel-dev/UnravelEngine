@@ -86,6 +86,17 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// The point the probe captures from when <see cref="method"/> is <see cref="ReflectMethod.StaticOnly"/>,
+        /// measured from its centre along its own axes. The box or sphere stays where it is. Reflections change once
+        /// the probe has captured again: with <see cref="ProbeUpdateMode.OnDemand"/>, after <see cref="MarkDirty"/>.
+        /// </summary>
+        public Vector3 captureOffset
+        {
+            get => internal_m2n_probe_get_capture_offset(owner);
+            set => internal_m2n_probe_set_capture_offset(owner, value);
+        }
+
+        /// <summary>
         /// Reflection intensity multiplier.
         /// </summary>
         public float intensity
@@ -188,6 +199,12 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void internal_m2n_probe_set_method(Entity eid, byte method);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Vector3 internal_m2n_probe_get_capture_offset(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_probe_set_capture_offset(Entity eid, Vector3 offset);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern float internal_m2n_probe_get_intensity(Entity eid);

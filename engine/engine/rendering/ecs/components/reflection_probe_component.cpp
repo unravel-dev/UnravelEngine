@@ -172,10 +172,7 @@ void reflection_probe_component::update(float dt)
     {
         // Bake cycle finished. Reset per-frame tracking and go dormant; on_demand/once probes stay
         // quiet until someone calls mark_dirty() again, realtime probes will reschedule themselves.
-        for(auto& frame : generated_frame_)
-        {
-            frame = uint64_t(-1);
-        }
+        restart_bake();
         first_generation_ = false;
         has_pending_bake_ = false;
         time_since_last_refresh_ = 0.0f;
@@ -190,11 +187,7 @@ void reflection_probe_component::release_resources()
     rview_ = {};
     has_capture_ = false;
     // The faces captured by a cycle in progress went with the views: the cycle starts over.
-    for(auto& frame : generated_frame_)
-    {
-        frame = uint64_t(-1);
-    }
-    generated_faces_count_ = 0;
+    restart_bake();
 }
 
 auto reflection_probe_component::get_probe() const -> const reflection_probe&
@@ -295,11 +288,7 @@ void reflection_probe_component::drop_generated_face(size_t face)
 void reflection_probe_component::mark_dirty(bool force_full_first_frame)
 {
     // Reset per-face tracking so the pipeline starts a new bake cycle.
-    for(auto& frame : generated_frame_)
-    {
-        frame = uint64_t(-1);
-    }
-    generated_faces_count_ = 0;
+    restart_bake();
     has_pending_bake_ = true;
     time_since_last_refresh_ = 0.0f;
 
@@ -352,13 +341,19 @@ void reflection_probe_component::settle_view_use()
     }
 }
 
-void reflection_probe_component::drop_pending_bake()
+void reflection_probe_component::restart_bake()
 {
     for(auto& frame : generated_frame_)
     {
         frame = uint64_t(-1);
     }
     generated_faces_count_ = 0;
+    bake_offset_.reset();
+}
+
+void reflection_probe_component::drop_pending_bake()
+{
+    restart_bake();
     has_pending_bake_ = false;
     release_capture_cube();
 }
@@ -396,9 +391,24 @@ auto reflection_probe_component::has_capture() const -> bool
     return has_capture_;
 }
 
+auto reflection_probe_component::hold_bake_offset(const math::transform& transform) -> const math::vec3&
+{
+    if(!bake_offset_)
+    {
+        bake_offset_ = probe_.get_world_capture_offset(transform);
+    }
+    return *bake_offset_;
+}
+
 void reflection_probe_component::mark_capture_ready()
 {
     has_capture_ = true;
+    captured_offset_ = bake_offset_.value_or(math::vec3(0.0f));
+}
+
+auto reflection_probe_component::get_captured_offset() const -> const math::vec3&
+{
+    return captured_offset_;
 }
 
 void reflection_probe_component::set_resolution(probe_resolution resolution)
