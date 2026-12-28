@@ -1,0 +1,3 @@
+# Read by editor search (VSCode, ripgrep) over .gitignore; git does not read it.
+# Keeps the fetched bgfx, bx and bimg sources searchable.
+!.fetchcontent-cache/
