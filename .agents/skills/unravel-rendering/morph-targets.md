@@ -3,6 +3,9 @@
 How a model with active morph weights is deformed, drawn, bounded and picked: `engine/engine/rendering/morph_deformer.h`,
 `engine/engine/rendering/morph_targets.h`.
 
+- The pass looks only at the models `model_system`'s before-render walk picked (`model_component::needs_morph_deform`:
+  the mesh has morph targets, or the draws still read streams), so a scene without them pays nothing. A new reason to
+  deform a model goes into that predicate.
 - A morphed model draws from deform streams, made once a frame per scene after `model_system`: stream 0 its deformed
   position and basis, stream 1 its mesh under the rest layout, and in the velocity pass stream 2 last frame's positions
   as `a_texcoord7`, for the `morph` variants of `vs_velocity` and of a graph material's velocity variants

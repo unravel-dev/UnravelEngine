@@ -15,13 +15,17 @@
  *     frame pool's;
  *   - a loop outside it still runs while every background thread is held;
  *   - a scope covers only its own thread, ends with its block, and nests;
- *   - the background threads run below normal priority (checked on Windows).
+ *   - the background threads run below normal priority (checked on Windows);
+ *   - pick_entities_par checks every entity of a view once and returns the picked ones in the order a serial walk
+ *     has them, removed entities left out.
  */
 
 #include "../tests.h"
 
 #include <base/platform/thread.hpp>
 #include <concurrency/parallel.h>
+
+#include <entt/entity/registry.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -193,6 +197,82 @@ void test_background_scope_covers_its_own_thread_and_block()
     check(!is_on_background(), "leaving the scope restores the frame pool");
 }
 
+/// What the pick test's view reads. Kept in place, as the engine's components are: a removed one leaves a gap.
+struct pick_probe
+{
+    static constexpr bool in_place_delete = true;
+    uint32_t value{};
+};
+
+struct pick_filter
+{
+};
+
+void test_pick_entities_keeps_the_serial_order()
+{
+    std::printf("test_pick_entities_keeps_the_serial_order\n");
+    constexpr uint32_t ENTITY_COUNT = 5000;
+    entt::registry registry;
+    std::vector<entt::entity> entities;
+    for(uint32_t i = 0; i < ENTITY_COUNT; ++i)
+    {
+        const auto entity = registry.create();
+        registry.emplace<pick_probe>(entity, i);
+        if(i % 5 != 0)
+        {
+            registry.emplace<pick_filter>(entity);
+        }
+        entities.push_back(entity);
+    }
+    for(uint32_t i = 0; i < ENTITY_COUNT; i += 7)
+    {
+        registry.destroy(entities[i]);
+    }
+
+    const auto check_picks = [&](const auto& view, const std::string& what)
+    {
+        const auto is_picked = [&](entt::entity entity) -> bool
+        {
+            return registry.get<pick_probe>(entity).value % 3 == 0;
+        };
+        // A serial walk of the leading pool, which the view's own iterator follows.
+        std::vector<entt::entity> expected;
+        uint32_t expected_checks = 0;
+        for(const auto entity : view)
+        {
+            ++expected_checks;
+            if(is_picked(entity))
+            {
+                expected.push_back(entity);
+            }
+        }
+        for(const bool parallel : {true, false})
+        {
+            std::atomic<uint32_t> checks{0};
+            const auto picked = poolstl::pick_entities_par(parallel,
+                                                           view,
+                                                           [&](entt::entity entity)
+                                                           {
+                                                               ++checks;
+                                                               return is_picked(entity);
+                                                           });
+            const std::string where = what + (parallel ? ", in parallel" : ", serially");
+            check(!expected.empty() && picked == expected, where + ": the picked entities come in the serial order");
+            check(checks.load() == expected_checks, where + ": every entity of the view is checked once");
+        }
+    };
+    check_picks(registry.view<pick_probe>(), "one component");
+    check_picks(registry.view<pick_probe, pick_filter>(), "two components");
+
+    const auto none = poolstl::pick_entities_par(true,
+                                                 registry.view<pick_probe>(),
+                                                 [](entt::entity)
+                                                 {
+                                                     return false;
+                                                 });
+    check(none.empty(), "nothing picked gives an empty list");
+}
+
 void run_parallel_pools_suite(rtti::context& ctx)
 {
     (void)ctx;
@@ -204,6 +284,7 @@ void run_parallel_pools_suite(rtti::context& ctx)
     RUN_CASE(test_background_scope_runs_on_its_own_threads());
     RUN_CASE(test_frame_loop_runs_while_background_threads_are_held());
     RUN_CASE(test_background_scope_covers_its_own_thread_and_block());
+    RUN_CASE(test_pick_entities_keeps_the_serial_order());
 }
 
 } // namespace

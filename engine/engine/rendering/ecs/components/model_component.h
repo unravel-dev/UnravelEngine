@@ -184,6 +184,9 @@ public:
     auto get_morph_deform_binding() const -> const morph_deform_binding*;
     /// Set by the morph deform pass, which owns the streams; an empty binding draws the mesh at rest.
     void set_morph_deform_binding(const morph_deform_binding& binding);
+    /// Whether the morph deform pass has anything to do for the model this frame: its mesh has morph targets, as
+    /// update_world_bounds last found, or its draws still read streams.
+    auto needs_morph_deform() const noexcept -> bool;
 
     /**
      * @brief Sets whether the model is static. Skinned models are never static: the armature build makes them dynamic
@@ -368,6 +371,20 @@ public:
     void resolve_pending_default_materials();
 
     /**
+     * @brief Gives the model its pending default materials and its armature. It creates the node entities, so it never
+     * runs in parallel. A step added here needs its question in needs_init, or the frame's update never runs it.
+     */
+    void init(bool recreate_armature);
+
+    /**
+     * @brief Whether init has anything to do now, without recreating the armature.
+     *
+     * Only reads the model and never waits, so a frame asks its models in parallel and calls init for the few that
+     * need it. A mesh still loading answers true: init waits for it.
+     */
+    auto needs_init() const -> bool;
+
+    /**
      * @brief Whether the mesh changed since the armature was built: the next init_armature
      * rebuilds it and sorts the old mesh's node entities into kept and stale.
      */
@@ -388,6 +405,8 @@ public:
      * @return The valid stale roots; the list is empty afterwards.
      */
     auto take_stale_armature_entities() -> std::vector<entt::handle>;
+    /// Whether take_stale_armature_entities has anything to look at.
+    auto has_stale_armature_entities() const noexcept -> bool;
 
     /**
      * @brief Refreshes pose-derived render data: submesh/bone poses, cached world-space
@@ -560,7 +579,19 @@ public:
     void cleanup_stale_lod_data(uint64_t current_frame, uint64_t max_frames_inactive = 120);
 
 private:
-    auto create_armature(bool force, std::vector<entt::handle>* created_roots = nullptr) -> bool;
+    /// What init_armature has to do for the model as it is now.
+    struct armature_work
+    {
+        /// The mesh has no bones: the static flag create_armature took for a skinned one is given back.
+        bool restores_static{false};
+        /// The mesh's nodes are not there yet (create_armature).
+        bool creates{false};
+        /// The mesh binds no node: every node the previous mesh bound becomes stale (settle_previous_armature).
+        bool settles{false};
+    };
+    /// The work for the first LOD's mesh, null without one.
+    auto find_armature_work(const mesh* first_lod) const -> armature_work;
+    auto create_armature(std::vector<entt::handle>* created_roots) -> bool;
     /// Whether skinning_pose_ holds a matrix for every bone of each of @p palettes.
     auto has_skinning_layout(const std::vector<bone_palette>& palettes) const -> bool;
 
@@ -595,9 +626,6 @@ private:
     /// Ends a pending rebuild: the previous mesh's nodes the current armature does not bind
     /// again become stale.
     void settle_previous_armature();
-
-    /// Gives back the static flag create_armature took for a skinned mesh, once the mesh has no bones.
-    void restore_static_after_skinning();
 
     /**
      * @brief Rebuilds the armature name-to-index cache.
@@ -727,6 +755,8 @@ private:
     float morph_padding_local_{};
     std::weak_ptr<const morph_target_data> morph_padding_targets_;
     uint64_t morph_padding_version_{0};
+    /// The mesh had morph targets at the last update_world_bounds; see needs_morph_deform.
+    bool has_morph_targets_{false};
 
     /**
      * @brief Tight pose bounds (world pose union) captured in owner-local space at the last

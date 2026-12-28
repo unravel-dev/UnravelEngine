@@ -19,39 +19,25 @@
 namespace unravel
 {
 
-template<typename ...Ts>
-void process_armatures(scene& scn, bool recreate_armature)
-{
-    // this pass can create new entities so we cannot parallelize it
-    constexpr bool parallel = false;
-    auto view = scn.registry->view<Ts...>();
-    poolstl::for_each_par_if(parallel,
-                 view.begin(),
-                 view.end(),
-                 [&](entt::entity entity)
-                 {
-                     auto& model_comp = view.template get<model_component>(entity);
-                     model_comp.resolve_pending_default_materials();
-                     model_comp.init_armature(recreate_armature);
-                 });
-}
-
 namespace
 {
 /// Frames a view can go unrendered before a model forgets its LOD state there (2 seconds at 60 fps).
 constexpr uint64_t STALE_LOD_DATA_FRAMES = 120;
 
-/// Destroys the node entities only a previous mesh of each model used.
-void destroy_stale_armature_entities(scene& scn)
+/// Fewest models whose check for pending work is split across the frame pool: for fewer, waking the pool costs more
+/// than the check.
+constexpr size_t MIN_PARALLEL_PENDING_CHECKS = 1536;
+
+/// Destroys the node entities only a previous mesh of each of @p models used.
+void destroy_stale_armature_entities(scene& scn, const std::vector<entt::entity>& models)
 {
-    // Collected first: destroying a node subtree can remove model components the view walks.
+    // Collected first: destroying a node subtree can remove model components of the list.
     std::vector<entt::handle> stale;
-    scn.registry->view<model_component>().each(
-        [&](auto entity, auto&& model_comp)
-        {
-            auto taken = model_comp.take_stale_armature_entities();
-            stale.insert(stale.end(), taken.begin(), taken.end());
-        });
+    for(const auto entity : models)
+    {
+        const auto taken = scn.registry->get<model_component>(entity).take_stale_armature_entities();
+        stale.insert(stale.end(), taken.begin(), taken.end());
+    }
     for(auto& entity : stale)
     {
         if(entity.valid())
@@ -109,25 +95,50 @@ void model_system::on_play_begin(rtti::context& ctx)
     auto& scn = ec.get_scene();
 
     constexpr bool recreate_armature = true;
-    process_armatures<model_component>(scn, recreate_armature);
+    const auto view = scn.registry->view<model_component>();
+    for(const auto entity : view)
+    {
+        view.get<model_component>(entity).init(recreate_armature);
+    }
 }
 
 void model_system::on_frame_update(scene& scn, const frame_times& times)
 {
     APP_SCOPE_PERF("Model/System Update");
 
-    constexpr bool recreate_armature = false;
-    process_armatures<model_component, active_component>(scn, recreate_armature);
-
     // A running game records nothing for undo, so a script's mesh change drops the old mesh's
     // nodes at once. In edit mode they are removed inside the change's undo step.
-    if(engine::context().get_cached<play_mode>().is_active())
+    const bool destroys_stale_nodes = engine::context().get_cached<play_mode>().is_active();
+
+    // Every model is asked, as nothing announces that a mesh loaded or changed. What the few that need something get
+    // creates and destroys entities, so it runs after, one model at a time.
+    auto& registry = *scn.registry;
+    const auto view = registry.view<model_component>();
+    const auto pending_models = poolstl::pick_entities_par(
+        registry.storage<model_component>().size() >= MIN_PARALLEL_PENDING_CHECKS,
+        view,
+        [&](entt::entity entity)
+        {
+            const auto& model_comp = view.get<model_component>(entity);
+            return (registry.all_of<active_component>(entity) && model_comp.needs_init()) ||
+                   (destroys_stale_nodes && model_comp.has_stale_armature_entities());
+        });
+    constexpr bool recreate_armature = false;
+    for(const auto entity : pending_models)
     {
-        destroy_stale_armature_entities(scn);
+        if(registry.all_of<active_component>(entity))
+        {
+            registry.get<model_component>(entity).init(recreate_armature);
+        }
+    }
+    if(destroys_stale_nodes)
+    {
+        // The models just initialized are among them: that is when a mesh change's old nodes become stale.
+        destroy_stale_armature_entities(scn, pending_models);
     }
 }
 
-void model_system::on_frame_before_render(scene& scn, const frame_times& times)
+auto model_system::on_frame_before_render(scene& scn, const frame_times& times) -> std::vector<entt::entity>
 {
     APP_SCOPE_PERF("Model/System Before Render");
     static const std::string thread_name = "Model/Pool Thread";
@@ -150,7 +161,8 @@ void model_system::on_frame_before_render(scene& scn, const frame_times& times)
     // Each task works with one model's hierarchy and only reads the ancestors resolved above.
     // Over the view's leading pool, not its iterator: an entt view iterator is forward-only and
     // poolstl re-walks it once per chunk (see for_each_entity_par).
-    poolstl::for_each_entity_par(true,
+    // The walk opens every model's mesh, so it also picks the models the morph deform pass has work with.
+    auto morph_models = poolstl::pick_entities_par(true,
                   view,
                   [&](entt::entity entity)
                   {
@@ -228,12 +240,14 @@ void model_system::on_frame_before_render(scene& scn, const frame_times& times)
                       {
                           static_casters_changed.store(true, std::memory_order_relaxed);
                       }
+                      return model_comp.needs_morph_deform();
                   });
 
     if(static_casters_changed.load(std::memory_order_relaxed))
     {
         bump_shadow_caster_revision(*scn.registry, entt::null);
     }
+    return morph_models;
 }
 
 void model_system::on_play_begin(hpp::span<const entt::handle> entities, delta_t dt)

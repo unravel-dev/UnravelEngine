@@ -177,8 +177,10 @@ belong to `unravel-prefabs`, C# mirrors to `unravel-scripting`, inspectors and u
 - Parallel loops include `engine/core/concurrency/parallel.h` and nothing else:
   `poolstl::for_each_entity_par(parallel, view, fn)` for an EnTT view (its iterators are
   forward-only, which poolstl would re-walk per chunk), `poolstl::for_each_par_if` for
-  containers. Never name `std::execution` or include `<execution>`; a loop inside a parallel
-  range passes `false`.
+  containers. A pass that checks every entity and creates or destroys a few picks them with
+  `poolstl::pick_entities_par`, then works on those serially (`model_system::on_frame_update`).
+  Never name `std::execution` or include `<execution>`; a loop inside a parallel range passes
+  `false`.
 
 ### Scenes
 

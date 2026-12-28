@@ -6,6 +6,7 @@
 
 #include <context/context.hpp>
 #include <entt/entity/fwd.hpp>
+#include <hpp/span.hpp>
 
 #include <array>
 #include <map>
@@ -50,7 +51,9 @@ public:
     void deinit();
 
     /// Deforms the morphed models of @p scn, once per render frame for each scene, after the models' frame update.
-    void update(scene& scn);
+    /// @p models are the ones to look at, as that update returned them (model_system::on_frame_before_render): any
+    /// model whose mesh has morph targets or that still draws from streams.
+    void update(scene& scn, hpp::span<const entt::entity> models);
 
     /// Whether the GPU deforms (else the CPU does).
     auto uses_compute() const -> bool;

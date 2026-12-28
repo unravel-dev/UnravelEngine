@@ -146,7 +146,8 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `vertex attributes` | the mesh vertex's colour and second UV set: layout, import defaults, the recorded channels, shapes |
 | `normal map green` | a normal map's green direction from its texels, its file name and its model, the Normal Y setting; `UNRAVEL_NORMAL_MAP_CORPUS=<list>` reads a list of maps |
 | `morph targets` | morph target data, the CPU deform against a reference, glTF import, model weights and their prefab merge |
-| `morph deform` | the morph deform pass's streams over frames on the Noop renderer (CPU path) |
+| `morph deform` | the morph deform pass's streams over frames on the Noop renderer (CPU path), and the models it looks at |
+| `model frame update` | which models get armatures and default materials in a frame, and the nodes a mesh change leaves |
 | `mesh import corpus digest` | imports the models `UNRAVEL_MESH_IMPORT_CORPUS=<list>` names; SKIP without it |
 | `fs protocols` | path protocols, long paths, `fs::file_ostream` |
 | `fs mirror` | `fs::mirror_directory`, `copy_file_if_changed`, shared reads during a replace |

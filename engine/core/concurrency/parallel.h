@@ -257,4 +257,42 @@ void for_each_entity_par(bool parallel, const View& view, Fn fn)
         });
 }
 
+/// @brief for_each_entity_par that keeps the entities @a fn(entity) returned true for.
+///
+/// For a pass where every entity is checked and few have work: the check runs in parallel, and the caller does the
+/// work afterwards for the picked ones alone. That work may add or remove what the view reads; @a fn must not.
+///
+/// @return The picked entities, in the order a serial walk of the view's leading pool visits them whichever thread
+///         checked them.
+template<typename View, typename Fn>
+auto pick_entities_par(bool parallel, const View& view, Fn fn) -> std::vector<typename View::entity_type>
+{
+    std::vector<typename View::entity_type> picked;
+    const auto* leading = view.handle();
+    if(leading == nullptr)
+    {
+        return picked;
+    }
+    // One mark per packed place, so no task writes what another one writes and the order is the pool's own.
+    std::vector<unsigned char> marks(leading->size(), 0);
+    for_each_entity_par(parallel, view,
+        [&](const auto entity) -> void
+        {
+            if(fn(entity))
+            {
+                marks[leading->index(entity)] = 1;
+            }
+        });
+    // A pool iterates from its last place to its first.
+    const auto* packed = leading->data();
+    for(std::size_t place = marks.size(); place-- > 0;)
+    {
+        if(marks[place] != 0)
+        {
+            picked.push_back(packed[place]);
+        }
+    }
+    return picked;
+}
+
 } // namespace poolstl

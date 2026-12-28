@@ -659,7 +659,7 @@ void morph_deformer::update_model(const void* registry_key,
     model.set_morph_deform_binding(make_binding(streams));
 }
 
-void morph_deformer::update(scene& scn)
+void morph_deformer::update(scene& scn, hpp::span<const entt::entity> models)
 {
     if(!scn.registry)
     {
@@ -687,18 +687,17 @@ void morph_deformer::update(scene& scn)
         }
         return model_system::is_in_any_view(*camera_frustums, model.get_world_bounds());
     };
-    scn.registry->view<model_component>().each(
-        [&](entt::entity entity, model_component& model)
+    for(const auto entity : models)
+    {
+        auto& model = scn.registry->get<model_component>(entity);
+        // A model no view drew last frame (off screen and outside every shadow) keeps its last shape and costs
+        // nothing, unless it comes into a camera's view this frame: it takes its shape then, as skinning takes its
+        // pose.
+        if(model.was_used_last_frame() || is_entering_camera_view(model))
         {
-            // A model no view drew last frame (off screen and outside every shadow) keeps its last shape and costs
-            // nothing, unless it comes into a camera's view this frame: it takes its shape then, as skinning takes its
-            // pose.
-            if(!model.was_used_last_frame() && !is_entering_camera_view(model))
-            {
-                return;
-            }
             update_model(registry_key, entity, model, frame, pass.id);
-        });
+        }
+    }
     release_unused(frame);
 }
 

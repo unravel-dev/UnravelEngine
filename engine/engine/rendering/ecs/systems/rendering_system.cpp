@@ -372,12 +372,12 @@ void rendering_system::on_frame_before_render(scene& scn, const frame_times& tim
     // Rig modifiers (IK, spring bones) pose the bones for skinning, then hand back the input pose.
     auto& rig = ctx.get_cached<rig_system>();
     rig.before_skinning(*scn.registry, times.scaled);
-    ctx.get_cached<model_system>().on_frame_before_render(scn, times);
+    const auto morph_models = ctx.get_cached<model_system>().on_frame_before_render(scn, times);
     rig.after_skinning(*scn.registry);
     // After the models recorded this frame's motion: a weight change marks theirs.
     if(morph_deformer_)
     {
-        morph_deformer_->update(scn);
+        morph_deformer_->update(scn, morph_models);
     }
     ctx.get_cached<camera_system>().on_frame_before_render(scn, times);
     ctx.get_cached<particle_system>().on_frame_before_render(scn, times);

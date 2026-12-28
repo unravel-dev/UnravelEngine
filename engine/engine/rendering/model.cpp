@@ -1684,31 +1684,32 @@ auto model::get_changes_from(const model& previous) const -> render_change::mask
 auto model::get_materials_change_keys() const -> render_change_values
 {
     render_change_values keys{};
-    const auto add = [&keys](const material& mat)
-    {
-        mat.add_change_keys(keys);
-    };
-    const auto& shared_materials = get_shared_materials();
-    const size_t slot_count = std::max(shared_materials.size(), material_instances_.size());
+    const size_t slot_count = std::max(get_shared_materials().size(), material_instances_.size());
     for(size_t slot = 0; slot < slot_count; ++slot)
     {
-        // The slot's render material (get_render_material), without waiting for a load.
-        const auto shared = slot < shared_materials.size() ? shared_materials[slot].try_get() : nullptr;
-        if(shared)
-        {
-            // A reload is a new object whose loaded values counted no edits. Counted whichever material the slot
-            // draws, so a slot that starts or stops drawing its resolved instance keeps this part of the key.
-            add_identity_key(keys, render_change::material_aspects, reinterpret_cast<std::uintptr_t>(shared.get()));
-        }
-        if(slot < material_instances_.size() && material_instances_[slot].has_overrides() &&
-           material_instances_[slot].get_resolved())
-        {
-            add(*material_instances_[slot].get_resolved());
-        }
-        else if(shared)
-        {
-            add(*shared);
-        }
+        // The slot's render material (get_render_material), without waiting for a load. Read in place: every model
+        // asks each frame, from every pool thread, and a reference counted on a material that many models share would
+        // make those threads wait for each other.
+        get_shared_material(uint32_t(slot)).visit(
+            [&](const material* shared)
+            {
+                if(shared != nullptr)
+                {
+                    // A reload is a new object whose loaded values counted no edits. Counted whichever material the
+                    // slot draws, so a slot that starts or stops drawing its resolved instance keeps this part of the
+                    // key.
+                    add_identity_key(keys, render_change::material_aspects, reinterpret_cast<std::uintptr_t>(shared));
+                }
+                if(slot < material_instances_.size() && material_instances_[slot].has_overrides() &&
+                   material_instances_[slot].get_resolved())
+                {
+                    material_instances_[slot].get_resolved()->add_change_keys(keys);
+                }
+                else if(shared != nullptr)
+                {
+                    shared->add_change_keys(keys);
+                }
+            });
     }
     return keys;
 }

@@ -527,47 +527,41 @@ void update_moved_skinning(const bone_palette& palette,
 
 } // namespace
 
-auto model_component::create_armature(bool force, std::vector<entt::handle>* created_roots) -> bool
+auto model_component::create_armature(std::vector<entt::handle>* created_roots) -> bool
 {
-    bool has_processed_armature = !get_armature_entities().empty();
-
-    if(force || !has_processed_armature)
+    const auto& lod = model_.get_lod(0);
+    if(!lod)
     {
-        const auto& lod = model_.get_lod(0);
-        if(!lod)
-        {
-            return false;
-        }
-        auto mesh = lod.get();
+        return false;
+    }
+    auto mesh = lod.get();
 
-        auto owner = get_owner();
+    auto owner = get_owner();
 
-        armature_walk walk;
-        walk.owner = owner;
-        // The walk appends every node to the reference pose, so it starts over.
-        bind_pose_ = {};
-        if(process_armature(*mesh, owner, walk, bind_pose_))
-        {
-            set_armature_entities(walk.nodes);
-            settle_previous_armature();
-            if(created_roots)
-            {
-                *created_roots = find_subtree_roots(walk.created_nodes);
-            }
-
-            const auto& skin_data = mesh->get_skin_bind_data();
-            // Has skinning data?
-            if(skin_data.has_bones() && static_)
-            {
-                set_static(false);
-                is_dynamic_for_skinning_ = true;
-            }
-
-            return true;
-        }
+    armature_walk walk;
+    walk.owner = owner;
+    // The walk appends every node to the reference pose, so it starts over.
+    bind_pose_ = {};
+    if(!process_armature(*mesh, owner, walk, bind_pose_))
+    {
+        return false;
+    }
+    set_armature_entities(walk.nodes);
+    settle_previous_armature();
+    if(created_roots)
+    {
+        *created_roots = find_subtree_roots(walk.created_nodes);
     }
 
-    return false;
+    const auto& skin_data = mesh->get_skin_bind_data();
+    // Has skinning data?
+    if(skin_data.has_bones() && static_)
+    {
+        set_static(false);
+        is_dynamic_for_skinning_ = true;
+    }
+
+    return true;
 }
 
 auto model_component::update_armature() -> bool
@@ -776,52 +770,64 @@ auto model_component::refresh_armature_pose(const mesh& render_mesh) -> bool
 
 auto model_component::init_armature(bool force, std::vector<entt::handle>* created_roots) -> bool
 {
-    const auto& lod = model_.get_lod(0);
-    if(!lod)
-    {
-        // No mesh binds any node: every node the previous mesh bound is stale.
-        settle_previous_armature();
-        restore_static_after_skinning();
-        return false;
-    }
-
     // Read in place (waited for while it loads, as get() does); building the armature happens
     // outside the visit.
-    bool has_armature = false;
-    bool has_bones = false;
-    lod.visit(
-        [&](mesh* loaded)
+    const auto work = model_.get_lod(0).visit(
+        [&](const mesh* loaded)
         {
-            has_armature = loaded != nullptr && static_cast<bool>(loaded->get_armature());
-            has_bones = loaded != nullptr && loaded->get_skin_bind_data().has_bones();
+            return find_armature_work(loaded);
         },
         true);
 
-    if(!has_bones)
+    if(work.restores_static)
     {
-        restore_static_after_skinning();
+        set_static(true);
     }
-
-    bool recreate_armature = force;
-    // Built once its node entities exist. The pose is no proof: a model activated after this
-    // frame's update reaches update_armature first, which fills the pose from no entities.
-    recreate_armature |= has_armature && get_armature_entities().empty();
-    recreate_armature |= has_bones && skinning_pose_.empty();
-
-    if(recreate_armature)
+    if((force || work.creates) && create_armature(created_roots))
     {
-        if(create_armature(force, created_roots))
-        {
-            return update_armature();
-        }
+        return update_armature();
     }
-    if(!has_armature)
+    if(work.settles)
     {
-        // A mesh without an armature binds no node: every node the previous mesh bound is stale.
         settle_previous_armature();
     }
 
     return false;
+}
+
+auto model_component::find_armature_work(const mesh* first_lod) const -> armature_work
+{
+    const bool has_armature = first_lod != nullptr && static_cast<bool>(first_lod->get_armature());
+    const bool has_bones = first_lod != nullptr && first_lod->get_skin_bind_data().has_bones();
+    armature_work work;
+    work.restores_static = !has_bones && is_dynamic_for_skinning_;
+    // Built once its node entities exist. The pose is no proof: a model activated after this
+    // frame's update reaches update_armature first, which fills the pose from no entities.
+    work.creates = has_armature && armature_entities_.empty();
+    work.settles = !has_armature && armature_rebuild_pending_;
+    return work;
+}
+
+auto model_component::needs_init() const -> bool
+{
+    if(model_.is_default_materials_pending())
+    {
+        return true;
+    }
+    const auto& lod = model_.get_lod(0);
+    return lod.visit(
+        [&](const mesh* loaded)
+        {
+            const bool is_loading = loaded == nullptr && lod;
+            const auto work = find_armature_work(loaded);
+            return is_loading || work.restores_static || work.creates || work.settles;
+        });
+}
+
+void model_component::init(bool recreate_armature)
+{
+    resolve_pending_default_materials();
+    init_armature(recreate_armature);
 }
 
 void model_component::resolve_pending_default_materials()
@@ -866,12 +872,9 @@ auto model_component::take_stale_armature_entities() -> std::vector<entt::handle
     return stale;
 }
 
-void model_component::restore_static_after_skinning()
+auto model_component::has_stale_armature_entities() const noexcept -> bool
 {
-    if(is_dynamic_for_skinning_)
-    {
-        set_static(true);
-    }
+    return !stale_armature_entities_.empty();
 }
 
 void model_component::settle_previous_armature()
@@ -897,6 +900,7 @@ void model_component::settle_previous_armature()
 
 void model_component::update_world_bounds(const math::transform& world_transform)
 {
+    has_morph_targets_ = false;
     const auto& lod = get_drawn_model().get_lod(0);
     if(!lod)
     {
@@ -921,6 +925,7 @@ void model_component::refresh_world_bounds(const mesh& render_mesh, const math::
     // asset finishing its load, or a material's offset. None of those touch the owner's
     // transform, so this is the only signal a bounds consumer gets.
     const auto previous_world_bounds = world_bounds_;
+    has_morph_targets_ = render_mesh.has_morph_targets();
     compute_world_bounds(render_mesh, world_transform);
     grow_world_bounds_by_offsets();
     grow_world_bounds_by_morphs(render_mesh, world_transform);
@@ -1482,6 +1487,11 @@ auto model_component::get_morph_deform_binding() const -> const morph_deform_bin
 void model_component::set_morph_deform_binding(const morph_deform_binding& binding)
 {
     morph_deform_ = binding;
+}
+
+auto model_component::needs_morph_deform() const noexcept -> bool
+{
+    return has_morph_targets_ || get_morph_deform_binding() != nullptr;
 }
 
 void model_component::on_morph_weights_changed()

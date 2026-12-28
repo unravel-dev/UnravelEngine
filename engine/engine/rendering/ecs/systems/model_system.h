@@ -20,7 +20,9 @@ public:
     void on_play_begin(rtti::context& ctx);
     void on_play_begin(hpp::span<const entt::handle> entities, delta_t dt);
     void on_frame_update(scene& scn, const frame_times& times);
-    void on_frame_before_render(scene& scn, const frame_times& times);
+    /// Poses, bounds and change stamps of the scene's active models.
+    /// @return The models the morph deform pass has work with (model_component::needs_morph_deform).
+    auto on_frame_before_render(scene& scn, const frame_times& times) -> std::vector<entt::entity>;
 
     /// The frustums of the scene's active cameras this frame, copied: they resolve lazily, so tasks read the copies.
     static auto get_camera_frustums(scene& scn) -> std::vector<math::frustum>;
