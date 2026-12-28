@@ -48,6 +48,8 @@ constexpr float ROW_SPACING = 0.22f;
 constexpr float CAPTION_SCALE = 0.85f;
 constexpr float PAIR_COLUMN_WIDTH = 4.5f;
 constexpr float METER_HEIGHT = 0.3f;
+constexpr float LEGEND_DOT_RADIUS = 0.26f;
+constexpr float LEGEND_DOT_GAP = 0.3f;
 constexpr float SWITCH_WIDTH = 1.9f;
 constexpr float SWITCH_HEIGHT = 1.05f;
 constexpr float SWITCH_KNOB_INSET = 0.14f;
@@ -56,6 +58,10 @@ constexpr ImU32 WASH_COLOR = IM_COL32(255, 255, 255, 14);
 constexpr ImU32 METER_TRACK_COLOR = IM_COL32(255, 255, 255, 24);
 /// The tick of a second level on a meter: the watermark paging evicts down to.
 constexpr ImU32 METER_MARKER_COLOR = IM_COL32(255, 255, 255, 130);
+/// What culling turned down: the rest of a share bar, and its dot in the captions over the bars.
+constexpr ImU32 CULLED_COLOR = IM_COL32(255, 255, 255, 56);
+/// The accent of the drawn part of a share bar that was kept from an earlier frame.
+constexpr float KEPT_ALPHA = 0.45f;
 constexpr ImU32 GUIDE_COLOR = IM_COL32(255, 255, 255, 48);
 constexpr ImU32 SWITCH_OFF_COLOR = IM_COL32(255, 255, 255, 46);
 constexpr ImU32 SWITCH_OFF_HOVERED_COLOR = IM_COL32(255, 255, 255, 70);
@@ -398,39 +404,64 @@ struct pair_row
     const char* tooltip{};
 };
 
+/// The label and the two right aligned columns of a row width wide at min.
+void draw_pair_cells(const ImVec2& min,
+                     float width,
+                     const char* label,
+                     const std::string& first,
+                     const std::string& second,
+                     ImU32 second_color)
+{
+    ImDrawList* draw_list = ImGui::GetWindowDrawList();
+    draw_list->AddText(ImVec2(min.x + panel_section::get_row_indent(), min.y), imgui_style::get_muted_text_color_u32(), label);
+    ImGui::PushFont(ImGui::Font::Mono);
+    const float first_right = min.x + width - to_pixels(PAIR_COLUMN_WIDTH);
+    draw_list->AddText(ImVec2(first_right - ImGui::CalcTextSize(first.c_str()).x, min.y),
+                       ImGui::GetColorU32(ImGuiCol_Text),
+                       first.c_str());
+    draw_list->AddText(ImVec2(min.x + width - ImGui::CalcTextSize(second.c_str()).x, min.y), second_color, second.c_str());
+    ImGui::PopFont();
+}
+
 /// A row with two right aligned columns, under captions drawn by draw_pair_captions().
 void draw_pair_row(const pair_row& row)
 {
     const ImVec2 min = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x;
-    const float height = ImGui::GetTextLineHeight();
-    ImGui::Dummy(ImVec2(width, height));
+    ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
     if(row.tooltip != nullptr)
     {
         ImGui::SetItemTooltipEx("%s", row.tooltip);
     }
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    draw_list->AddText(ImVec2(min.x + panel_section::get_row_indent(), min.y), imgui_style::get_muted_text_color_u32(), row.label);
-    ImGui::PushFont(ImGui::Font::Mono);
-    const std::string first = fmt::format("{}", row.first);
-    const std::string second = fmt::format("{}", row.second);
-    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
-    const float first_right = min.x + width - to_pixels(PAIR_COLUMN_WIDTH);
-    draw_list->AddText(ImVec2(first_right - ImGui::CalcTextSize(first.c_str()).x, min.y), color, first.c_str());
-    draw_list->AddText(ImVec2(min.x + width - ImGui::CalcTextSize(second.c_str()).x, min.y), color, second.c_str());
-    ImGui::PopFont();
+    draw_pair_cells(min,
+                    width,
+                    row.label,
+                    fmt::format("{}", row.first),
+                    fmt::format("{}", row.second),
+                    ImGui::GetColorU32(ImGuiCol_Text));
 }
 
-void draw_pair_captions(const char* first, const char* second)
+/// The captions of the two columns. One with a dot color, not 0, names the part of the bars under the rows that has it.
+void draw_pair_captions(const char* first, const char* second, ImU32 first_dot = 0, ImU32 second_dot = 0)
 {
     const ImVec2 min = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x;
     ImGui::PushWindowFontScale(CAPTION_SCALE);
-    ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
+    const float height = ImGui::GetTextLineHeight();
+    ImGui::Dummy(ImVec2(width, height));
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    const float first_right = min.x + width - to_pixels(PAIR_COLUMN_WIDTH);
-    draw_list->AddText(ImVec2(first_right - ImGui::CalcTextSize(first).x, min.y), imgui_style::get_muted_text_color_u32(), first);
-    draw_list->AddText(ImVec2(min.x + width - ImGui::CalcTextSize(second).x, min.y), imgui_style::get_muted_text_color_u32(), second);
+    const auto draw_caption = [&](float right_x, const char* text, ImU32 dot_color)
+    {
+        const float left_x = right_x - ImGui::CalcTextSize(text).x;
+        draw_list->AddText(ImVec2(left_x, min.y), imgui_style::get_muted_text_color_u32(), text);
+        if(dot_color != 0)
+        {
+            const float radius = to_pixels(LEGEND_DOT_RADIUS);
+            draw_list->AddCircleFilled(ImVec2(left_x - to_pixels(LEGEND_DOT_GAP) - radius, min.y + height * 0.5f), radius, dot_color);
+        }
+    };
+    draw_caption(min.x + width - to_pixels(PAIR_COLUMN_WIDTH), first, first_dot);
+    draw_caption(min.x + width, second, second_dot);
     ImGui::PopWindowFontScale();
 }
 
@@ -446,34 +477,102 @@ void draw_subheading(const char* text)
     ImGui::PopFont();
 }
 
-/// A thin bar under a row, filled to fraction.
-/// A thin bar under a row, filled to fraction. marker_fraction >= 0 puts a tick on the track, for
-/// a second level worth seeing beside the fill - the watermark paging evicts down to.
-void draw_meter(float fraction, const ImVec4& color, float marker_fraction = -1.0f)
+/// The empty track of a thin bar under a row. Returns where it is, for draw_meter_fill.
+auto draw_meter_track(ImU32 color) -> ImRect
 {
     const ImVec2 min = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x;
     const float height = to_pixels(METER_HEIGHT);
     ImGui::Dummy(ImVec2(width, height));
-    const float indent = panel_section::get_row_indent();
-    const ImVec2 track_min(min.x + indent, min.y);
-    const float track_width = width - indent;
-    const float rounding = height * 0.5f;
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    draw_list->AddRectFilled(track_min, track_min + ImVec2(track_width, height), METER_TRACK_COLOR, rounding);
-    if(fraction > 0.0f)
+    const ImRect track(ImVec2(min.x + panel_section::get_row_indent(), min.y), min + ImVec2(width, height));
+    ImGui::GetWindowDrawList()->AddRectFilled(track.Min, track.Max, color, height * 0.5f);
+    return track;
+}
+
+/// Fills the track from its left end to fraction; anything above 0 shows at least a dot.
+void draw_meter_fill(const ImRect& track, float fraction, ImU32 color)
+{
+    if(fraction <= 0.0f)
     {
-        const float fill_width = std::max(track_width * std::min(fraction, 1.0f), height);
-        draw_list->AddRectFilled(track_min, track_min + ImVec2(fill_width, height), ImGui::GetColorU32(color), rounding);
+        return;
     }
+    const float height = track.GetHeight();
+    const float width = std::max(track.GetWidth() * std::min(fraction, 1.0f), height);
+    ImGui::GetWindowDrawList()->AddRectFilled(track.Min, track.Min + ImVec2(width, height), color, height * 0.5f);
+}
+
+/// A thin bar under a row, filled to fraction. marker_fraction >= 0 puts a tick on the track, for
+/// a second level worth seeing beside the fill - the watermark paging evicts down to.
+void draw_meter(float fraction, const ImVec4& color, float marker_fraction = -1.0f)
+{
+    const ImRect track = draw_meter_track(METER_TRACK_COLOR);
+    draw_meter_fill(track, fraction, ImGui::GetColorU32(color));
     if(marker_fraction < 0.0f)
     {
         return;
     }
-    const float marker_x = ImFloor(track_min.x + track_width * std::min(marker_fraction, 1.0f)) + 0.5f;
-    draw_list->AddLine(ImVec2(marker_x, track_min.y - 1.0f),
-                       ImVec2(marker_x, track_min.y + height + 1.0f),
-                       METER_MARKER_COLOR);
+    const float marker_x = ImFloor(track.Min.x + track.GetWidth() * std::min(marker_fraction, 1.0f)) + 0.5f;
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(marker_x, track.Min.y - 1.0f),
+                                        ImVec2(marker_x, track.Max.y + 1.0f),
+                                        METER_MARKER_COLOR);
+}
+
+/// What culling did with one kind of thing.
+struct culling_row
+{
+    const char* label{};
+    std::uint32_t drawn{};
+    std::uint32_t culled{};
+    /// Of the drawn ones, those shown as an earlier frame drew them.
+    std::uint32_t kept{};
+    const char* tooltip{};
+
+    auto get_total() const -> std::uint64_t
+    {
+        return std::uint64_t(drawn) + culled;
+    }
+};
+
+/// The counts and shares of a row in words, for its tooltip.
+auto describe_culling(const culling_row& row) -> std::string
+{
+    if(row.get_total() == 0)
+    {
+        return "There are none.";
+    }
+    const std::string kept = row.kept > 0 ? fmt::format(" ({} kept from an earlier frame)", row.kept) : std::string();
+    const double culled_share = static_cast<double>(row.culled) / static_cast<double>(row.get_total());
+    return fmt::format("{} in all: {} drawn{} and {} culled, {:.1f}%.",
+                       row.get_total(),
+                       row.drawn,
+                       kept,
+                       row.culled,
+                       culled_share * static_cast<double>(PERCENT));
+}
+
+/// How many are drawn and how many culled, over a bar that shows the drawn share of them all.
+void draw_culling_row(const culling_row& row)
+{
+    const ImVec2 min = ImGui::GetCursorScreenPos();
+    const float width = ImGui::GetContentRegionAvail().x;
+    ImGui::BeginGroup();
+    ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
+    const auto total = static_cast<float>(row.get_total());
+    const ImRect track = draw_meter_track(total > 0.0f ? CULLED_COLOR : METER_TRACK_COLOR);
+    if(total > 0.0f)
+    {
+        // The kept part shows behind the end of the rest.
+        draw_meter_fill(track, row.kept > 0 ? static_cast<float>(row.drawn) / total : 0.0f, get_accent_color(KEPT_ALPHA));
+        draw_meter_fill(track, static_cast<float>(row.drawn - row.kept) / total, get_accent_color());
+    }
+    ImGui::EndGroup();
+    ImGui::SetItemTooltipEx("%s\n%s", describe_culling(row).c_str(), row.tooltip);
+
+    const auto format_cell = [](std::uint32_t count)
+    {
+        return count < MILLION ? fmt::format("{}", count) : format_count(count);
+    };
+    draw_pair_cells(min, width, row.label, format_cell(row.drawn), format_cell(row.culled), imgui_style::get_muted_text_color_u32());
 }
 
 /// An on / off switch over the rectangle; it takes no room of its own. Returns true when clicked.
@@ -679,6 +778,41 @@ void draw_memory_section()
     draw_paging_rows();
 }
 
+void draw_culling_section(const rendering::pipeline_stats& pstats)
+{
+    if(!panel_section::draw_header("##culling", ICON_MDI_EYE_OFF_OUTLINE, "Culling", true).is_open)
+    {
+        return;
+    }
+    draw_pair_captions("Drawn", "Culled", get_accent_color(), CULLED_COLOR);
+    draw_culling_row({"Models",
+                      pstats.visible_models,
+                      pstats.culled_models,
+                      0,
+                      "Models of the scene in the camera's view, and the ones left out: outside the view, or too\n"
+                      "small in it."});
+    draw_culling_row({"Meshes",
+                      pstats.visible_submeshes,
+                      pstats.culled_submeshes,
+                      0,
+                      "The submeshes of those models, each counted once whatever draws it. A model in view\n"
+                      "can still have submeshes outside it, and those are culled on their own."});
+    draw_culling_row({"Shadow Casters",
+                      pstats.drawn_shadow_casters + pstats.get_kept_shadow_casters(),
+                      pstats.culled_shadow_casters,
+                      pstats.get_kept_shadow_casters(),
+                      "Models in the shadow maps, and the ones left out: beyond the light's reach, too small in\n"
+                      "the view, or with a shadow the camera cannot see. Each light in view counts its own. The\n"
+                      "dim part of the bar is the ones kept from an earlier frame: nothing in their shadow map\n"
+                      "changed, so they were not drawn again."});
+    draw_culling_row({"Lights",
+                      pstats.drawn_lights,
+                      pstats.culled_lights,
+                      0,
+                      "Lights that light the view, those of particles included, and the ones left out: they reach\n"
+                      "nothing in view, or are past their Max Draw Distance. Each drawn light adds shading cost."});
+}
+
 void draw_pipeline_section(const rendering::pipeline_stats& pstats)
 {
     if(!panel_section::draw_header("##pipeline", ICON_MDI_PIPE, "Pipeline", false).is_open)
@@ -718,15 +852,10 @@ void draw_pipeline_section(const rendering::pipeline_stats& pstats)
                    "one for each type, level and submesh in view. Culled on the GPU, the plants come\n"
                    "back a few frames late, and a draw is made for every level a plant could reach, so\n"
                    "some draw nothing."});
-    draw_pair_row({"Shadow Casters",
-                   pstats.drawn_models_for_shadows + pstats.drawn_skinned_models_for_shadows,
-                   pstats.drawn_submeshes_for_shadows + pstats.drawn_skinned_submeshes_for_shadows,
-                   "Models and submeshes drawn into shadow maps. Cascades and cube faces draw a\n"
-                   "mesh again, so this can exceed the meshes of the main pass. Plants culled on the\n"
-                   "GPU are not counted here."});
-    draw_row({"Lights",
-              fmt::format("{}", pstats.drawn_lights),
-              "Lights evaluated for the scene. Each one adds shading cost."});
+    draw_row({"Shadow Meshes",
+              fmt::format("{}", pstats.drawn_submeshes_for_shadows + pstats.drawn_skinned_submeshes_for_shadows),
+              "Submeshes drawn into shadow maps. Cascades and cube faces draw a mesh again, so this can\n"
+              "exceed the meshes of the main pass. Plants culled on the GPU are not counted here."});
     draw_row({"Shadow Lights",
               fmt::format("{}", pstats.drawn_lights_casting_shadows),
               "Lights that cast shadows. Each one renders one or more shadow maps."});
@@ -893,12 +1022,13 @@ void draw_content(rtti::context& ctx, const rendering::pipeline_stats& pstats, s
     {
         overlay_state.open_profiler_requested = true;
     }
-    // Plants culled on the GPU are counted through a readback, only while the statistics are shown.
-    request_foliage_gpu_counts();
+    // What costs the views time to count is counted only while the statistics are shown.
+    rendering::pipeline_stats::request_view_counts();
     draw_frame_rate();
     draw_frame_graph(overlay_state);
     draw_timing_tiles();
     draw_scene_section();
+    draw_culling_section(pstats);
     draw_memory_section();
     draw_pipeline_section(pstats);
     draw_particles_section(pstats);

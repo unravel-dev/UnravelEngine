@@ -208,12 +208,17 @@ void test_shadow_sharing()
     auto& instance = mdl.get_material_instance(0);
     instance.set_graph_parameter(ROUGHNESS, math::vec4(0.9f));
     mdl.update_material_instances();
-    check(instance.get_resolved_shares_shadow() && mdl.get_shadow_material(0) == shared.get(),
+    const auto find_shadow_material = [&mdl]()
+    {
+        const asset_detail::epoch_domain::guard guard;
+        return mdl.find_batch_materials(0).shadow;
+    };
+    check(instance.get_resolved_shares_shadow() && find_shadow_material() == shared.get().get(),
           "a roughness override of a masked material casts with the shared material");
     check(mdl.get_render_material(0) != shared.get(), "while the slot draws with its resolved material");
     instance.set_graph_parameter(BASE_COLOR, to_parameter(math::color{1.0f, 1.0f, 1.0f, 0.5f}));
     mdl.update_material_instances();
-    check(!instance.get_resolved_shares_shadow() && mdl.get_shadow_material(0) == mdl.get_render_material(0),
+    check(!instance.get_resolved_shares_shadow() && find_shadow_material() == mdl.get_render_material(0).get(),
           "a base color override, which the mask reads, casts with the resolved material");
 }
 

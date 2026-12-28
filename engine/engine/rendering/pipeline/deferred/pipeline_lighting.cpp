@@ -92,6 +92,31 @@ constexpr size_t max_particle_lights_per_view = 64;
 /// RBUFFER's clear, packed RGBA8 (bgfx converts it for float targets): black with alpha 1 - no
 /// traced reflection yet, and the whole pixel left to the probe layer.
 constexpr uint32_t reflection_traced_clear_rgba = 0x000000ff;
+
+/// The rectangle of a target of @p size that a light with the reach @p reach covers in @p cam's view: all of it for a
+/// directional light, none when the reach is out of the view.
+auto find_light_rect(const camera& cam, const math::bsphere& reach, bool is_directional, const usize32_t& size)
+    -> hpp::optional<irect32_t>
+{
+    if(!cam.get_frustum().test_sphere(reach))
+    {
+        return hpp::nullopt;
+    }
+    irect32_t rect(0, 0, irect32_t::value_type(size.width), irect32_t::value_type(size.height));
+    if(!is_directional && math::compute_projected_sphere_rect(rect.left,
+                                                              rect.right,
+                                                              rect.top,
+                                                              rect.bottom,
+                                                              reach.position,
+                                                              reach.radius,
+                                                              cam.get_position(),
+                                                              cam.get_view(),
+                                                              cam.get_projection()) == 0)
+    {
+        return hpp::nullopt;
+    }
+    return rect;
+}
 } // namespace ANONYMOUS
 } // namespace
 
@@ -654,6 +679,12 @@ void deferred::run_direct_lighting_pass(scene& scn,
                 return;
             }
             auto light = limit_light(light_comp_ref.get_light(), limits);
+            const auto linear_color = light_comp_ref.get_linear_color();
+            // A light that adds nothing anywhere is off: no view culls it.
+            if(!ANONYMOUS::is_light_needed(light, linear_color))
+            {
+                return;
+            }
             const auto world_transform = light_component::get_light_frame(transform_comp_ref.get_transform_global());
             if(viewer)
             {
@@ -662,7 +693,7 @@ void deferred::run_direct_lighting_pass(scene& scn,
             const bool is_sun = sun && sun->component == &light_comp_ref;
             submit_light(light,
                          world_transform,
-                         light_comp_ref.get_linear_color(),
+                         linear_color,
                          apply_shadows ? light_comp_ref.find_shadow_map() : nullptr,
                          is_sun,
                          context);
@@ -680,35 +711,17 @@ void deferred::submit_light(const light& light,
                             const light_submit_context& context)
 {
     const camera& camera = *context.cam;
-    const auto& view = camera.get_view();
-    const auto& proj = camera.get_projection();
     const auto& camera_pos = camera.get_position();
-    if(!ANONYMOUS::is_light_needed(light, linear_color))
-    {
-        return;
-    }
     const auto& light_position = world_transform.get_position();
     const auto& light_direction = world_transform.z_unit_axis();
     const math::bsphere reach = light.compute_world_bounds_sphere(light_position, light_direction);
-    if(!camera.get_frustum().test_sphere(reach))
+    const bool is_directional = light.type == light_type::directional;
+    const auto rect = ANONYMOUS::is_light_needed(light, linear_color)
+                          ? ANONYMOUS::find_light_rect(camera, reach, is_directional, context.buffer_size)
+                          : hpp::nullopt;
+    if(!rect)
     {
-        return;
-    }
-    irect32_t rect(0,
-                   0,
-                   irect32_t::value_type(context.buffer_size.width),
-                   irect32_t::value_type(context.buffer_size.height));
-    if(light.type != light_type::directional &&
-       math::compute_projected_sphere_rect(rect.left,
-                                           rect.right,
-                                           rect.top,
-                                           rect.bottom,
-                                           reach.position,
-                                           reach.radius,
-                                           camera_pos,
-                                           view,
-                                           proj) == 0)
-    {
+        stats_.culled_lights++;
         return;
     }
 
@@ -815,7 +828,7 @@ void deferred::submit_light(const light& light,
                          ANONYMOUS::light_terrain_sun_shadow_stage,
                          terrain_shadow != nullptr ? terrain_shadow->texture : default_textures::get().white_texture());
     }
-    bgfx::setScissor(rect.left, rect.top, rect.width(), rect.height());
+    bgfx::setScissor(rect->left, rect->top, rect->width(), rect->height());
     auto topology = gfx::clip_quad(1.0f);
     bgfx::setState(topology | BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_ADD);
     context.pre_exposure.bind(ANONYMOUS::light_pre_exposure_stage);
@@ -845,21 +858,22 @@ void deferred::submit_particle_lights(scene& scn, const light_submit_context& co
         });
     // Lights that add nothing or reach nothing in view do not take a place in the budget.
     const camera& view_camera = *context.cam;
-    particle_lights_.erase(std::remove_if(particle_lights_.begin(),
-                                          particle_lights_.end(),
-                                          [&](const ps_soa::particle_light& particle)
-                                          {
-                                              if(!ANONYMOUS::is_adding_light(particle.intensity, particle.color))
-                                              {
-                                                  return true;
-                                              }
-                                              const math::vec3 reach(particle.range);
-                                              return !view_camera.test_aabb(
-                                                  math::bbox(particle.position - reach, particle.position + reach));
-                                          }),
-                           particle_lights_.end());
+    std::erase_if(particle_lights_,
+                  [&](const ps_soa::particle_light& particle)
+                  {
+                      if(!ANONYMOUS::is_adding_light(particle.intensity, particle.color))
+                      {
+                          return true;
+                      }
+                      const math::vec3 reach(particle.range);
+                      const bool is_culled =
+                          !view_camera.test_aabb(math::bbox(particle.position - reach, particle.position + reach));
+                      stats_.culled_lights += is_culled ? 1 : 0;
+                      return is_culled;
+                  });
     // The brightest within the view's budget.
     const size_t count = math::min(particle_lights_.size(), ANONYMOUS::max_particle_lights_per_view);
+    stats_.culled_lights += uint32_t(particle_lights_.size() - count);
     std::partial_sort(particle_lights_.begin(),
                       particle_lights_.begin() + std::ptrdiff_t(count),
                       particle_lights_.end(),

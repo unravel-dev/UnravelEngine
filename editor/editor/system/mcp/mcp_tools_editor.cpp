@@ -32,7 +32,6 @@
 #include <limits>
 #include <array>
 #include <utility>
-#include <engine/foliage/foliage_gpu_cull.h>
 #include <logging/logging.h>
 
 namespace unravel::mcp
@@ -157,7 +156,8 @@ auto pipeline_stats_json(const rendering::pipeline_stats& stats) -> std::string
         R"({{"models":{},"submeshes":{},"skinned_models":{},"skinned_submeshes":{},"translucent_models":{},)"
         R"("translucent_submeshes":{},"lines_trails":{{"drawn":{},"draws":{}}},)"
         R"("foliage":{{"drawn":{},"draws":{},"cells":{},"gpu_triangles":{}}},"shadow_models":{},)"
-        R"("shadow_submeshes":{},"lights":{},"shadow_lights":{},"shadow_maps":{{"rendered":{},"reused":{},"restored":{}}},)"
+        R"("shadow_submeshes":{},"lights":{},"culling":{{"models":{{"drawn":{},"culled":{}}},"submeshes":{{"drawn":{},"culled":{}}},)"
+        R"("shadow_casters":{{"drawn":{},"kept":{},"culled":{}}},"lights":{{"drawn":{},"culled":{}}}}},"shadow_lights":{},"shadow_maps":{{"rendered":{},"reused":{},"restored":{}}},)"
         R"("gi":{{"cards":{},"captures":{},"material_changes":{},"direct_dirty_pages":{},"pages_used":{},)"
         R"("direct_invalidated":{}}},)"
         R"("particle_emitters":{{"active":{},"simulated":{},)"
@@ -176,9 +176,18 @@ auto pipeline_stats_json(const rendering::pipeline_stats& stats) -> std::string
         stats.foliage_draws,
         stats.visible_foliage_cells,
         stats.drawn_foliage_gpu_triangles,
-        stats.drawn_models_for_shadows + stats.drawn_skinned_models_for_shadows,
+        stats.drawn_shadow_casters,
         stats.drawn_submeshes_for_shadows + stats.drawn_skinned_submeshes_for_shadows,
         stats.drawn_lights,
+        stats.visible_models,
+        stats.culled_models,
+        stats.visible_submeshes,
+        stats.culled_submeshes,
+        stats.drawn_shadow_casters + stats.get_kept_shadow_casters(),
+        stats.get_kept_shadow_casters(),
+        stats.culled_shadow_casters,
+        stats.drawn_lights,
+        stats.culled_lights,
         stats.drawn_lights_casting_shadows,
         stats.shadow_maps_rendered,
         stats.shadow_maps_reused,
@@ -1307,16 +1316,19 @@ void register_editor_tools(mcp_tool_registry& registry)
              "most max_programs and max_textures), GPU paging (budget, resources resident, reduced to their mip "
              "tails or evicted, and the textures waiting to sharpen), live entities, and per view (scene_view, game) the "
              "models, lights, shadow casters, particles, decals, lines_trails and foliage (the ones in view and the draws "
-             "they took) drawn and the post-process material passes run. Last frame's values; with vsync on, times "
-             "include waiting for the display. Plants culled on the GPU are counted through a readback this call "
-             "starts, so a second call a few frames later reads their count and their triangles (foliage "
-             "gpu_triangles, part of the triangles): the device counts none for those indirect draws.",
+             "they took) drawn and the post-process material passes run, and culling: what the view's culling kept "
+             "(drawn) and turned down (culled) of the models, their submeshes, the shadow casters (once for each light; "
+             "drawn are the ones in its shadow maps, kept those of them an earlier frame drew) and the lights. Last "
+             "frame's values; with vsync on, times include waiting for the display. The culling of models, submeshes and "
+             "shadow casters and the plants culled on the GPU are counted only while asked for, so a second call a few "
+             "frames later reads them (with the plants' triangles, foliage gpu_triangles, part of the triangles: the "
+             "device counts none for those indirect draws).",
          .input_schema_json = empty_object_schema(),
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object&) -> tool_result
          {
-             // GPU-culled plants are counted only while asked: a call after a few frames reads their count.
-             request_foliage_gpu_counts();
+             // Some counts are made only while asked: a call after a few frames reads them.
+             rendering::pipeline_stats::request_view_counts();
              return {.text = frame_stats_json(ctx), .is_error = false};
          },
          .mutates_scene = false,

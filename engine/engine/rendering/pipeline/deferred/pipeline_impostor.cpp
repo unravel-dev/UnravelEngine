@@ -34,7 +34,7 @@ struct impostor_bake_gather
 auto get_bake_material(const impostor_bake_request& request, uint32_t slot) -> const material*
 {
     const auto* mat = slot < request.materials.size() ? request.materials[slot].get() : nullptr;
-    return mat != nullptr && is_material_drawn_in(*mat, model_material_pass::deferred, nullptr) ? mat : nullptr;
+    return mat != nullptr && is_material_drawn_in(*mat, model_material_pass::deferred) ? mat : nullptr;
 }
 } // namespace
 

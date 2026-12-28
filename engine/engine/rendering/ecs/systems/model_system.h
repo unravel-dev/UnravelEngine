@@ -21,13 +21,9 @@ public:
     void on_play_begin(hpp::span<const entt::handle> entities, delta_t dt);
     void on_frame_update(scene& scn, const frame_times& times);
     /// Poses, bounds and change stamps of the scene's active models.
-    /// @return The models the morph deform pass has work with (model_component::needs_morph_deform).
+    /// @return The models the morph deform pass writes this frame: those it has work with
+    /// (model_component::needs_morph_deform) that a view drew last frame or a camera sees now.
     auto on_frame_before_render(scene& scn, const frame_times& times) -> std::vector<entt::entity>;
-
-    /// The frustums of the scene's active cameras this frame, copied: they resolve lazily, so tasks read the copies.
-    static auto get_camera_frustums(scene& scn) -> std::vector<math::frustum>;
-    /// Whether @p bounds is in any of @p view_frustums: a model that no view used last frame is entering one.
-    static auto is_in_any_view(const std::vector<math::frustum>& view_frustums, const math::bbox& bounds) -> bool;
 
 private:
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);

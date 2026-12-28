@@ -51,18 +51,6 @@ ENGINE_EXPORT auto get_foliage_area_draw_key(const foliage_area_source& source) 
 /// @p source's hidden ids, ascending for a kernel's binary search.
 ENGINE_EXPORT auto get_foliage_area_sorted_hidden(const foliage_area_source& source) -> std::vector<uint32_t>;
 
-/// A table a builder's kernel reads (BUFFER_RO of uints), made from the @p size bytes at @p data for one build, one 0
-/// when it is empty (a binding needs an entry); the caller destroys it after its dispatch, which bgfx defers until the
-/// frame has rendered.
-ENGINE_EXPORT auto make_foliage_area_table(const void* data, uint32_t size) -> bgfx::IndexBufferHandle;
-
-/// make_foliage_area_table of @p data.
-template<typename T>
-auto make_foliage_area_table(const std::vector<T>& data) -> bgfx::IndexBufferHandle
-{
-    return make_foliage_area_table(data.data(), uint32_t(data.size() * sizeof(T)));
-}
-
 /**
  * @brief The minimum corner of a box of @p size that follows an eye at @p eye among plants whose canopies span heights
  * @p canopy_low to @p canopy_high (empty when low > high): centred on the eye across, and in height holding every

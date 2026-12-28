@@ -16,7 +16,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <mutex>
 
 namespace unravel
@@ -49,11 +48,6 @@ constexpr uint32_t ARGS_GROUP_SIZE = 64;
 constexpr uint32_t MIN_CAPACITY = 64;
 /// Frames over which the pool keeps the most sets a frame used.
 constexpr uint32_t POOL_TRIM_FRAMES = 600;
-
-/// The last render frame request_foliage_gpu_counts asked counts for.
-std::atomic<uint32_t> counts_requested_until{0};
-/// Frames a request keeps the views counting: enough for a statistics view that asks once a frame to see a count.
-constexpr uint32_t COUNT_REQUEST_FRAMES = 3;
 
 /// The triangles the views' GPU-culled plants drew, by render frame: the frame being added to, and the one before.
 struct frame_triangles
@@ -124,17 +118,6 @@ auto is_store_ready(const foliage_view_draw& draw) -> bool
     return draw.gpu != nullptr && draw.gpu->is_ready();
 }
 } // namespace
-
-void request_foliage_gpu_counts()
-{
-    counts_requested_until.store(gfx::get_render_frame() + COUNT_REQUEST_FRAMES, std::memory_order_relaxed);
-}
-
-auto are_foliage_gpu_counts_requested() -> bool
-{
-    const uint32_t until = counts_requested_until.load(std::memory_order_relaxed);
-    return until != 0 && gfx::get_render_frame() <= until;
-}
 
 void add_foliage_gpu_triangles(uint32_t triangles)
 {

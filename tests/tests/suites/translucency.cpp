@@ -95,14 +95,12 @@ void test_material_passes()
         const auto mode = material_blend_mode(i);
         const auto mat = make_translucency_material(mode);
         const bool is_forward = is_material_blend_mode_forward(mode);
-        bool found_forward = false;
-        check(is_material_drawn_in(mat, model_material_pass::deferred, &found_forward) == !is_forward &&
-                  found_forward == is_forward,
+        check(is_material_drawn_in(mat, model_material_pass::deferred) == !is_forward,
               std::string("the G-buffer draws ") + get_material_blend_mode_label(mode) +
-                  " surfaces exactly when the translucency pass does not, and reports those it leaves out");
-        check(is_material_drawn_in(mat, model_material_pass::forward, nullptr) == is_forward,
+                  " surfaces exactly when the translucency pass does not");
+        check(is_material_drawn_in(mat, model_material_pass::forward) == is_forward,
               std::string("the translucency pass draws ") + get_material_blend_mode_label(mode) + " surfaces as its Blend Mode says");
-        check(is_material_drawn_in(mat, model_material_pass::all, nullptr), "a pass of every material draws it");
+        check(is_material_drawn_in(mat, model_material_pass::all), "a pass of every material draws it");
         check(mat.is_forward() == is_forward && mat.casts_shadow() == (mode == material_blend_mode::opaque),
               "only an Opaque surface casts a shadow");
     }

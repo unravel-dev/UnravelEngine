@@ -557,7 +557,7 @@ void picking_manager::on_frame_pick(rtti::context& ctx, delta_t dt)
 
                 const auto& world_transform = transform_comp.get_transform_global();
 
-                auto& current_lod_data = model_comp.get_lod_data_for_camera(&original_camera, gfx::get_render_frame());
+                auto& current_lod_data = model_comp.get_lod_data_for_camera(original_camera, gfx::get_render_frame());
 
                 // Test against the pose-aware world AABB (tracks node/bone animation),
                 // never the bind-pose mesh bounds.
@@ -570,7 +570,6 @@ void picking_manager::on_frame_pick(rtti::context& ctx, delta_t dt)
 
                 anything_picked = true;
                 const auto& submesh_transforms = model_comp.get_submesh_transforms();
-                const auto& bone_transforms = model_comp.get_bone_transforms();
                 const auto& skinning_transforms = model_comp.get_skinning_transforms();
 
                 model::submit_callbacks callbacks;
@@ -610,7 +609,6 @@ void picking_manager::on_frame_pick(rtti::context& ctx, delta_t dt)
 
                 model.submit(world_transform,
                              submesh_transforms,
-                             bone_transforms,
                              skinning_transforms,
                              current_lod_data.current_lod_index,
                              callbacks,

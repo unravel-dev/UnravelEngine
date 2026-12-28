@@ -10,6 +10,7 @@
 #include <base/basetypes.hpp>
 #include <graphics/eviction.h>
 #include <graphics/graphics.h>
+#include <hpp/optional.hpp>
 #include <hpp/span.hpp>
 #include <hpp/uuid.hpp>
 #include <math/math.h>
@@ -1246,6 +1247,20 @@ public:
     auto get_non_skinned_submeshes_indices(uint32_t data_group_id, uint32_t lod_index = 0) const -> const submesh_array_indices_t&;
 
     /**
+     * @brief The data group of the mesh's only submesh, when every level of detail is one submesh that is not skinned,
+     *        all of one data group: a draw of the mesh at any level is then submesh 0 with one material.
+     * @return The data group, or nothing for every other mesh and for one that is not prepared.
+     */
+    auto find_sole_submesh_group() const -> hpp::optional<uint32_t>;
+
+    /**
+     * @brief Whether every level of detail has the same submeshes, each of the same data group and skinned or not alike: a
+     *        submesh index then names one part of the mesh at any level.
+     * @return False as well for a mesh that is not prepared.
+     */
+    auto has_same_submeshes() const -> bool;
+
+    /**
      * @brief Gets the index of a submesh within the submesh array.
      * @param s Pointer to the submesh to find.
      * @param lod_index LOD index (0 = base, 1+ = simplified)
@@ -1569,6 +1584,11 @@ protected:
     auto find_lod_level(uint32_t lod_index) const -> const lod_level*;
     ///< Current LOD count (including base LOD 0).
     uint32_t lod_count_ = 1;
+
+    /// Compares the submeshes of the levels, whenever those are set.
+    void update_same_submeshes();
+    /// See has_same_submeshes.
+    bool has_same_submeshes_ = false;
 
     ///< The actual list of submeshes maintained by this mesh.
     submesh_array_t mesh_submeshes_;

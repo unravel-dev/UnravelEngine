@@ -10,11 +10,12 @@
 #include "material_instance.h"
 #include "mesh.h"
 #include "render_proxy.h"
+#include "submesh_lists.h"
 #include "batch_collector.h"
 
 #include <entt/entity/handle.hpp>
 #include <entt/entity/registry.hpp>
-#include <hpp/small_vector.hpp>
+#include <hpp/optional.hpp>
 
 #include <graphics/graphics.h>
 #include <math/math.h>
@@ -22,6 +23,7 @@
 #include <reflection/registration.h>
 #include <serialization/serialization.h>
 
+#include <array>
 #include <chrono>
 #include <vector>
 
@@ -56,6 +58,32 @@ struct per_camera_lod_state
 {
     lod_data data;                       ///< LOD state for this camera.
     std::uint64_t last_access_frame = 0; ///< Last frame this view accessed this state.
+    /// Last frame the model was in this view (model_component::update_view_lod); none before the first.
+    hpp::optional<std::uint64_t> last_drawn_frame;
+};
+
+/**
+ * @struct lod_switches
+ * @brief Where a model's levels of detail take over, copied out of it: picking one opens neither the model nor its mesh.
+ */
+struct lod_switches
+{
+    /// The most levels it holds.
+    static constexpr uint32_t MAX_LEVELS = 8;
+
+    /// The squared screen radius (compute_bounds_screen_radius_squared) at which each level past the first takes over.
+    std::array<float, MAX_LEVELS - 1> radii_squared{};
+    /// The model's own bias (model::get_lod_selection_bias).
+    float bias{0.0f};
+    /// The model's levels, or 0 when only the model can pick one (model::compute_lod_index): it overrides its level, or
+    /// has more of them than this holds.
+    uint8_t level_count{0};
+
+    /// The coarsest level whose size still holds @p screen_radius_squared, whatever the bias.
+    auto select(float screen_radius_squared) const -> uint32_t;
+    /// The level a model of @p screen_radius_squared draws, as model::compute_lod_index picks it. Not for a level_count
+    /// of 0.
+    auto pick(float screen_radius_squared, float extra_bias) const -> uint32_t;
 };
 
 struct submesh_pose_mat4
@@ -80,10 +108,10 @@ struct submesh_pose_mat4
         bool mirrored{};
     };
     /// The model's own world transform mirrors: what the submeshes no transform is mapped to are drawn with. Whoever
-    /// writes the pose sets it. Ahead of the mapping, whose inline storage would put it on a cache line of its own.
+    /// writes the pose sets it.
     bool is_owner_mirrored{};
 
-    hpp::small_vector<hpp::small_vector<transform_index>> submesh_to_transform_indices;
+    submesh_lists<transform_index> submesh_to_transform_indices;
     
     /**
      * @brief Clears all data.
@@ -124,7 +152,7 @@ struct submesh_pose_mat4
     {
         submesh_to_transform_indices.resize(count);
     }
-    
+
     /**
      * @brief Adds a transform and maps multiple submesh indices to it.
      * All submesh indices in the vector will reference the same transform.
@@ -223,6 +251,14 @@ struct submesh_pose_mat4
         return placed.active && placed.index < transforms.size() ? &placed : nullptr;
     }
     
+    /// Where @p placed (find_active_instance) was last frame, when the pose had @p previous for its transforms: where it
+    /// is when those are of another pose.
+    auto get_previous_transform(const std::vector<math::mat4>& previous, const transform_index& placed) const
+        -> const math::mat4&
+    {
+        return previous.size() == transforms.size() ? previous[placed.index] : transforms[placed.index];
+    }
+
     /**
      * @brief Checks if a submesh has any transforms.
      * @param submesh_index The index of the submesh.
@@ -232,45 +268,6 @@ struct submesh_pose_mat4
     {
         return submesh_index < submesh_to_transform_indices.size() && 
                !submesh_to_transform_indices[submesh_index].empty();
-    }
-
-    /**
-     * @brief Checks if a transform is active.
-     * @param submesh_index The index of the submesh.
-     * @param instance_index The instance index (0 to get_transform_count()-1).
-     * @return True if the transform is active, false otherwise.
-     */
-    auto get_transform_active(uint32_t submesh_index, size_t instance_index) const -> bool
-    {
-        if(submesh_index < submesh_to_transform_indices.size())
-        {
-            const auto& indices = submesh_to_transform_indices[submesh_index];
-            if(instance_index < indices.size())
-            {
-                return indices[instance_index].active;
-            }
-        }
-        return false;
-    }
-
-
-    /**
-     * @brief Checks if an instance casts shadows.
-     * @param submesh_index The index of the submesh.
-     * @param instance_index The instance index (0 to get_transform_count()-1).
-     * @return True if the instance casts shadows, false otherwise.
-     */
-    auto get_transform_casts_shadow(uint32_t submesh_index, size_t instance_index) const -> bool
-    {
-        if(submesh_index < submesh_to_transform_indices.size())
-        {
-            const auto& indices = submesh_to_transform_indices[submesh_index];
-            if(instance_index < indices.size())
-            {
-                return indices[instance_index].casts_shadow;
-            }
-        }
-        return true;
     }
 };
 
@@ -332,9 +329,8 @@ enum class model_material_pass : uint8_t
     forward,
 };
 
-/// Whether a submesh of @p mat draws in a pass of @p pass; reports a forward one left out of a deferred pass to
-/// @p found_forward when it is not null.
-auto is_material_drawn_in(const material& mat, model_material_pass pass, bool* found_forward) -> bool;
+/// Whether a submesh of @p mat draws in a pass of @p pass.
+auto is_material_drawn_in(const material& mat, model_material_pass pass) -> bool;
 
 /**
  * @struct model_submit_extras
@@ -372,7 +368,7 @@ struct model_submit_extras
     /// velocity instead of producing a bogus one. Null pointers (every non-velocity pass) skip the
     /// extra uploads entirely.
     const math::mat4* prev_world_transform{nullptr};
-    const submesh_pose_mat4* prev_submesh_transforms{nullptr};
+    const std::vector<math::mat4>* prev_submesh_transforms{nullptr};
     const std::vector<pose_mat4>* prev_skinning_transforms{nullptr};
 
     /// The model's morph deform streams (model_component::get_morph_deform_binding): draws of the mesh they deform
@@ -384,10 +380,6 @@ struct model_submit_extras
     /// Which submeshes the pass draws by where their material draws (is_material_drawn_in): every one, the G-buffer's
     /// (every surface but those of the translucency pass), or the translucency pass's alone.
     model_material_pass material_pass{model_material_pass::all};
-
-    /// Set to true when the submit left out a submesh whose material draws in the translucency pass (only while
-    /// material_pass is deferred): the model then has translucency-pass work. Null: not reported.
-    bool* found_forward{nullptr};
 };
 /// Every shadow view is a candidate (compute_shadow_view_mask).
 constexpr uint8_t ALL_SHADOW_VIEWS = 0xFF;
@@ -450,6 +442,16 @@ auto compute_shadow_view_mask(const math::frustum* frustums,
                               const math::frustum* nesting_frustums,
                               const shadow_reach& reach = {},
                               uint8_t candidate_mask = ALL_SHADOW_VIEWS) -> uint8_t;
+
+/**
+ * @brief Whether compute_shadow_view_mask gives every box inside @p world_bounds the mask @p view_mask it gave those: they
+ *        are in one view and whole in it, and whole in what the camera sees where @p reach asks for that. The submeshes of
+ *        such a caster need no test of their own.
+ */
+auto holds_shadow_view_mask(const math::frustum* frustums,
+                            uint8_t view_mask,
+                            const math::bbox& world_bounds,
+                            const shadow_reach& reach) -> bool;
 
 /**
  * @class model
@@ -588,29 +590,59 @@ public:
      */
     auto get_render_material(uint32_t index) const -> material::sptr;
 
-    /**
-     * @brief The material a slot's shadow casts with: the shared material while the instance's overrides feed nothing
-     * a shadow reads (material_instance::get_resolved_shares_shadow), so its casters batch with the shared material's
-     * others; else get_render_material.
-     */
-    auto get_shadow_material(uint32_t index) const -> material::sptr;
-
     /// The material a slot draws with, as get_render_material, but null while its shared material is still loading:
     /// never waits, for what runs every frame.
     auto find_loaded_render_material(uint32_t index) const -> material::sptr;
 
-    /// Calls @p visit with each loaded material the slots draw with (find_loaded_render_material); never waits.
+    /// Calls @p visit with each loaded material the slots draw with (find_loaded_render_material); never waits. Every
+    /// model asks each frame, from every pool thread, so a shared material is read in place: @p visit neither keeps it
+    /// nor waits for an asset (asset_handle::visit).
     template<typename Visitor>
     void for_each_loaded_render_material(Visitor&& visit) const
     {
         for(uint32_t i = 0; i < uint32_t(materials_.size()); ++i)
         {
-            if(const auto mat = find_loaded_render_material(i))
+            if(const auto* own = find_own_material(i))
             {
-                visit(*mat);
+                visit(*own);
+            }
+            else if(materials_[i].is_valid())
+            {
+                materials_[i].visit(
+                    [&visit](const material* shared)
+                    {
+                        if(shared != nullptr)
+                        {
+                            visit(*shared);
+                        }
+                    });
             }
         }
     }
+
+    /// The materials the batches of a slot are made of (find_batch_materials); null in a slot without one.
+    struct batch_materials
+    {
+        /// What the G-buffer batches the slot by: the material it draws with, or its shared one when the overrides of its
+        /// material instance only change values an instance of the batch carries itself.
+        const material* drawn{};
+        /// The slot's own material whose per-instance values its instances carry; null when they carry none.
+        const material* material_override{};
+        /// What the slot's shadow is cast with: the shared material while the overrides feed nothing a shadow reads
+        /// (material_instance::get_resolved_shares_shadow), so its casters batch with that material's others.
+        const material* shadow{};
+        /// The shared material is still on its way: the others are null.
+        bool is_loading{false};
+    };
+
+    /// The batch_materials of slot @p index, read in place: no wait and no reference counted. Call under an
+    /// epoch_domain::guard, which they are valid for, in a task that asked for the materials before
+    /// (asset_handle::look).
+    auto find_batch_materials(uint32_t index) const -> batch_materials;
+
+    /// A reference to @p mat, one of the batch_materials of slot @p index, for a batch to hold. The slot's shared material
+    /// when it was reloaded since. Waits for that to load.
+    auto get_batch_reference(uint32_t index, const material* mat) const -> material::sptr;
 
     /**
      * @brief Brings the resolved materials of the material instances up to date. Not thread safe for one model:
@@ -696,10 +728,10 @@ public:
     void set_cull_screen_size(float size);
 
     /**
-     * @brief Whether @p world_bounds cover less of @p cam's view height than the cull screen size: the model is not
-     * drawn in that view and casts no shadow into it.
+     * @brief The squared screen radius (compute_bounds_screen_radius_squared) of bounds that cover the cull screen size:
+     * a model with a smaller one is not drawn in that view and casts no shadow into it.
      */
-    auto is_too_small_on_screen(const math::bbox& world_bounds, const camera& cam) const -> bool;
+    auto get_cull_radius_squared() const -> float;
 
     /**
      * @brief Calculates the LOD data for the model using distance-based hysteresis with time-based transitions.
@@ -714,58 +746,15 @@ public:
      * @param world_bounds Pose-aware world-space bounds of the model.
      * @param cam The camera.
      * @param dt Delta time for updating transition progress.
+     * @param fades Whether a switch fades from the level the view last drew; otherwise it is made at once.
      * @return True if the LOD data was calculated successfully, false when the model is not
      *         loaded, has unpopulated bounds, or is below its cull screen size (culled).
      */
-    auto calculate_lod_data(lod_data& data, const math::bbox& world_bounds, const camera& cam, float dt) const -> bool;
-
-    /**
-     * @brief Selects a LOD for a specific submesh based on its own screen size.
-     *
-     * Used at submit time when per-submesh culling is active (multi-submesh meshes)
-     * and a view camera is available. Each submesh independently picks its LOD from its world-
-     * space bounding sphere so tiny/distant submeshes on a large model can drop to a cheaper
-     * LOD than the model-wide selection would.
-     *
-     * The returned LOD is CLAMPED to be at least @p base_lod: per-submesh selection is only
-     * allowed to drop quality relative to the model-wide LOD, never raise it. This preserves
-     * the guarantee made by @ref calculate_lod_data (with its hysteresis and dithered
-     * transitions) that the model-wide LOD is a quality floor.
-     *
-     * Returns @p base_lod (i.e. "no change") when per-submesh LOD is not viable:
-     *   - The model uses manual multi-mesh LODs (submesh identity is not comparable across
-     *     different mesh assets).
-     *   - No screen-size table is populated, or the model has only one LOD.
-     *   - LOD override is enabled.
-     *   - The submesh has no populated per-submesh bbox (indistinguishable from the whole model).
-     *
-     * Must run on the graphics API thread.
-     *
-     * @param m The mesh asset (must be the same one returned by @ref get_lod for @p base_lod).
-     * @param submesh_index Index into @p m's submesh array at @p base_lod.
-     * @param base_lod Model-wide LOD (floor for the returned value).
-     * @param world_matrix World transform for this submesh instance.
-     * @param cam Camera whose position/projection drives the screen-size computation.
-     */
-    auto calculate_submesh_lod(const mesh& m,
-                               uint32_t submesh_index,
-                               uint32_t base_lod,
-                               const math::mat4& world_matrix,
-                               const camera& cam) const -> uint32_t;
-
-    /**
-     * @brief Selects a LOD for a submesh from an already-known world-space AABB.
-     *
-     * Same semantics and guards as @ref calculate_submesh_lod but skips the per-call
-     * world matrix decomposition by using cached world bounds (see @ref
-     * submesh_render_proxies). Also usable for skinned submeshes whose animated
-     * bounds are tracked per frame.
-     */
-    auto calculate_submesh_lod_from_world_bounds(const mesh& m,
-                                                 uint32_t submesh_index,
-                                                 uint32_t base_lod,
-                                                 const math::bbox& world_bounds,
-                                                 const camera& cam) const -> uint32_t;
+    auto calculate_lod_data(lod_data& data,
+                            const math::bbox& world_bounds,
+                            const camera& cam,
+                            float dt,
+                            bool fades = true) const -> bool;
 
     /**
      * @brief Computes a LOD index for this model without hysteresis, transitions or
@@ -784,6 +773,14 @@ public:
     auto compute_lod_index(const math::bbox& world_bounds, const camera& cam, float extra_bias = 0.0f) const
         -> uint32_t;
 
+    /// Where the levels take over, for what picks one without the model (compute_lod_index). Waits for a mesh that is
+    /// still loading, as the count of its levels does.
+    auto get_lod_switches() const -> lod_switches;
+
+    /// Where the levels of @p shape, the mesh the model draws, take over for one of its submeshes, which is drawn at a
+    /// coarser level than the model when it alone is that small (model_part_view). None for a model that overrides its
+    /// level, whose levels are meshes of their own, or whose mesh has other submeshes at each.
+    auto get_part_lod_switches(const mesh& shape) const -> lod_switches;
 
     /**
      * @struct submit_callbacks
@@ -818,19 +815,15 @@ public:
      * @brief Submits the model for rendering.
      * @param world_transform The world transform of the model.
      * @param submesh_transforms The submesh transforms (many-to-many mapping).
-     * @param bone_transforms The bone transforms for skinned models.
      * @param skinning_transforms The skinning matrices per submesh.
      * @param model_lod The model LOD to render (resolve_lod).
      * @param callbacks The submit callbacks.
-     * @param frustum Optional view frustum for per-submesh culling on large meshes.
-     * @param view Optional camera enabling per-submesh LOD selection. When supplied together
-     *             with @p frustum and the mesh has enough submeshes to warrant per-submesh
-     *             work, distant submeshes may pick a cheaper LOD than @p model_lod via
-     *             @ref calculate_submesh_lod. Only affects non-skinned submeshes.
+     * @param frustum Optional view frustum: the submeshes outside it are left out (model_part_view).
+     * @param view Optional camera, in which a submesh that is small by itself is drawn at a coarser LOD than
+     *             @p model_lod (model_part_view).
      */
     void submit(const math::mat4& world_transform,
                 const submesh_pose_mat4& submesh_transforms,
-                const pose_mat4& bone_transforms,
                 const std::vector<pose_mat4>& skinning_transforms,
                 unsigned int model_lod,
                 const submit_callbacks& callbacks,
@@ -921,96 +914,6 @@ public:
                                    const camera* view = nullptr,
                                    const model_submit_extras& extras = {}) const;
 
-    /**
-     * @brief Collects this model into a batch collector for instanced rendering.
-     * @param collector The batch collector to add this model to.
-     * @param world_transform The world transform of the model.
-     * @param submesh_transforms The submesh transforms (many-to-many mapping).
-     * @param model_lod The model LOD to use (resolve_lod).
-     * @param lod_param The LOD transition parameter (for smooth LOD transitions).
-     * @param frustum Optional view frustum for per-submesh culling on large meshes.
-     * @param view Optional camera enabling per-submesh LOD selection. When supplied and the
-     *             mesh has many submeshes, each submesh may be collected under a batch key
-     *             with a per-submesh LOD >= @p model_lod. The batching layer already keys on
-     *             LOD, so mixed-LOD submeshes for the same model land in the correct batches
-     *             automatically.
-     * @return True when a submesh was collected.
-     */
-    auto submit_for_batching(batch_collector& collector,
-                             const math::mat4& world_transform,
-                             const submesh_pose_mat4& submesh_transforms,
-                             uint32_t model_lod,
-                             float lod_param = 0.0f,
-                             const math::frustum* frustum = nullptr,
-                             const camera* view = nullptr,
-                             const model_submit_extras& extras = {}) const -> bool;
-
-
-    /**
-     * @brief Collects shadow-map geometry into per-cascade shadow batch collectors.
-     * Batches by mesh/lod/submesh/cull and alpha-cutout state instead of material pointer.
-     * @param cascade_mask compute_shadow_view_mask of the model's world bounds. Every submesh
-     *                     instance refines it with its own cached bounds (same function, this
-     *                     mask as the candidates); one without cached bounds goes wherever
-     *                     the model as a whole can reach.
-     * @param reach Re-tested per submesh instance. The model-level test is useless on a scene
-     *              authored as ONE model with many submeshes - its bounds contain the camera,
-     *              so every submesh passes; the shadow reach only means anything at the
-     *              granularity the geometry actually has.
-     */
-    auto submit_for_shadow_batching_cascaded(std::vector<shadow_batch_collector>& collectors,
-                                             uint8_t cascade_count,
-                                             uint8_t cascade_mask,
-                                             const shadow_reach& reach,
-                                             const math::mat4& world_transform,
-                                             const submesh_pose_mat4& submesh_transforms,
-                                             uint32_t model_lod,
-                                             float lod_param,
-                                             const math::frustum* frustums,
-                                             const math::frustum* nesting_frustums,
-                                             const model_submit_extras& extras = {}) const -> bool;
-
-    /**
-     * @brief Collects the SKINNED submeshes of this model for instanced skinned rendering, an instance per submesh with
-     * its bones at the palette rows skinning_palette_buffer::acquire gave. The per-submesh rules of submit()'s skinned
-     * path apply (resolve_skinned_submesh). The non-skinned submeshes are submit_for_batching's.
-     * @param world_transform The owner's world matrix; the instances point at it, only sorting reads it.
-     * @param skinning_transforms The skinning palettes @p palette_rows were given for, indexed by submesh.
-     * @param palette_rows The first row of each skinning palette, indexed by submesh.
-     * @param prev_palette_rows The previous-frame rows (velocity runs); empty = the instances take palette_rows.
-     * @return True when a submesh was collected.
-     */
-    auto submit_for_skinned_batching(batch_collector& collector,
-                                     const math::mat4& world_transform,
-                                     const submesh_pose_mat4& submesh_transforms,
-                                     const std::vector<pose_mat4>& skinning_transforms,
-                                     hpp::span<const uint32_t> palette_rows,
-                                     hpp::span<const uint32_t> prev_palette_rows,
-                                     uint32_t model_lod,
-                                     float lod_param,
-                                     const math::frustum* frustum,
-                                     const camera* view,
-                                     const model_submit_extras& extras) const -> bool;
-
-    /**
-     * @brief The skinned counterpart of submit_for_shadow_batching_cascaded: the SKINNED submeshes into per-cascade
-     * shadow collectors, an instance per submesh with its bones (@p skinning_transforms) at @p palette_rows. Each submesh refines
-     * @p cascade_mask with its animated bounds (compute_shadow_view_mask); one without them goes wherever the model
-     * can reach.
-     */
-    auto submit_for_skinned_shadow_batching_cascaded(std::vector<shadow_batch_collector>& collectors,
-                                                     uint8_t cascade_count,
-                                                     uint8_t cascade_mask,
-                                                     const shadow_reach& reach,
-                                                     const math::mat4& world_transform,
-                                                     const submesh_pose_mat4& submesh_transforms,
-                                                     const std::vector<pose_mat4>& skinning_transforms,
-                                                     hpp::span<const uint32_t> palette_rows,
-                                                     uint32_t model_lod,
-                                                     const math::frustum* frustums,
-                                                     const math::frustum* nesting_frustums,
-                                                     const model_submit_extras& extras) const -> bool;
-
     /// An empty palette list: submit() draws only a model's non-skinned submeshes with it (the skinned ones are batched).
     static auto get_empty_skinning() -> const std::vector<pose_mat4>&;
 
@@ -1057,51 +960,15 @@ private:
     /// Gives every shared material a material instance and points each instance at its slot's shared material.
     void sync_material_instances();
 
-    /// What a slot's batches key on, and the material its batch instances take their per-instance values from.
-    struct slot_batch_material
-    {
-        material::sptr key_material;
-        const material* material_override{};
-    };
-
-    /// A material instance that overrides only per-instance values draws in its shared material's batch, carrying
-    /// its resolved material; any other slot keys on the material it draws with.
-    auto get_slot_batch_material(uint32_t index) const -> slot_batch_material;
-
     /// The material a slot draws with (get_render_material), waiting for its shared material to load when @p wait.
     auto resolve_render_material(uint32_t index, bool wait) const -> material::sptr;
-
-    /// The submesh (at its LOD) a skinned submesh draw binds; null when it is not drawn.
-    struct skinned_submesh_choice
+    /// What slot @p index draws with in place of its shared material: the resolved material of its instance while that
+    /// overrides something, else null.
+    auto find_own_material(uint32_t index) const -> const material*
     {
-        const mesh::submesh* submesh{};
-        uint32_t lod{};
-    };
-
-    /**
-     * @brief What every skinned submesh draw decides per submesh (submit() and the skinned batching paths): nothing
-     * when the owning node is inactive or, in a shadow pass, casts no shadow, or when the animated bounds lie outside
-     * @p frustum (meshes with several submeshes); otherwise the submesh to bind, at the per-submesh LOD of those bounds
-     * when @p view is given.
-     */
-    auto resolve_skinned_submesh(const mesh& m,
-                                 uint32_t lod,
-                                 uint32_t submesh_index,
-                                 const submesh_pose_mat4& pose,
-                                 const math::frustum* frustum,
-                                 const camera* view,
-                                 const model_submit_extras& extras) const -> skinned_submesh_choice;
-
-    /**
-     * @brief Shared core of the per-submesh LOD selection working on a world-space sphere.
-     * Applies all viability guards (single-mesh internal LODs, screen size table, override)
-     * and picks the coarsest LOD >= base_lod that still fits the projected size.
-     */
-    auto select_submesh_lod_for_sphere(const mesh& m,
-                                       uint32_t submesh_index,
-                                       uint32_t base_lod,
-                                       const math::bsphere& world_sphere,
-                                       const camera& cam) const -> uint32_t;
+        const bool has_own = index < material_instances_.size() && material_instances_[index].has_overrides();
+        return has_own ? material_instances_[index].get_resolved().get() : nullptr;
+    }
 
     /// The shared material of every slot.
     std::vector<asset_handle<material>> materials_;

@@ -9,6 +9,7 @@
 #include <engine/events.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
+#include <engine/rendering/model_render_records.h>
 #include <engine/scripting/ecs/components/script_component.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 
@@ -426,6 +427,9 @@ void animation_system::on_update(scene& scn, delta_t dt)
     const bool may_hear_states = tells_scripts && has_marks<hears_animation_states>(*scn.registry);
     const bool may_take_motion = tells_scripts && has_marks<takes_root_motion>(*scn.registry);
 
+    // Which models the last frame's views rendered.
+    const auto* records = model_render_records::find_kept(*scn.registry);
+
     auto update_entity = [&](entt::entity entity)
                   {
                       APP_SCOPE_PERF_THREAD("Animation/Update Poses", "Pool Thread");
@@ -440,6 +444,10 @@ void animation_system::on_update(scene& scn, delta_t dt)
                       bool should_update_poses = true;
                       if(animation_comp.get_culling_mode() == animation_component::culling_mode::renderer_based)
                       {
+                          if(records != nullptr)
+                          {
+                              records->hand_over_mark(entity, model_comp);
+                          }
                           if(!model_comp.was_used_last_frame())
                           {
                               should_update_poses = false;

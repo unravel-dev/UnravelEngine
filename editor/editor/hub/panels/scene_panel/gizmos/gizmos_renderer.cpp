@@ -288,7 +288,7 @@ auto gizmos_renderer::draw_selection_mask_pass(rtti::context& ctx,
                     continue;
                 }
 
-                auto& current_lod_data = model_comp->get_lod_data_for_camera(&camera, gfx::get_render_frame());
+                auto& current_lod_data = model_comp->get_lod_data_for_camera(camera, gfx::get_render_frame());
 
                 auto lod = model.get_lod(current_lod_data.current_lod_index);
                 if(!lod)
@@ -304,7 +304,6 @@ auto gizmos_renderer::draw_selection_mask_pass(rtti::context& ctx,
                 }
 
                 const auto& submesh_transforms = model_comp->get_submesh_transforms();
-                const auto& bone_transforms = model_comp->get_bone_transforms();
                 const auto& skinning_transforms = model_comp->get_skinning_transforms();
 
                 model::submit_callbacks callbacks;
@@ -342,7 +341,6 @@ auto gizmos_renderer::draw_selection_mask_pass(rtti::context& ctx,
 
                 model.submit(world_transform,
                              submesh_transforms,
-                             bone_transforms,
                              skinning_transforms,
                              current_lod_data.current_lod_index,
                              callbacks,
@@ -412,7 +410,7 @@ void gizmos_renderer::draw_selection_wireframe_pass(rtti::context& ctx,
             continue;
         }
 
-        auto& lod_data = model_comp->get_lod_data_for_camera(&camera, gfx::get_render_frame());
+        auto& lod_data = model_comp->get_lod_data_for_camera(camera, gfx::get_render_frame());
         auto lod = mdl.get_lod(lod_data.current_lod_index);
         if(!lod)
         {

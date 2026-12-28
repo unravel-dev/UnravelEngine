@@ -259,7 +259,7 @@ the G-buffer never hold screen AO, and direct light takes none. Read
 - Edit or add a shader, deploy it into a running editor, refresh the committed binaries:
   [shader-change.md](shader-change.md).
 - Device capabilities, `--gfx-disable`, WebGL 2 and WebGPU, shader buffers: [gpu-features.md](gpu-features.md).
-- Render change tracking and shadow map caching: [change-tracking.md](change-tracking.md).
+- Render change tracking, the records models are culled and drawn from, shadow map caching: [change-tracking.md](change-tracking.md).
 - Foliage changes: [foliage.md](foliage.md).
 - GI changes: [gi.md](gi.md). Tracing rays, for GI or anything else: [ray-tracing.md](ray-tracing.md).
 - Skinned draws and palettes: [skinned-draws.md](skinned-draws.md). GPU memory paging: [gpu-paging.md](gpu-paging.md).
@@ -272,7 +272,7 @@ the G-buffer never hold screen AO, and direct light takes none. Read
 | Any shader | "eshader files"; compute shaders also "render feature shaders", "shader constant tables" |
 | Feature requirements, device caps | "render feature support", "render feature shaders", "feature limits" |
 | Render targets, `render_view` | "render view" |
-| Culling, batching, instancing | "render culling", "instanced draws", "skinning palettes" |
+| Culling, batching, instancing | "model culling", "model draw records", "render culling", "instanced draws", "skinning palettes" |
 | Material properties, change keys | "render change", "shadow caching", "material instances" |
 | Lights | "lights", "feature limits" |
 | Shadows | "shadow atlas", "shadow caching", "cascade placement", "render culling" |

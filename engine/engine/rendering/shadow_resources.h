@@ -7,6 +7,7 @@
 #include <engine/rendering/instanced_mesh_source.h>
 #include <engine/rendering/light.h>
 #include <engine/rendering/material_graph/graph_material_programs.h>
+#include <engine/rendering/model_render_records.h>
 
 #include <context/context.hpp>
 
@@ -138,8 +139,7 @@ struct individual_caster
     const shadow_visibility_data* element = nullptr;
     uint32_t lod_index = 0;
     uint8_t view_mask = 0;
-    /// Its skinned submeshes went to the skinned batches: only the others are drawn individually.
-    bool skinned_batched = false;
+    model_draw_ways ways;
 };
 
 /// What the maps of one light are about to draw. The lights take turns with the same lists, which keep their room.
@@ -156,6 +156,8 @@ struct gathered_casters
     std::vector<instanced_run_list> runs;
     std::vector<individual_caster> individuals;
     std::vector<geometry_caster> geometry;
+    /// The casters the maps take that some view sees, by their places in the light's list.
+    std::vector<uint32_t> taken;
 };
 
 /// Which lights of a run cast shadows, in view or not.

@@ -6,6 +6,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
+#include <engine/rendering/submesh_pose_writer.h>
 
 #include <base/hash.hpp>
 
@@ -32,6 +33,20 @@ std::atomic<uint64_t> last_morph_weights_version{0};
 
 /// Last skinning pose stamp handed out, unique across components: one stamp is one set of palettes.
 std::atomic<uint64_t> last_skinning_pose_stamp{0};
+
+/// The entry of @p weights for the target @p name, or their count without one. Entry @p expected is looked at first.
+auto find_morph_weight_entry(const std::vector<morph_weight>& weights, hpp::string_view name, size_t expected = 0) -> size_t
+{
+    const auto is_named = [name](const morph_weight& entry)
+    {
+        return name == hpp::string_view(entry.name);
+    };
+    if(expected < weights.size() && is_named(weights[expected]))
+    {
+        return expected;
+    }
+    return size_t(std::find_if(weights.begin(), weights.end(), is_named) - weights.begin());
+}
 
 /// Marks a name without namespace that several armature nodes share.
 constexpr size_t AMBIGUOUS_ARMATURE_INDEX = std::numeric_limits<size_t>::max();
@@ -312,35 +327,23 @@ constexpr uint8_t pose_dirty_id = dirty_ids::model_pose;
 /// The owner's slot for the same refresh (submeshes the owner places directly).
 constexpr uint8_t owner_pose_dirty_id = dirty_ids::model_owner_pose;
 
-using submesh_mapping = decltype(submesh_pose_mat4::submesh_to_transform_indices);
-
-/// Exact equality of two submesh-to-transform maps: the same transform indices with the same flags.
-auto is_same_mapping(const submesh_mapping& lhs, const submesh_mapping& rhs) -> bool
+/// What get_transforms_for_entities did.
+struct pose_refresh
 {
-    if(lhs.size() != rhs.size())
-    {
-        return false;
-    }
-    const auto is_same_entry = [](const submesh_pose_mat4::transform_index& a, const submesh_pose_mat4::transform_index& b)
-    {
-        return a.index == b.index && a.active == b.active && a.casts_shadow == b.casts_shadow;
-    };
-    for(size_t i = 0; i < lhs.size(); ++i)
-    {
-        if(!std::equal(lhs[i].begin(), lhs[i].end(), rhs[i].begin(), rhs[i].end(), is_same_entry))
-        {
-            return false;
-        }
-    }
-    return true;
-}
+    /// The outputs were written again: a node changed, or the refresh was forced.
+    bool is_refreshed{false};
+    /// A bone or a submesh is placed elsewhere than it was, or another set of places is drawn. A refresh into the same
+    /// pose leaves it false: animation writes its pose and an IK pass writes the same final one back every frame, and
+    /// setting the same model again forces a refresh.
+    bool is_changed{false};
+};
 
 /**
  * Refreshes the pose outputs from the armature entities in a single change-driven walk.
  *
  * Pass 1 resolves each entity's transform_component once into a scratch list while OR-ing
  * the model_pose dirty bits (and the owner's model_owner_pose bit). When nothing is dirty
- * (and @p force is false) the function returns false WITHOUT touching any output - the
+ * (and @p force is false) the function returns WITHOUT touching any output - the
  * cached poses/proxies are still valid. Pass 2 reuses the resolved pointers (no second
  * transform lookup) to rebuild the outputs and clears the consumed dirty bits.
  *
@@ -351,20 +354,16 @@ auto is_same_mapping(const submesh_mapping& lhs, const submesh_mapping& rhs) -> 
  * back to "intersect".
  *
  * @param owner_transform The model entity's own transform, or null.
- * @param is_pose_changed Set when the rebuild placed a bone or submesh node elsewhere, or mapped the submeshes
- *        differently, than the outputs it replaced. A rebuild of the same pose leaves it false, forced or not:
- *        animation writes its pose and an IK pass writes the same final one back every frame, and setting the same
- *        model again forces a refresh.
- * @return True when a rebuild ran, false when everything was clean and outputs were kept.
+ * @param prev_submesh_transforms The matrices @p submesh_pose had last frame (submesh_pose_writer).
  */
 auto get_transforms_for_entities(const std::vector<entt::handle>& entities,
                                  transform_component* owner_transform,
                                  const mesh& render_mesh,
                                  submesh_pose_mat4& submesh_pose,
+                                 std::vector<math::mat4>& prev_submesh_transforms,
                                  pose_mat4& bone_pose,
                                  submesh_render_proxies& proxies,
-                                 bool force,
-                                 bool& is_pose_changed) -> bool
+                                 bool force) -> pose_refresh
 {
     // Reused per pool-thread; update_armature runs one task per model with no interleaving.
     thread_local std::vector<transform_component*> transform_scratch;
@@ -382,23 +381,19 @@ auto get_transforms_for_entities(const std::vector<entt::handle>& entities,
 
     if(!any_dirty)
     {
-        return false;
+        return {};
     }
 
     const size_t submesh_count = render_mesh.get_submeshes_count(0);
     const size_t bone_count = render_mesh.get_skin_bind_data().get_bones().size();
     const auto& submeshes = render_mesh.get_submeshes(0);
 
-    // The outputs being replaced, to compare the rebuild with. Swapped, not copied: the scratch and the pose trade
-    // their storage.
-    thread_local std::vector<math::mat4> previous_transforms;
-    thread_local submesh_mapping previous_mapping;
-    std::swap(previous_transforms, submesh_pose.transforms);
-    std::swap(previous_mapping, submesh_pose.submesh_to_transform_indices);
-    is_pose_changed = bone_pose.transforms.size() != bone_count;
+    pose_refresh refresh;
+    refresh.is_refreshed = true;
+    refresh.is_changed = bone_pose.transforms.size() != bone_count;
 
-    submesh_pose.clear();
-    submesh_pose.reserve(submesh_count);
+    thread_local submesh_pose_writer writer;
+    writer.begin(submesh_pose, prev_submesh_transforms, submesh_count);
     bone_pose.transforms.resize(bone_count);
     proxies.begin_refresh(submesh_count);
 
@@ -427,17 +422,19 @@ auto get_transforms_for_entities(const std::vector<entt::handle>& entities,
 
             // Add the transform once; each submesh entry maps to it with its
             // own per-instance flags.
-            const uint32_t trans_index = submesh_pose.add_transform(transform_matrix);
+            const uint32_t trans_index = writer.add_transform(transform_matrix);
             const bool is_mirrored = math::is_mirrored(transform_matrix);
 
             for(const auto& entry : submesh_comp->entries)
             {
                 const uint32_t submesh_index = entry.submesh_index;
-                submesh_pose.map_submesh(submesh_index,
-                                         trans_index,
-                                         node_active && entry.enabled,
-                                         entry.casts_shadow,
-                                         is_mirrored);
+                if(submesh_index >= submesh_count)
+                {
+                    // The nodes name a submesh a mesh that reloaded no longer has.
+                    continue;
+                }
+                writer.map_submesh(submesh_index,
+                                   {trans_index, node_active && entry.enabled, entry.casts_shadow, is_mirrored});
 
                 // Cache the world-space bounds for this instance so culling
                 // and per-submesh LOD become cheap AABB tests. Alignment with
@@ -450,7 +447,7 @@ auto get_transforms_for_entities(const std::vector<entt::handle>& entities,
                 // bounds come from skinned_bounds in update_armature instead;
                 // an unpopulated record keeps the instance list aligned.
                 math::bbox world_bounds{};
-                const auto* sm = submesh_index < submeshes.size() ? submeshes[submesh_index] : nullptr;
+                const auto* sm = submeshes[submesh_index];
                 if(sm != nullptr && !sm->skinned && sm->bbox.is_populated())
                 {
                     world_bounds = math::bbox::mul(sm->bbox, transform_global);
@@ -464,19 +461,13 @@ auto get_transforms_for_entities(const std::vector<entt::handle>& entities,
             auto bone_index = bone_comp->bone_index;
             if(bone_index < bone_pose.transforms.size())
             {
-                is_pose_changed = is_pose_changed || bone_pose.transforms[bone_index] != transform_matrix;
+                refresh.is_changed = refresh.is_changed || bone_pose.transforms[bone_index] != transform_matrix;
                 bone_pose.transforms[bone_index] = transform_matrix;
             }
         }
     }
-    is_pose_changed = is_pose_changed || submesh_pose.transforms != previous_transforms ||
-                      !is_same_mapping(submesh_pose.submesh_to_transform_indices, previous_mapping);
-    if(!is_pose_changed)
-    {
-        // Equal contents: keep the previous storage, so the matrices stay at the addresses the draws were collected
-        // from (shadow map caching hashes them).
-        std::swap(previous_transforms, submesh_pose.transforms);
-    }
+    writer.finish();
+    refresh.is_changed = refresh.is_changed || writer.is_changed();
 
     // Owner-placed submeshes: the box the submit paths' fallback instance actually covers.
     if(owner_transform != nullptr)
@@ -500,7 +491,7 @@ auto get_transforms_for_entities(const std::vector<entt::handle>& entities,
         }
     }
 
-    return true;
+    return refresh;
 }
 
 /// Builds again the skinning matrices of @p palette's bones that @p moved_bones flags, in @p matrices, and lists their
@@ -639,16 +630,15 @@ auto model_component::refresh_armature_pose(const mesh& render_mesh) -> bool
     // pass over the armature entities (the transform lookup is done once and reused).
     // When nothing changed and nothing forced a refresh, outputs are left untouched and
     // we early-out - visible idle models cost a single pointer+bit scan.
-    bool is_pose_changed = false;
-    const bool refreshed = get_transforms_for_entities(armature_entities,
-                                                       owner_transform,
-                                                       render_mesh,
-                                                       submesh_pose_,
-                                                       bone_pose_,
-                                                       render_proxies_,
-                                                       pose_dirty_,
-                                                       is_pose_changed);
-    if(!refreshed)
+    const auto refresh = get_transforms_for_entities(armature_entities,
+                                                     owner_transform,
+                                                     render_mesh,
+                                                     submesh_pose_,
+                                                     prev_submesh_transforms_,
+                                                     bone_pose_,
+                                                     render_proxies_,
+                                                     pose_dirty_);
+    if(!refresh.is_refreshed)
     {
         // Nothing changed since the last full refresh, so proxies flagged stale while
         // off-screen turned out to be valid after all.
@@ -657,6 +647,7 @@ auto model_component::refresh_armature_pose(const mesh& render_mesh) -> bool
     }
     pose_dirty_ = false;
     render_proxies_stale_ = false;
+    bool is_pose_changed = refresh.is_changed;
     // An override's bones that moved, one flag per bone; the bone count is unchanged when nothing else changed the pose.
     thread_local std::vector<uint8_t> moved_bones;
     const bool tracks_moved_bones = pose_override_ && !is_pose_changed;
@@ -900,22 +891,25 @@ void model_component::settle_previous_armature()
 
 void model_component::update_world_bounds(const math::transform& world_transform)
 {
-    has_morph_targets_ = false;
-    const auto& lod = get_drawn_model().get_lod(0);
-    if(!lod)
+    bool has_mesh = false;
+    if(const auto& lod = get_drawn_model().get_lod(0))
     {
-        return;
-    }
-    // Read in place, waited for while it loads, as get() does.
-    lod.visit(
-        [&](mesh* loaded)
-        {
-            if(loaded != nullptr)
+        // Read in place, waited for while it loads, as get() does.
+        lod.visit(
+            [&](mesh* loaded)
             {
-                refresh_world_bounds(*loaded, world_transform);
-            }
-        },
-        true);
+                has_mesh = loaded != nullptr;
+                if(has_mesh)
+                {
+                    refresh_world_bounds(*loaded, world_transform);
+                }
+            },
+            true);
+    }
+    if(!has_mesh)
+    {
+        refresh_morph_state(nullptr);
+    }
 }
 
 void model_component::refresh_world_bounds(const mesh& render_mesh, const math::transform& world_transform)
@@ -925,7 +919,6 @@ void model_component::refresh_world_bounds(const mesh& render_mesh, const math::
     // asset finishing its load, or a material's offset. None of those touch the owner's
     // transform, so this is the only signal a bounds consumer gets.
     const auto previous_world_bounds = world_bounds_;
-    has_morph_targets_ = render_mesh.has_morph_targets();
     compute_world_bounds(render_mesh, world_transform);
     grow_world_bounds_by_offsets();
     grow_world_bounds_by_morphs(render_mesh, world_transform);
@@ -947,15 +940,15 @@ void model_component::grow_world_bounds_by_offsets()
 
 void model_component::grow_world_bounds_by_morphs(const mesh& render_mesh, const math::transform& world_transform)
 {
-    const float local_padding = find_morph_bounds_padding(render_mesh);
-    if(local_padding <= 0.0f)
+    refresh_morph_state(render_mesh.get_morph_targets());
+    if(morph_padding_local_ <= 0.0f)
     {
         morph_bounds_padding_ = 0.0f;
         return;
     }
     // The padding is a distance in the mesh's units: the transform's largest scale carries it into the world's.
     const math::vec3 scale = math::abs(world_transform.get_scale());
-    morph_bounds_padding_ = local_padding * std::max({scale.x, scale.y, scale.z});
+    morph_bounds_padding_ = morph_padding_local_ * std::max({scale.x, scale.y, scale.z});
     if(world_bounds_.is_populated())
     {
         world_bounds_.min -= math::vec3(morph_bounds_padding_);
@@ -963,27 +956,25 @@ void model_component::grow_world_bounds_by_morphs(const mesh& render_mesh, const
     }
 }
 
-auto model_component::find_morph_bounds_padding(const mesh& render_mesh) -> float
+void model_component::refresh_morph_state(const std::shared_ptr<const morph_target_data>& targets)
 {
-    const auto& targets = render_mesh.get_morph_targets();
-    if(!targets || targets->empty())
-    {
-        morph_padding_targets_.reset();
-        morph_padding_local_ = 0.0f;
-        return 0.0f;
-    }
     // Same control block: the same targets, even when a reload freed others at their address.
-    const bool same_targets = !morph_padding_targets_.owner_before(targets) && !targets.owner_before(morph_padding_targets_);
-    if(same_targets && morph_padding_version_ == morph_weights_version_)
+    const bool same_targets = !morph_state_targets_.owner_before(targets) && !targets.owner_before(morph_state_targets_);
+    if(same_targets && morph_state_version_ == morph_weights_version_)
     {
-        return morph_padding_local_;
+        return;
     }
-    std::vector<float> weights;
-    resolve_morph_weights(*targets, weights);
-    morph_padding_local_ = get_morph_bounds_padding(*targets, weights);
-    morph_padding_targets_ = targets;
-    morph_padding_version_ = morph_weights_version_;
-    return morph_padding_local_;
+    morph_state_targets_ = targets;
+    morph_state_version_ = morph_weights_version_;
+    morph_padding_local_ = 0.0f;
+    is_morphed_ = false;
+    if(targets && !targets->morphed_vertices.empty())
+    {
+        thread_local std::vector<float> weights;
+        resolve_morph_weights(*targets, weights);
+        morph_padding_local_ = get_morph_bounds_padding(*targets, weights);
+        is_morphed_ = std::any_of(weights.begin(), weights.end(), is_active_morph_weight);
+    }
 }
 
 auto model_component::find_offset_bounds_padding() const -> float
@@ -1231,7 +1222,8 @@ void model_component::on_create_component(entt::registry& r, entt::entity e)
     // Nor with the source's motion: its previous matrices are where the source was.
     component.velocity_initialized_ = false;
     component.has_motion_ = false;
-    component.prev_submesh_pose_.clear();
+    component.prev_submesh_transforms_.clear();
+    component.prev_submesh_transforms_version_ = 0;
     component.clear_prev_skinning_pose();
     // Nor with the source's deform streams: the pass gives the copy its own.
     component.morph_deform_ = {};
@@ -1255,12 +1247,18 @@ void bump_shadow_caster_revision(entt::registry& registry, entt::entity /*entity
     }
 }
 
+auto get_shadow_caster_revision(const entt::registry& registry) -> uint64_t
+{
+    const auto* revision = registry.ctx().find<shadow_caster_revision>();
+    return revision != nullptr ? revision->value : 0;
+}
+
 void model_component::touch(render_change::mask reasons)
 {
     render_dirty_.set();
     pending_changes_ |= reasons;
-    // Membership of the caster set can change here (enabled / static / casts_shadow / a
-    // different model), and the walk cannot tell a model that LEFT the set from one that was
+    // What the views and the lights cull it by can change here (enabled / static / casts_shadow /
+    // a different model), and the walk cannot tell a model that LEFT a set from one that was
     // never in it.
     auto owner = get_owner();
     if(owner)
@@ -1345,71 +1343,58 @@ auto model_component::get_morph_weights() const -> const std::vector<morph_weigh
 
 void model_component::set_morph_weights(const std::vector<morph_weight>& weights)
 {
-    const auto is_finite = [](const morph_weight& entry)
+    std::vector<morph_weight> kept;
+    kept.reserve(weights.size());
+    for(const auto& entry : weights)
     {
-        return std::isfinite(entry.weight);
-    };
-    if(!std::all_of(weights.begin(), weights.end(), is_finite))
-    {
-        std::vector<morph_weight> finite;
-        std::copy_if(weights.begin(), weights.end(), std::back_inserter(finite), is_finite);
-        set_morph_weights(finite);
-        return;
+        if(std::isfinite(entry.weight) && find_morph_weight_entry(kept, entry.name) == kept.size())
+        {
+            kept.push_back(entry);
+        }
     }
-    if(weights == morph_weights_)
+    if(kept != morph_weights_)
     {
-        return;
+        morph_weights_ = std::move(kept);
+        on_morph_weights_changed();
     }
-    morph_weights_ = weights;
-    on_morph_weights_changed();
 }
 
 auto model_component::find_morph_weight(hpp::string_view name) const -> hpp::optional<float>
 {
-    for(const auto& entry : morph_weights_)
-    {
-        if(name == hpp::string_view(entry.name))
-        {
-            return entry.weight;
-        }
-    }
-    return hpp::nullopt;
+    const size_t entry = find_morph_weight_entry(morph_weights_, name);
+    return entry < morph_weights_.size() ? hpp::optional<float>(morph_weights_[entry].weight) : hpp::nullopt;
 }
 
 void model_component::set_morph_weight(hpp::string_view name, float weight)
 {
-    if(!std::isfinite(weight))
+    if(std::isfinite(weight))
     {
-        return;
+        set_morph_weight_entry(name, weight, 0);
     }
-    for(auto& entry : morph_weights_)
+}
+
+auto model_component::set_morph_weight_entry(hpp::string_view name, float weight, size_t expected) -> size_t
+{
+    const size_t entry = find_morph_weight_entry(morph_weights_, name, expected);
+    if(entry == morph_weights_.size())
     {
-        if(name == hpp::string_view(entry.name))
-        {
-            if(entry.weight == weight)
-            {
-                return;
-            }
-            entry.weight = weight;
-            on_morph_weights_changed();
-            return;
-        }
+        morph_weights_.push_back({std::string(name.data(), name.size()), weight});
+        on_morph_weights_changed();
     }
-    morph_weights_.push_back({std::string(name.data(), name.size()), weight});
-    on_morph_weights_changed();
+    else if(morph_weights_[entry].weight != weight)
+    {
+        morph_weights_[entry].weight = weight;
+        on_morph_weights_changed();
+    }
+    return entry;
 }
 
 void model_component::clear_morph_weight(hpp::string_view name)
 {
-    const auto found = std::find_if(morph_weights_.begin(),
-                                    morph_weights_.end(),
-                                    [name](const morph_weight& entry)
-                                    {
-                                        return name == hpp::string_view(entry.name);
-                                    });
-    if(found != morph_weights_.end())
+    const size_t entry = find_morph_weight_entry(morph_weights_, name);
+    if(entry < morph_weights_.size())
     {
-        morph_weights_.erase(found);
+        morph_weights_.erase(morph_weights_.begin() + ptrdiff_t(entry));
         on_morph_weights_changed();
     }
 }
@@ -1431,10 +1416,15 @@ auto model_component::get_morph_weights_version() const -> uint64_t
 void model_component::resolve_morph_weights(const morph_target_data& targets, std::vector<float>& weights) const
 {
     weights.resize(targets.targets.size());
+    // What sets many weights sets them in the targets' order: each is expected after the one before.
+    size_t expected = 0;
     for(size_t i = 0; i < targets.targets.size(); ++i)
     {
-        const auto set = find_morph_weight(targets.targets[i].name);
-        weights[i] = set ? *set : targets.targets[i].default_weight;
+        const auto& target = targets.targets[i];
+        const size_t entry = find_morph_weight_entry(morph_weights_, target.name, expected);
+        const bool is_set = entry < morph_weights_.size();
+        weights[i] = is_set ? morph_weights_[entry].weight : target.default_weight;
+        expected = is_set ? entry + 1 : expected;
     }
 }
 
@@ -1462,9 +1452,13 @@ void model_component::apply_morph_curves(const std::vector<animation_curve_value
         }
     }
     std::sort(keyed.begin(), keyed.end());
+    size_t expected = 0;
     for(const auto& [target, value] : keyed)
     {
-        set_morph_weight(targets.targets[target].name, value);
+        if(std::isfinite(value))
+        {
+            expected = set_morph_weight_entry(targets.targets[target].name, value, expected) + 1;
+        }
     }
 }
 
@@ -1481,7 +1475,7 @@ auto model_component::get_morph_targets() const -> std::shared_ptr<const morph_t
 
 auto model_component::get_morph_deform_binding() const -> const morph_deform_binding*
 {
-    return bgfx::isValid(morph_deform_.current) ? &morph_deform_ : nullptr;
+    return bgfx::isValid(morph_deform_.current.buffer) ? &morph_deform_ : nullptr;
 }
 
 void model_component::set_morph_deform_binding(const morph_deform_binding& binding)
@@ -1491,7 +1485,7 @@ void model_component::set_morph_deform_binding(const morph_deform_binding& bindi
 
 auto model_component::needs_morph_deform() const noexcept -> bool
 {
-    return has_morph_targets_ || get_morph_deform_binding() != nullptr;
+    return is_morphed_ || get_morph_deform_binding() != nullptr;
 }
 
 void model_component::on_morph_weights_changed()
@@ -1737,11 +1731,6 @@ void model_component::update_material_instances()
     }
 }
 
-auto model_component::get_bone_transforms() const -> const pose_mat4&
-{
-    return bone_pose_;
-}
-
 auto model_component::get_skinning_transforms() const -> const std::vector<pose_mat4>&
 {
     return skinning_pose_;
@@ -1791,8 +1780,12 @@ void model_component::record_velocity_state(uint32_t frame, const math::mat4& cu
     // update_armature runs after this promotion, so a plain copy is the correct prev snapshot.
     prev_world_ = first ? current_world : recorded_world_;
     recorded_world_ = current_world;
-    prev_submesh_pose_ = submesh_pose_;
-    // The palettes are copied only after they changed: a model at rest keeps the copy it has.
+    // The poses are copied only after they changed: a model at rest keeps the copies it has.
+    if(prev_submesh_transforms_version_ != render_proxies_.version)
+    {
+        prev_submesh_transforms_ = submesh_pose_.transforms;
+        prev_submesh_transforms_version_ = render_proxies_.version;
+    }
     if(prev_skinning_pose_stamp_ != skinning_pose_stamp_)
     {
         prev_skinning_pose_ = skinning_pose_;
@@ -1902,9 +1895,9 @@ auto model_component::get_prev_world_transform() const -> const math::mat4&
     return prev_world_;
 }
 
-auto model_component::get_prev_submesh_transforms() const -> const submesh_pose_mat4&
+auto model_component::get_prev_submesh_transforms() const -> const std::vector<math::mat4>&
 {
-    return prev_submesh_pose_;
+    return prev_submesh_transforms_;
 }
 
 auto model_component::get_prev_skinning_transforms() const -> const std::vector<pose_mat4>&
@@ -1917,17 +1910,18 @@ auto model_component::get_render_proxies() const -> const submesh_render_proxies
     return render_proxies_;
 }
 
+auto model_component::find_current_proxies() const -> const submesh_render_proxies*
+{
+    const bool is_grown = offset_bounds_padding_ > 0.0f || morph_bounds_padding_ > 0.0f;
+    return render_proxies_stale_ || is_grown ? nullptr : &render_proxies_;
+}
+
 auto model_component::get_submit_extras(bool shadow_pass) const -> model_submit_extras
 {
     model_submit_extras extras;
-    // Proxies flagged stale (pose refresh skipped while off-screen and transforms may have
-    // changed) are withheld: submit paths treat missing cached bounds as "draw
-    // conservatively", which only costs extra draws on the re-entry frame. The next
-    // update_armature runs a full refresh and clears the flag.
-    // Withheld too while the materials' offsets or the morph weights grow the model's box: the submeshes' own boxes do
-    // not grow.
-    const bool is_grown = offset_bounds_padding_ > 0.0f || morph_bounds_padding_ > 0.0f;
-    extras.proxies = render_proxies_stale_ || is_grown ? nullptr : &render_proxies_;
+    // Without current boxes the submit paths draw conservatively, which only costs extra draws on the frame a model
+    // comes back into view: the next update_armature refreshes them.
+    extras.proxies = find_current_proxies();
     extras.shadow_pass = shadow_pass;
     extras.owner = get_owner();
     extras.skinning_pose_stamp = skinning_pose_stamp_;
@@ -2034,21 +2028,30 @@ auto model_component::get_armature_by_index(size_t index) const -> entt::handle
     return armature_entities_[index];
 }
 
-auto model_component::get_lod_data_for_camera(const camera* cam, uint64_t current_frame) -> lod_data&
+auto model_component::get_view_lod_state(const camera& cam, uint64_t frame) -> per_camera_lod_state&
 {
-    if(!cam)
+    auto& state = per_camera_lod_data_[reinterpret_cast<uintptr_t>(&cam)];
+    state.last_access_frame = frame;
+    return state;
+}
+
+auto model_component::get_lod_data_for_camera(const camera& cam, uint64_t current_frame) -> lod_data&
+{
+    return get_view_lod_state(cam, current_frame).data;
+}
+
+auto model_component::update_view_lod(const camera& cam, uint64_t frame, float dt) -> const lod_data*
+{
+    // Few enough that the level barely moved meanwhile, and enough for a view that does not render every frame.
+    constexpr uint64_t MAX_FRAMES_OUT_OF_VIEW = 8;
+    auto& state = get_view_lod_state(cam, frame);
+    const bool was_in_view = state.last_drawn_frame && frame - *state.last_drawn_frame <= MAX_FRAMES_OUT_OF_VIEW;
+    if(!get_drawn_model().calculate_lod_data(state.data, world_bounds_, cam, dt, was_in_view))
     {
-        static thread_local lod_data empty_lod_data;
-        return empty_lod_data;
+        return nullptr;
     }
-    const auto unique_id = reinterpret_cast<uintptr_t>(cam);
-    // Get or create entry for this view
-    auto& camera_state = per_camera_lod_data_[unique_id];
-    
-    // Update last access frame
-    camera_state.last_access_frame = current_frame;
-    
-    return camera_state.data;
+    state.last_drawn_frame = frame;
+    return &state.data;
 }
 
 void model_component::cleanup_stale_lod_data(uint64_t current_frame, uint64_t max_frames_inactive)

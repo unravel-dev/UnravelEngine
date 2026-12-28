@@ -98,6 +98,52 @@ void batch_collector_t<Key>::collect_renderable(const Key& key, const math::mat4
 }
 
 template<typename Key>
+auto batch_collector_t<Key>::get_key_hash(const key_view& key) -> size_t
+{
+    return batch_collector_detail::mix_hash(key.hash());
+}
+
+template<typename Key>
+auto batch_collector_t<Key>::find_batch(const key_view& key, size_t key_hash) -> batch_group_t<Key>*
+{
+    if(group_count_ == 0)
+    {
+        return nullptr;
+    }
+    const uint32_t group_index = buckets_[find_bucket(key, key_hash)];
+    return group_index != EMPTY_BUCKET ? &groups_[group_index] : nullptr;
+}
+
+template<typename Key>
+template<typename MakeKey>
+auto batch_collector_t<Key>::find_or_add_batch(const key_view& key, size_t key_hash, MakeKey&& make_key) -> batch_group_t<Key>*
+{
+    if(auto* batch = find_batch(key, key_hash); batch != nullptr)
+    {
+        return batch;
+    }
+    const Key made = make_key();
+    return made.is_valid() ? &get_or_create_batch_group(made) : nullptr;
+}
+
+template<typename Key>
+auto batch_collector_t<Key>::find_bucket(const key_view& key, size_t key_hash) const -> size_t
+{
+    const size_t mask = buckets_.size() - 1;
+    size_t bucket = key_hash & mask;
+    while(buckets_[bucket] != EMPTY_BUCKET)
+    {
+        const auto& group = groups_[buckets_[bucket]];
+        if(group.key_hash == key_hash && group.key.view() == key)
+        {
+            break;
+        }
+        bucket = (bucket + 1) & mask;
+    }
+    return bucket;
+}
+
+template<typename Key>
 void batch_collector_t<Key>::prepare_batches(const submit_context& context)
 {
     if(group_count_ == 0)
@@ -323,17 +369,12 @@ auto batch_collector_t<Key>::get_or_create_batch_group(const Key& key) -> batch_
     {
         grow_buckets();
     }
-    const size_t key_hash = batch_collector_detail::mix_hash(key.hash());
-    const size_t mask = buckets_.size() - 1;
-    size_t bucket = key_hash & mask;
-    while(buckets_[bucket] != EMPTY_BUCKET)
+    const auto view = key.view();
+    const size_t key_hash = get_key_hash(view);
+    const size_t bucket = find_bucket(view, key_hash);
+    if(buckets_[bucket] != EMPTY_BUCKET)
     {
-        auto& group = groups_[buckets_[bucket]];
-        if(group.key_hash == key_hash && group.key == key)
-        {
-            return group;
-        }
-        bucket = (bucket + 1) & mask;
+        return groups_[buckets_[bucket]];
     }
     // A new group: the slots may move now, and the prepared list would miss it anyway.
     prepared_batches_.clear();

@@ -18,9 +18,11 @@ namespace unravel
 class material;
 
 /**
- * @brief Counts changes to the SET of shadow casters that the per-frame model walk cannot
- * observe: a model or an activation appearing or disappearing, or a model that stopped being
- * a caster (the walk cannot tell one that LEFT the set from one that was never in it).
+ * @brief Counts changes to the SET of models, and to the edits of them, that the per-frame
+ * model walk cannot observe: a model or an activation appearing or disappearing, or a model
+ * edited after the walk (model_component::touch). The cached caster lists and the records the
+ * views cull from (model_render_records) both hang on it, so it moves for every model, one that
+ * casts no shadow included.
  *
  * Lives in the registry context, so it dies with the scene - no global table, nothing to
  * prune. Consumers cache the value they last built from and rebuild when it differs.
@@ -34,6 +36,9 @@ struct shadow_caster_revision
 /// sink (which is why the entity is unused); also called directly when a model's caster flags
 /// change. Deliberately NOT overloaded: an overload set cannot be named in a sink connect<>.
 void bump_shadow_caster_revision(entt::registry& registry, entt::entity entity);
+
+/// The value of @p registry's shadow_caster_revision; 0 for a registry without one.
+auto get_shadow_caster_revision(const entt::registry& registry) -> uint64_t;
 
 /**
  * @brief The surfaces GI keeps for a model drawn by a pose override, in place of the drawn model's: submeshes of a mesh
@@ -87,7 +92,7 @@ public:
 
     /**
      * @brief Marks every consumer of this model's render state dirty, bumps the scene's
-     * shadow_caster_revision because the caster SET may have changed, and records @p reasons
+     * shadow_caster_revision because what it is culled by may have changed, and records @p reasons
      * (render_change aspects) for the next update_change_stamps.
      *
      * Hides basic_component::touch(), which is an empty function, so the flag setters that
@@ -144,7 +149,7 @@ public:
 
     /// The morph target weights the model sets, by target name. Scene data: saved, overridden in prefabs by name.
     auto get_morph_weights() const -> const std::vector<morph_weight>&;
-    /// Replaces them; an entry whose weight is not a finite number is left out.
+    /// Replaces them; an entry whose weight is not a finite number is left out, and so is a name listed before.
     void set_morph_weights(const std::vector<morph_weight>& weights);
 
     /// The weight the model sets for the target @p name, or nullopt when it keeps the mesh's default.
@@ -184,7 +189,7 @@ public:
     auto get_morph_deform_binding() const -> const morph_deform_binding*;
     /// Set by the morph deform pass, which owns the streams; an empty binding draws the mesh at rest.
     void set_morph_deform_binding(const morph_deform_binding& binding);
-    /// Whether the morph deform pass has anything to do for the model this frame: its mesh has morph targets, as
+    /// Whether the morph deform pass has anything to do for the model this frame: its weights move its mesh, as
     /// update_world_bounds last found, or its draws still read streams.
     auto needs_morph_deform() const noexcept -> bool;
 
@@ -305,12 +310,6 @@ public:
      * model::update_material_instances); the model system calls it once a frame.
      */
     void update_material_instances();
-
-    /**
-     * @brief Gets the bone transforms.
-     * @return A constant reference to the vector of bone transforms.
-     */
-    auto get_bone_transforms() const -> const pose_mat4&;
 
     /**
      * @brief Gets the submesh transforms.
@@ -495,6 +494,11 @@ public:
      */
     auto get_render_proxies() const -> const submesh_render_proxies&;
 
+    /// The render proxies while their boxes hold what they are of: null while they are out of date (the pose refresh is
+    /// skipped off-screen) and while the materials' offsets or the morph weights grow the model's box, which leaves the
+    /// submeshes' own as they are.
+    auto find_current_proxies() const -> const submesh_render_proxies*;
+
     /**
      * @brief Convenience: builds the submit extras referencing the retained proxy data.
      * @param shadow_pass True when the submit target is a shadow pass.
@@ -545,7 +549,8 @@ public:
     /// When each render_change aspect of this model last changed; render_interest says what a system reads.
     auto get_change_stamps() const noexcept -> const render_change_stamps&;
     auto get_prev_world_transform() const -> const math::mat4&;
-    auto get_prev_submesh_transforms() const -> const submesh_pose_mat4&;
+    /// Last frame's submesh_pose_mat4::transforms of get_submesh_transforms (submesh_pose_mat4::get_previous_transform).
+    auto get_prev_submesh_transforms() const -> const std::vector<math::mat4>&;
     auto get_prev_skinning_transforms() const -> const std::vector<pose_mat4>&;
 
     auto is_skinned() const -> bool;
@@ -568,7 +573,16 @@ public:
      * @param current_frame Current render frame number for tracking access.
      * @return Reference to the LOD data for this view.
      */
-    auto get_lod_data_for_camera(const camera* cam, uint64_t current_frame) -> lod_data&;
+    auto get_lod_data_for_camera(const camera& cam, uint64_t current_frame) -> lod_data&;
+
+    /**
+     * @brief Picks the level of detail the model draws in @p cam's view, which its bounds are in this frame.
+     *
+     * Asked only for the models in a view: one that comes into it takes its level at once, since nobody saw the one it
+     * had, and only a model that was there lately fades to another (model::get_lod_transition_time).
+     * @return The view's LOD data, or null when the model does not draw there (model::calculate_lod_data).
+     */
+    auto update_view_lod(const camera& cam, uint64_t frame, float dt) -> const lod_data*;
     
     /**
      * @brief Cleans up stale per-view LOD data entries that haven't been accessed recently.
@@ -619,9 +633,9 @@ private:
     /// Grows world_bounds_ by how far the active morph target weights move a vertex of @p render_mesh at most.
     void grow_world_bounds_by_morphs(const mesh& render_mesh, const math::transform& world_transform);
 
-    /// get_morph_bounds_padding of the model's weights on @p render_mesh's targets, in the mesh's units: computed again
-    /// only when the weights or the targets change.
-    auto find_morph_bounds_padding(const mesh& render_mesh) -> float;
+    /// Works out what the weights do to a mesh with @p targets (none without a mesh): morph_padding_local_ and is_morphed_,
+    /// again only when the weights or the targets change.
+    void refresh_morph_state(const std::shared_ptr<const morph_target_data>& targets);
 
     /// Ends a pending rebuild: the previous mesh's nodes the current armature does not bind
     /// again become stale.
@@ -660,6 +674,9 @@ private:
     uint64_t morph_weights_version_ = 0;
     /// See get_morph_deform_binding. Not owned: the morph deform pass releases the streams.
     morph_deform_binding morph_deform_{};
+    /// Sets the weight of the target @p name, which must be finite, looking at entry @p expected of the weights first.
+    /// @return Its entry.
+    auto set_morph_weight_entry(hpp::string_view name, float weight, size_t expected) -> size_t;
     /// Records a weight change: a new version and a pose change for the systems that cache the model's shape.
     void on_morph_weights_changed();
 
@@ -751,12 +768,12 @@ private:
     /// What world_bounds_ grew by for the active morph weights, in world units: while above zero, submeshes are culled
     /// by that box alone, as their own boxes hold each target alone at weight 1.
     float morph_bounds_padding_{};
-    /// find_morph_bounds_padding's last answer, in the mesh's units, and the targets and weights version it is for.
+    /// What refresh_morph_state last found: how far the weights move a vertex at most, in the mesh's units, and whether
+    /// they move any (needs_morph_deform); with the targets and the weights version it is for.
     float morph_padding_local_{};
-    std::weak_ptr<const morph_target_data> morph_padding_targets_;
-    uint64_t morph_padding_version_{0};
-    /// The mesh had morph targets at the last update_world_bounds; see needs_morph_deform.
-    bool has_morph_targets_{false};
+    bool is_morphed_{false};
+    std::weak_ptr<const morph_target_data> morph_state_targets_;
+    uint64_t morph_state_version_{0};
 
     /**
      * @brief Tight pose bounds (world pose union) captured in owner-local space at the last
@@ -820,16 +837,22 @@ private:
      */
     std::unordered_map<uintptr_t, per_camera_lod_state> per_camera_lod_data_;
 
+    /// The LOD state of @p cam's view, made at its first use, and marked as used in @p frame.
+    auto get_view_lod_state(const camera& cam, uint64_t frame) -> per_camera_lod_state&;
+
     /**
      * @brief Velocity (motion vector) state: what the PREVIOUS frame rendered with.
-     * prev_world_/prev_submesh_pose_ feed u_prev_world in the velocity pass and
+     * prev_world_/prev_submesh_transforms_ feed u_prev_world in the velocity pass and
      * prev_skinning_pose_ the previous bone palettes (skinning_palette_buffer); recorded_world_
      * is the two-slot staging for the world matrix (transforms are already this frame's value
      * at promotion time, unlike the pose caches).
      */
     math::mat4 prev_world_{1.0f};
     math::mat4 recorded_world_{1.0f};
-    submesh_pose_mat4 prev_submesh_pose_;
+    /// Empty once the submeshes name other transforms than last frame's.
+    std::vector<math::mat4> prev_submesh_transforms_;
+    /// The submesh_render_proxies::version of the pose they are of: they are copied again only once it differs.
+    uint64_t prev_submesh_transforms_version_{0};
     std::vector<pose_mat4> prev_skinning_pose_;
     /// The stamp of the palettes prev_skinning_pose_ holds: they are copied again only once the stamps differ.
     uint64_t prev_skinning_pose_stamp_{0};

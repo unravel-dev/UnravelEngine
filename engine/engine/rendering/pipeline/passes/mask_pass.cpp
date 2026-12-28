@@ -127,7 +127,6 @@ auto mask_pass::run(gfx::render_view& rview,
         };
         mdl.submit(transform_comp->get_transform_global(),
                    model_comp->get_submesh_transforms(),
-                   model_comp->get_bone_transforms(),
                    model_comp->get_skinning_transforms(),
                    element.lod_data.current_lod_index,
                    callbacks,

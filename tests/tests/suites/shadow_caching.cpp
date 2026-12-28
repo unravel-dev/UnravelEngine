@@ -16,25 +16,29 @@
  *   - a spot light's maps take one render pass, a point light's five, the sun's one a cascade, and maps that did not
  *     change none;
  *   - a spot or point light the frame has no render passes left for goes unshadowed instead of splitting the frame, and
- *     renders its maps once there are some.
+ *     renders its maps once there are some;
+ *   - the statistics count each caster of a light once: drawn or kept by its map, or culled.
  */
 
 #include "../tests.h"
+#include "scene_asset_fixture.h"
 
 #include <engine/assets/asset_manager.h>
+#include <engine/ecs/components/transform_component.h>
+#include <engine/ecs/scene.h>
 #include <engine/engine.h>
 #include <engine/meta/rendering/material_instance.hpp>
 #include <engine/meta/rendering/standard_material.hpp>
 #include <engine/rendering/camera.h>
 #include <engine/rendering/ecs/components/light_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
+#include <engine/rendering/ecs/systems/model_system.h>
 #include <engine/rendering/light.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/material_graph/standard_material.h>
 #include <engine/rendering/model.h>
 #include <engine/rendering/shadow.h>
-#include <engine/threading/threader.h>
 #include <graphics/graphics.h>
 #include <graphics/render_pass.h>
 
@@ -133,12 +137,13 @@ void test_change_stamps()
     comp.set_enabled(false);
     update(16, render_change::none);
     check(stamps.get_last_change(render_change::membership) == 16, "disabling stamps membership");
-    check(stamps.has_changed_within(render_interest::shadow_caster, 4, 19), "a change 3 frames ago is still settling");
-    check(!stamps.has_changed_within(render_interest::shadow_caster, 4, 20), "4 frames later it settled");
+    const uint64_t last_change = stamps.get_last_change(render_interest::shadow_caster);
+    check(is_settling(last_change, 4, 19), "a change 3 frames ago is still settling");
+    check(!is_settling(last_change, 4, 20), "4 frames later it settled");
     check(!stamps.has_changed_since(render_interest::shadow_caster, 16), "nothing changed since frame 16");
 }
 
-void test_material_reload_stamps(tpp::thread_pool& pool)
+void test_material_reload_stamps()
 {
     std::printf("a reloaded shared material stamps what shadows read\n");
     const auto shared = make_shared_material("reload");
@@ -156,14 +161,7 @@ void test_material_reload_stamps(tpp::thread_pool& pool)
     check(comp.get_change_stamps().get_last_change(render_interest::shadow_caster) == 10, "a steady model stamps nothing");
     // A reload loads a new object straight into its members: it counts as many edits as the object it replaces.
     const std::shared_ptr<material> reloaded = make_standard_material({});
-    auto handle = shared;
-    handle.set_internal_job(pool.schedule("shadow_caching_reload",
-                                          [reloaded]()
-                                          {
-                                              return reloaded;
-                                          })
-                                .share());
-    check(handle.get() == reloaded, "the handle holds the reloaded material");
+    reload_asset(shared, reloaded);
     update(12);
     check(comp.get_change_stamps().get_last_change(render_interest::shadow_caster) == 12,
           "a reloaded shared material stamps the shadow aspects");
@@ -250,7 +248,8 @@ auto render_empty_maps(shadow::shadowmap_generator& generator,
     cam.look_at(eye, eye + math::vec3(0.0f, 0.0f, 1.0f));
     generator.update(cam, l, math::transform{});
     const uint32_t first = gfx::render_pass::get_pass_count();
-    generator.generate_shadowmaps({}, cam);
+    model_render_records records;
+    generator.generate_shadowmaps({}, records, cam);
     return gfx::render_pass::get_pass_count() - first;
 }
 
@@ -372,6 +371,58 @@ void test_lights_past_the_last_passes_go_unshadowed()
     gfx::render_pass::reset();
 }
 
+void test_statistics_count_every_caster_once()
+{
+    std::printf("the statistics count the casters a light's map draws, keeps and leaves out\n");
+    gfx::render_pass::reset();
+    scene scn("shadow caster counts");
+    model cube;
+    cube.set_lod(publish_mesh("engine:/embedded/shadow_caching_test/caster", make_shape_data(mesh_shape_kind::cube)), 0);
+    cube.set_shared_material(make_shared_material("caster"), 0);
+    for(const auto& position : {math::vec3(0.0f, 0.0f, 3.0f), math::vec3(0.5f, 0.0f, 4.0f), math::vec3(0.0f, 0.0f, -3.0f)})
+    {
+        add_model_entity(scn, "Caster", position, cube);
+    }
+    model_system system;
+
+    const auto resources = std::make_shared<shadow::shadow_resources>();
+    shadow::shadowmap_generator lamp(resources);
+    // Shines along +z from the origin.
+    auto settings = make_shadow_light(light_type::spot);
+    settings.spot_data.set_range(20.0f);
+    camera cam;
+    cam.set_viewport_size({640, 360});
+    cam.look_at(math::vec3(0.0f, 0.0f, -8.0f), math::vec3(0.0f, 0.0f, 1.0f));
+    const auto render = [&]()
+    {
+        gfx::frame();
+        gfx::render_pass::reset();
+        system.on_frame_before_render(scn, frame_times{});
+        shadow::shadow_map_models_t casters;
+        rendering::pipeline::gather_shadow_casters(
+            scn,
+            layer_mask{layer_reserved::everything_layer},
+            [&](entt::handle entity, uint32_t slot, const model_cull_record& record)
+            {
+                casters.push_back({entity, record.world_bounds, nullptr, nullptr, slot});
+            });
+        rendering::pipeline_stats stats;
+        lamp.update(cam, settings, math::transform{});
+        lamp.generate_shadowmaps(casters, model_render_records::get_current(*scn.registry), cam, &stats);
+        stats.held_shadow_casters = lamp.count_held_casters(casters);
+        return stats;
+    };
+    const auto first = render();
+    check_eq(first.drawn_shadow_casters, 2u, "the map draws the two cubes in front of the light");
+    check_eq(first.held_shadow_casters, 2u, "and holds them, not the one behind it");
+    check_eq(first.get_kept_shadow_casters(), 0u, "none is from an earlier frame");
+    const auto kept = render();
+    check_eq(kept.shadow_maps_reused, 1u, "nothing changed: the map is kept");
+    check_eq(kept.drawn_shadow_casters, 0u, "so it draws none");
+    check(kept.held_shadow_casters == 2u && kept.get_kept_shadow_casters() == 2u, "but keeps both");
+    gfx::render_pass::reset();
+}
+
 void run_shadow_pass_cases()
 {
     bgfx::Init init;
@@ -386,6 +437,7 @@ void run_shadow_pass_cases()
     RUN_CASE(test_a_light_frees_maps_that_no_longer_fit());
     RUN_CASE(test_maps_take_the_passes_they_need());
     RUN_CASE(test_lights_past_the_last_passes_go_unshadowed());
+    RUN_CASE(test_statistics_count_every_caster_once());
     gfx::shutdown();
 }
 
@@ -394,7 +446,7 @@ void run_shadow_caching_suite(rtti::context& ctx)
     RUN_CASE(test_materials_revisions());
     RUN_CASE(test_change_stamps());
     RUN_CASE(test_model_swap_stamps());
-    RUN_CASE(test_material_reload_stamps(*ctx.get_cached<threader>().pool));
+    RUN_CASE(test_material_reload_stamps());
     RUN_CASE(test_cached_maps_epoch());
     run_shadow_pass_cases();
 }

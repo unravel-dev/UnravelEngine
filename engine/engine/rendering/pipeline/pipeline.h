@@ -77,6 +77,8 @@ struct material_draw;
 class gi_radiance_cache;
 class light_component;
 class particle_emitter_component;
+struct model_cull_record;
+class model_render_records;
 namespace shadow
 {
 class shadow_resources;
@@ -85,9 +87,12 @@ class shadowmap_generator;
 
 namespace rendering
 {
+/// A model in a view.
 struct visibility_data
 {
     entt::handle entity;
+    /// Its slot in the scene's model_render_records.
+    uint32_t slot;
     unravel::lod_data lod_data;
 };
 
@@ -95,16 +100,39 @@ using visibility_set_models_t = hpp::small_vector<visibility_data>;
 
 struct pipeline_stats
 {
+    /// Asks the views of the next frames for the counts that cost them time to make: the models and shadow casters their
+    /// culling kept and turned down, and the plants culled on the GPU, whose count comes back through a readback. What
+    /// shows statistics calls it every frame it shows them; the views make none otherwise.
+    static void request_view_counts();
+    /// Whether the views of this frame make those counts.
+    static auto are_view_counts_requested() -> bool;
+
     uint32_t drawn_models = 0;
     uint32_t drawn_static_submeshes = 0;
     uint32_t drawn_skinned_models = 0;
     uint32_t drawn_skinned_submeshes = 0;
-    uint32_t drawn_models_for_shadows = 0;
     uint32_t drawn_submeshes_for_shadows = 0;
-    uint32_t drawn_skinned_models_for_shadows = 0;
     uint32_t drawn_skinned_submeshes_for_shadows = 0;
 
+    /// The scene's models with something to draw, whichever pass draws them: those with a submesh in the camera's view,
+    /// and those culling turned down (out of the view, or too small in it). Then their submeshes, each once at the level
+    /// of detail in use. Counted on request (request_view_counts), for a camera's own view alone: not for the faces of
+    /// the reflection probes its run captures.
+    uint32_t visible_models = 0;
+    uint32_t culled_models = 0;
+    uint32_t visible_submeshes = 0;
+    uint32_t culled_submeshes = 0;
+    /// The models that cast shadows, once for each light whose shadow maps a view brought up to date: those drawn into
+    /// its maps this frame. Then, counted on request (request_view_counts), those its maps hold, drawn this frame or kept
+    /// from an earlier one, and those culling turned down.
+    uint32_t drawn_shadow_casters = 0;
+    uint32_t held_shadow_casters = 0;
+    uint32_t culled_shadow_casters = 0;
+
     uint32_t drawn_lights = 0;
+    /// Lights that shine and that a view left out: they reach nothing in it, are past their Max Draw Distance, or past
+    /// the view's budget of particle lights.
+    uint32_t culled_lights = 0;
     uint32_t drawn_lights_casting_shadows = 0;
     /// Shadow maps rendered and reused this frame (shadow map caching): a spot or point light's map counts once, each
     /// cascade of the sun once.
@@ -169,17 +197,23 @@ struct pipeline_stats
     uint32_t foliage_draws = 0;
     uint32_t visible_foliage_cells = 0;
     /// The triangles of the plants culled on the GPU that the camera views drew, read back a few frames late while the
-    /// statistics are shown (request_foliage_gpu_counts): the device's statistics count none for their indirect draws.
+    /// statistics are shown (request_view_counts): the device's statistics count none for their indirect draws.
     uint32_t drawn_foliage_gpu_triangles = 0;
 
     // Static mesh batching statistics
     batch_stats batching_stats;
 
+    /// The casters the shadow maps show as an earlier frame drew them.
+    auto get_kept_shadow_casters() const -> uint32_t
+    {
+        // What the maps hold is counted from the first request on, what they draw always.
+        return held_shadow_casters > drawn_shadow_casters ? held_shadow_casters - drawn_shadow_casters : 0;
+    }
+
     auto anything_drawn() const -> bool
     {
         return drawn_models > 0 || drawn_static_submeshes > 0 || drawn_skinned_models > 0 || drawn_skinned_submeshes > 0 ||
-               drawn_models_for_shadows > 0 || drawn_submeshes_for_shadows > 0 || drawn_skinned_models_for_shadows > 0 ||
-               drawn_skinned_submeshes_for_shadows > 0 || drawn_lights > 0 || drawn_lights_casting_shadows > 0 || drawn_particles > 0 ||
+               drawn_shadow_casters > 0 || drawn_submeshes_for_shadows > 0 || drawn_skinned_submeshes_for_shadows > 0 || drawn_lights > 0 || drawn_lights_casting_shadows > 0 || drawn_particles > 0 ||
                drawn_particles_batches > 0;
     }
     
@@ -417,25 +451,34 @@ public:
     static void apply_transparent_background(run_params& params);
 
     /**
-     * @brief Gathers visible models from the scene based on the given query.
+     * @brief Finds the scene's models that draw in a camera's view, with the level of detail each draws there.
      * @param scn The scene to gather models from.
-     * @param cam The camera used for visibility determination.
-     * @param query The visibility query flags.
-     * @param render_mask Render mask to filter entities by layers.
-     * @param dt The delta time.
-     * @param lod_data_callback The callback to call for each visible model.
-     * @param lod_reference_cam Optional camera used only for LOD selection when @p cam is null
-     *        (e.g. shadow gathering, which must not frustum-cull but benefits from
-     *        distance-appropriate LODs). The shadow LOD bias is applied on top.
-     * @return A vector of handles to the visible models.
+     * @param cam The camera of the view.
+     * @param query Which models to look for.
+     * @param render_mask The layers to look on.
+     * @param dt The time the levels' fades advance by.
+     * @param on_visible Called for each model of the view, in an order that holds from frame to frame, with its slot in
+     *        the scene's model_render_records.
+     * @param counts Takes how many models and submeshes the view keeps and turns down (pipeline_stats::visible_models
+     *        and the ones after it), which costs another walk over the models; null counts nothing.
      */
-    virtual void gather_visible_models(scene& scn,
-                                       const camera* cam,
-                                       visibility_flags query,
-                                       const layer_mask& render_mask,
-                                       delta_t dt,
-                                       const std::function<void(entt::handle entity, const lod_data& lod_data)>& lod_data_callback,
-                                       const camera* lod_reference_cam = nullptr);
+    void gather_visible_models(scene& scn,
+                               const camera& cam,
+                               visibility_flags query,
+                               const layer_mask& render_mask,
+                               delta_t dt,
+                               const std::function<void(entt::handle entity, uint32_t slot, const lod_data& lod_data)>& on_visible,
+                               pipeline_stats* counts = nullptr);
+
+    /**
+     * @brief Finds the scene's models that cast shadows, wherever they are.
+     * @param render_mask The layers to look on.
+     * @param on_caster Called for each of them with its slot in the scene's model_render_records and its record.
+     */
+    static void gather_shadow_casters(
+        scene& scn,
+        const layer_mask& render_mask,
+        const std::function<void(entt::handle entity, uint32_t slot, const model_cull_record& record)>& on_caster);
 
     /**
      * @brief LOD bias applied on top of the main selection when rendering shadows.
@@ -899,11 +942,16 @@ protected:
     entt::registry cache_registry_;
     entt::entity cache_entity_;
 
-    /// gather_visible_models scratch, reused across calls: one result slot per packed position
-    /// of the view's leading pool (see poolstl::for_each_entity_par), emitted in pool order once
-    /// the dispatch is done.
-    std::vector<lod_data> cull_lod_data_;
-    std::vector<uint8_t> cull_visible_;
+    /// Counts what gather_visible_models, which filled cull_lods_, kept and turned down of @p records.
+    void count_culled_models(const model_render_records& records,
+                             const camera& cam,
+                             visibility_flags query,
+                             const layer_mask& render_mask,
+                             pipeline_stats& counts) const;
+
+    /// gather_visible_models scratch, reused across calls: per slot of the scene's model_render_records, the level the
+    /// model draws in the view (kept by its component), or null when it does not.
+    std::vector<const lod_data*> cull_lods_;
 };
 } // namespace rendering
 } // namespace unravel

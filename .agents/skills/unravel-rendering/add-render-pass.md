@@ -96,7 +96,8 @@ A pass that needs compute, storage images, indirect work, independent blend or a
   draws its debug views, and an entry in `visualization_modes.h` / `visualization_modes.cpp` (static_asserts pin
   the ids). The Scene and Game panel menus and MCP `viewport_set_debug_view` list that table.
 - Measurable work: a field in `pipeline_stats` (`pipeline.h`), shown by
-  `editor/editor/hub/panels/viewport_stats_overlay.cpp` when user-visible.
+  `editor/editor/hub/panels/viewport_stats_overlay.cpp` when user-visible. A count that costs time to make is made only
+  while `pipeline_stats::are_view_counts_requested()`: what shows it calls `request_view_counts()` every frame.
 
 ## Verify
 

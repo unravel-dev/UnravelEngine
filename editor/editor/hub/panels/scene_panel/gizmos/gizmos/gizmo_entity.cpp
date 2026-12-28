@@ -12,6 +12,7 @@
 #include <engine/rendering/gpu_program.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
+#include <engine/rendering/model_draw_parts.h>
 #include <engine/navigation/ecs/components/nav_build_around_component.h>
 #include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/navigation/nav_obstacles.h>
@@ -381,7 +382,7 @@ void draw_model_bounds(model_component& model_comp,
 
     // world bounds
 
-    auto& current_lod_data = model_comp.get_lod_data_for_camera(&cam, gfx::get_render_frame());
+    auto& current_lod_data = model_comp.get_lod_data_for_camera(cam, gfx::get_render_frame());
 
     current_lod_data.calculate_screen_rect(cam);
 
@@ -452,17 +453,17 @@ void draw_model_bounds(model_component& model_comp,
             {
                 return;
             }
-            const auto& mesh = lod.get();
+            const auto mesh = lod.get();
+            const model_part_view part_view(nullptr, &cam, model, *mesh, model.resolve_lod(base_lod).mesh_lod);
 
-            auto draw_submesh_lod = [&](uint32_t submesh_index, const math::bbox& bounds) -> void
+            auto draw_submesh_lod = [&](const math::bbox& bounds) -> void
             {
                 if(!bounds.is_populated() || !frustum.test_aabb(bounds))
                 {
                     return;
                 }
 
-                const uint32_t effective_lod =
-                    model.calculate_submesh_lod_from_world_bounds(*mesh, submesh_index, base_lod, bounds, cam);
+                const uint32_t effective_lod = part_view.pick_lod(bounds);
                 const auto color_index = std::min<size_t>(effective_lod, lod_colors_abgr.size() - 1);
 
                 DebugDrawEncoderScopePush scope(dd.encoder);
@@ -495,16 +496,16 @@ void draw_model_bounds(model_component& model_comp,
             // Both sources can coexist on one model (rigid node-attached submeshes use
             // instance bounds, skinned submeshes use skinned bounds); unpopulated records
             // are skipped inside draw_submesh_lod.
-            for(size_t submesh_index = 0; submesh_index < proxies.instance_bounds.size(); ++submesh_index)
+            for(const auto& submesh_bounds : proxies.instance_bounds)
             {
-                for(const auto& bounds : proxies.instance_bounds[submesh_index])
+                for(const auto& bounds : submesh_bounds)
                 {
-                    draw_submesh_lod(static_cast<uint32_t>(submesh_index), bounds);
+                    draw_submesh_lod(bounds);
                 }
             }
-            for(size_t submesh_index = 0; submesh_index < proxies.skinned_bounds.size(); ++submesh_index)
+            for(const auto& bounds : proxies.skinned_bounds)
             {
-                draw_submesh_lod(static_cast<uint32_t>(submesh_index), proxies.skinned_bounds[submesh_index]);
+                draw_submesh_lod(bounds);
             }
         }
     }

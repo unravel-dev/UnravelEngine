@@ -9,6 +9,7 @@
 #include <engine/rendering/batch_collector.h>
 #include <engine/rendering/instanced_mesh_source.h>
 #include <engine/rendering/model.h>
+#include <engine/rendering/model_render_records.h>
 #include <engine/rendering/pipeline/pipeline.h>
 #include <engine/rendering/shadow_atlas.h>
 #include <engine/rendering/shadow_geometry_source.h>
@@ -192,6 +193,14 @@ struct shadow_visibility_data
     const instanced_mesh_source* instances = nullptr;
     /// Set for geometry built for the frame (lines, trails): it casts instead of the entity's model.
     const shadow_geometry_source* geometry = nullptr;
+    /// The model's slot in the scene's model_render_records; none for the two sources above.
+    uint32_t slot = model_render_records::NO_SLOT;
+
+    /// Whether the entity's model casts, not one of the two sources above.
+    auto is_model() const -> bool
+    {
+        return instances == nullptr && geometry == nullptr;
+    }
 };
 using shadow_map_models_t = hpp::small_vector<shadow_visibility_data>;
 
@@ -257,7 +266,14 @@ public:
     /// pass keeps sampling whatever the maps held last.
     auto needs_clear() const -> bool;
 
-    void generate_shadowmaps(const shadow_map_models_t& model, const camera& cam, ::unravel::rendering::pipeline_stats* stats = nullptr);
+    void generate_shadowmaps(const shadow_map_models_t& models,
+                             model_render_records& records,
+                             const camera& cam,
+                             ::unravel::rendering::pipeline_stats* stats = nullptr);
+
+    /// How many of @p models, the casters the last generate_shadowmaps was given, are models the light's maps hold
+    /// (pipeline_stats::held_shadow_casters).
+    auto count_held_casters(const shadow_map_models_t& models) const -> uint32_t;
 
     auto get_rt_texture(uint8_t split) const -> bgfx::TextureHandle;
     /// The program that shows a map as an image, built by the first call.
@@ -337,6 +353,9 @@ private:
         bool has_movers = false;
         /// How many casters that hold still are in reach of some view.
         uint32_t static_caster_count = 0;
+        /// How many models the last collection took, by the views each casts into (a bit each): how many of them the
+        /// maps draw is known once the views that render are.
+        std::array<uint32_t, 1u << ShadowMapRenderTargets::Count> models_by_views{};
     };
 
     /// What prepare_shadow_casters works out per caster before any of them is collected.
@@ -431,13 +450,16 @@ private:
 
     /// Works out every caster's facts and the keys of what each view would draw, without collecting anything; sets
     /// shadow_collection::reuse_all when every view keeps its content.
-    auto prepare_shadow_casters(const shadow_map_models_t& models, const camera& cam) -> shadow_collection;
+    auto prepare_shadow_casters(const shadow_map_models_t& models, model_render_records& records, const camera& cam)
+        -> shadow_collection;
 
     /// Works out every caster's facts into caster_facts_ and the collection's keys: the casters key with the settings
     /// of every view, the views' content hashes and the static copy's key.
+    /// @param records The records of the models' scene: all that is read of a model here.
     /// @param reach Directional lights: the camera's reach test; the camera then enters the casters key.
     /// @param batching_bits Which batching paths are on: they change how the casters are drawn.
     void compute_caster_facts(const shadow_map_models_t& models,
+                              const model_render_records& records,
                               const shadow_reach& reach,
                               const camera& cam,
                               uint64_t batching_bits,
@@ -447,17 +469,20 @@ private:
     /// anything. A directional light's view hashes take what was collected: its reach test keeps submeshes the facts
     /// do not see.
     void collect_shadow_casters(const shadow_map_models_t& models,
+                                model_render_records& records,
                                 const camera& cam,
                                 caster_filter filter,
-                                shadow_collection& collection,
-                                ::unravel::rendering::pipeline_stats* stats);
+                                shadow_collection& collection);
+
+    /// How many models of @p collection the views of @p render_views draw.
+    static auto count_drawn_casters(const shadow_collection& collection, uint8_t render_views) -> uint32_t;
 
     /// Every view keeps its content when caching is on, every view has content and @p casters_key is the one that
     /// content was rendered under.
     auto can_reuse_all_views(uint64_t casters_key) const -> bool;
 
     /// Marks the casters the last collection drew as rendered this frame, as collecting them would.
-    void mark_reused_casters(const shadow_map_models_t& models, uint64_t frame) const;
+    void mark_reused_casters(const shadow_map_models_t& models, model_render_records& records, uint64_t frame) const;
 
     /// The views (bits) whose content must be rendered this time: all of them without caching; otherwise those whose
     /// key changed (a local light's faces render together). Writes the keys to @p keys.
@@ -478,6 +503,7 @@ private:
     /// Renders the casters that hold still into the light's square of the static copy (shadow_atlas), when what it
     /// holds is not this collection's. Takes views of its own ahead of the map's.
     void refresh_static_copy(const shadow_map_models_t& models,
+                             model_render_records& records,
                              const camera& cam,
                              shadow_collection& collection,
                              ::unravel::rendering::pipeline_stats* stats);

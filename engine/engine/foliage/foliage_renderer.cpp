@@ -549,7 +549,7 @@ void make_foliage_gpu_draws(foliage_view_draw& draw, bool is_shadow)
                                  {
                                      const auto* part = static_cast<const mesh::submesh*>(submesh);
                                      // A surface of the translucency pass is not drawn as a plant.
-                                     const bool is_drawn = is_material_drawn_in(mat, model_material_pass::deferred, nullptr);
+                                     const bool is_drawn = is_material_drawn_in(mat, model_material_pass::deferred);
                                      if(!is_drawn || part->face_start < 0 || part->face_count == 0)
                                      {
                                          return;

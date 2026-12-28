@@ -2,6 +2,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
+#include <engine/rendering/model_render_records.h>
 
 #include <engine/ecs/ecs.h>
 #include <engine/engine.h>
@@ -23,6 +24,9 @@ namespace
 {
 /// Frames a view can go unrendered before a model forgets its LOD state there (2 seconds at 60 fps).
 constexpr uint64_t STALE_LOD_DATA_FRAMES = 120;
+
+/// Frames between two looks of a model for such views, each model at its own turn: the states only take memory until then.
+constexpr uint64_t STALE_LOD_CHECK_INTERVAL = 32;
 
 /// Fewest models whose check for pending work is split across the frame pool: for fewer, waking the pool costs more
 /// than the check.
@@ -46,10 +50,9 @@ void destroy_stale_armature_entities(scene& scn, const std::vector<entt::entity>
         }
     }
 }
-} // namespace
 
-
-auto model_system::get_camera_frustums(scene& scn) -> std::vector<math::frustum>
+/// The frustums of the scene's active cameras this frame, copied: they resolve lazily, so tasks read the copies.
+auto copy_camera_frustums(scene& scn) -> std::vector<math::frustum>
 {
     std::vector<math::frustum> view_frustums;
     scn.registry->view<camera_component, active_component>().each(
@@ -60,7 +63,8 @@ auto model_system::get_camera_frustums(scene& scn) -> std::vector<math::frustum>
     return view_frustums;
 }
 
-auto model_system::is_in_any_view(const std::vector<math::frustum>& view_frustums, const math::bbox& bounds) -> bool
+/// Whether @p bounds is in any of @p view_frustums: a model that no view used last frame is entering one.
+auto is_in_any_view(const std::vector<math::frustum>& view_frustums, const math::bbox& bounds) -> bool
 {
     return std::any_of(view_frustums.begin(),
                        view_frustums.end(),
@@ -69,6 +73,7 @@ auto model_system::is_in_any_view(const std::vector<math::frustum>& view_frustum
                            return frustum.test_aabb(bounds);
                        });
 }
+} // namespace
 
 auto model_system::init(rtti::context& ctx) -> bool
 {
@@ -157,11 +162,13 @@ auto model_system::on_frame_before_render(scene& scn, const frame_times& times) 
         view.get<transform_component>(entity).resolve_shared_ancestors();
     }
     // The cameras that render this frame, copied here for the tasks to read.
-    const auto view_frustums = get_camera_frustums(scn);
+    const auto view_frustums = copy_camera_frustums(scn);
+    // What the views and the lights cull and draw from this frame: each task leaves its model's records behind.
+    auto& records = model_render_records::begin_pass(*scn.registry);
     // Each task works with one model's hierarchy and only reads the ancestors resolved above.
     // Over the view's leading pool, not its iterator: an entt view iterator is forward-only and
     // poolstl re-walks it once per chunk (see for_each_entity_par).
-    // The walk opens every model's mesh, so it also picks the models the morph deform pass has work with.
+    // The walk knows every model's weights and bounds, so it also picks the models the morph deform pass writes.
     auto morph_models = poolstl::pick_entities_par(true,
                   view,
                   [&](entt::entity entity)
@@ -172,7 +179,10 @@ auto model_system::on_frame_before_render(scene& scn, const frame_times& times) 
 
                       auto& model_comp = view.get<model_component>(entity);
 
-                      model_comp.cleanup_stale_lod_data(frame, STALE_LOD_DATA_FRAMES);
+                      if((frame + entt::to_entity(entity)) % STALE_LOD_CHECK_INTERVAL == 0)
+                      {
+                          model_comp.cleanup_stale_lod_data(frame, STALE_LOD_DATA_FRAMES);
+                      }
 
                       // The overrides set since the last frame reach the materials this model draws with. Here,
                       // in the model's own task, so the passes below only read them.
@@ -182,6 +192,7 @@ auto model_system::on_frame_before_render(scene& scn, const frame_times& times) 
                       {
                           model_comp.set_last_render_frame(frame);
                       }
+                      records.hand_over_mark(entity, model_comp);
 
                       auto& transform_comp = view.get<transform_component>(entity);
 
@@ -240,13 +251,18 @@ auto model_system::on_frame_before_render(scene& scn, const frame_times& times) 
                       {
                           static_casters_changed.store(true, std::memory_order_relaxed);
                       }
-                      return model_comp.needs_morph_deform();
+                      records.write(entity, transform_comp, model_comp);
+                      // One that no view drew last frame (off screen and outside every shadow) keeps its last shape,
+                      // unless it comes into a camera's view: it takes its shape then, as skinning takes its pose.
+                      return model_comp.needs_morph_deform() &&
+                             (model_comp.was_used_last_frame() || is_in_any_view(view_frustums, model_comp.get_world_bounds()));
                   });
 
     if(static_casters_changed.load(std::memory_order_relaxed))
     {
         bump_shadow_caster_revision(*scn.registry, entt::null);
     }
+    records.finish_pass();
     return morph_models;
 }
 

@@ -958,6 +958,7 @@ void shadowmap_generator::update_bias_values()
 }
 
 void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
+                                              model_render_records& records,
                                               const camera& cam,
                                               ::unravel::rendering::pipeline_stats* stats)
 {
@@ -974,10 +975,10 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
     // Work out what every view would draw, then render only the views whose content changed (shadow map caching): the
     // others keep last frame's content, untouched (no clear, no draws). Decided before any view is set up: a light
     // that renders nothing takes no views.
-    shadow_collection collection = prepare_shadow_casters(models, cam);
+    shadow_collection collection = prepare_shadow_casters(models, records, cam);
     if(!collection.reuse_all && is_directional)
     {
-        collect_shadow_casters(models, cam, caster_filter::all, collection, stats);
+        collect_shadow_casters(models, records, cam, caster_filter::all, collection);
     }
     uint64_t view_keys[ShadowMapRenderTargets::Count] = {};
     const uint8_t render_views = collection.reuse_all ? uint8_t(0) : select_views_to_render(collection, view_keys);
@@ -1014,8 +1015,8 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
     const bool uses_static_copy = can_use_static_copy(collection);
     if(uses_static_copy)
     {
-        refresh_static_copy(models, cam, collection, stats);
-        collect_shadow_casters(models, cam, caster_filter::movers_only, collection, stats);
+        refresh_static_copy(models, records, cam, collection, stats);
+        collect_shadow_casters(models, records, cam, caster_filter::movers_only, collection);
         if(stats != nullptr)
         {
             stats->shadow_maps_restored++;
@@ -1023,7 +1024,7 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
     }
     else if(!is_directional)
     {
-        collect_shadow_casters(models, cam, caster_filter::all, collection, stats);
+        collect_shadow_casters(models, records, cam, caster_filter::all, collection);
     }
 
     // Views are taken only for what this light renders: a frame has a fixed number of them for all its lights.
@@ -1233,40 +1234,25 @@ auto shadowmap_generator::is_baked_animation_enabled() const -> bool
     return pick_program(resources_->get_programs().casters_baked_instanced).is_valid();
 }
 
-namespace
-{
-/// Whether a material @p mdl draws with changes its shadow every frame: a mask or a World Position Offset that
-/// animates (graph_material::is_shadow_animated).
-auto has_animated_shadow_mask(const model& mdl) -> bool
-{
-    bool is_animated = false;
-    mdl.for_each_loaded_render_material(
-        [&is_animated](const material& mat)
-        {
-            const auto* graph = mat.safe_cast<graph_material>();
-            is_animated = is_animated || (graph != nullptr && graph->is_shadow_animated());
-        });
-    return is_animated;
-}
-} // namespace
-
-auto shadowmap_generator::prepare_shadow_casters(const shadow_map_models_t& models, const camera& cam)
-    -> shadow_collection
+auto shadowmap_generator::prepare_shadow_casters(const shadow_map_models_t& models,
+                                                 model_render_records& records,
+                                                 const camera& cam) -> shadow_collection
 {
     shadow_collection collection;
     const uint64_t batching_bits = uint64_t(batch_collector::is_static_mesh_batching_enabled()) |
                                    uint64_t(is_skinned_batching_enabled()) << 1u |
                                    uint64_t(is_baked_animation_enabled()) << 2u;
-    compute_caster_facts(models, make_shadow_reach(cam), cam, batching_bits, collection);
+    compute_caster_facts(models, records, make_shadow_reach(cam), cam, batching_bits, collection);
     if(can_reuse_all_views(collection.casters_key))
     {
         collection.reuse_all = true;
-        mark_reused_casters(models, gfx::get_render_frame());
+        mark_reused_casters(models, records, gfx::get_render_frame());
     }
     return collection;
 }
 
 void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models,
+                                               const model_render_records& records,
                                                const shadow_reach& reach,
                                                const camera& cam,
                                                uint64_t batching_bits,
@@ -1321,11 +1307,18 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
         // need no break of their own.
         facts.view_mask =
             compute_shadow_view_mask(light_frustums_, view_count, element.world_bounds, nesting_frustums, reach);
-        // A model too small in the camera's view to be drawn casts no shadow either.
-        if(facts.view_mask != 0u && element.instances == nullptr && element.geometry == nullptr &&
-           element.entity.get<model_component>().get_drawn_model().is_too_small_on_screen(element.world_bounds, cam))
+        const bool is_model = element.is_model();
+        const model_cull_record* record = nullptr;
+        float screen_radius_squared = 0.0f;
+        if(facts.view_mask != 0u && is_model)
         {
-            facts.view_mask = 0u;
+            record = records.find(element.slot);
+            screen_radius_squared = compute_bounds_screen_radius_squared(element.world_bounds, cam);
+            // A model too small in the camera's view to be drawn casts no shadow either.
+            if(record == nullptr || record->is_too_small(screen_radius_squared))
+            {
+                facts.view_mask = 0u;
+            }
         }
         facts.lod_index = 0;
         facts.content_hash = 0;
@@ -1336,7 +1329,7 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
             facts.is_marked = false;
             continue;
         }
-        if(element.instances != nullptr || element.geometry != nullptr)
+        if(!is_model)
         {
             // Playing particles and scripted instances move every frame, as does geometry built for the camera; a
             // paused or frozen emitter, and geometry that holds still, keep their shadow.
@@ -1347,34 +1340,26 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
             collection.has_movers = true;
             continue;
         }
-        const auto& model_comp = element.entity.get<model_component>();
-        const auto& model = model_comp.get_drawn_model();
-        // When what a shadow reads of it last changed: an edit it does not read (an emissive pulse) keeps the map.
-        const auto& stamps = model_comp.get_change_stamps();
-        const uint64_t change_frame = stamps.get_last_change(render_interest::shadow_caster);
+        // LOD is resolved HERE rather than carried in the caster list: the list is cached across frames
+        // (deferred::refresh_shadow_casters) while the LOD follows the camera, and a caster the light rejected
+        // never needs one.
+        facts.lod_index = records.pick_lod(element.slot,
+                                           cam,
+                                           screen_radius_squared,
+                                           ::unravel::rendering::pipeline::get_shadow_lod_bias());
+        // When what a shadow reads of it last changed, a mesh that finished loading included: an edit it does not read
+        // (an emissive pulse) keeps the map.
+        const uint64_t change_frame = record->shadow_change_frame;
         facts.content_hash = mix_key(uint64_t(entt::to_integral(entity)), change_frame);
-        if(model.is_valid())
-        {
-            // LOD is resolved HERE rather than carried in the caster list: the list is cached across frames
-            // (deferred::refresh_shadow_casters) while the LOD follows the camera, and a caster the light rejected
-            // never needs one.
-            facts.lod_index = model.compute_lod_index(element.world_bounds,
-                                                      cam,
-                                                      ::unravel::rendering::pipeline::get_shadow_lod_bias());
-            // Never waits for a mesh still loading: the mesh arriving changes the hash.
-            const auto lod_mesh = model.get_lod(facts.lod_index).try_get();
-            facts.content_hash = mix_key(facts.content_hash, facts.lod_index);
-            facts.content_hash = mix_key(facts.content_hash, reinterpret_cast<std::uintptr_t>(lod_mesh.get()));
-        }
+        facts.content_hash = mix_key(facts.content_hash, facts.lod_index);
         // A mask or an offset that follows the time or the camera changes the shadow every frame without an edit.
-        const bool has_animated_mask = graph_material::has_animated_shadows() && model.is_valid() && has_animated_shadow_mask(model);
-        if(has_animated_mask)
+        if(record->is_shadow_animated)
         {
             facts.content_hash = mix_key(facts.content_hash, frame);
         }
         key = mix_key(key, facts.content_hash);
         mix_into_views(facts.view_mask, facts.content_hash);
-        facts.is_mover = has_animated_mask || stamps.has_changed_within(render_interest::shadow_caster, MOVER_SETTLE_FRAMES, frame);
+        facts.is_mover = record->is_shadow_animated || is_settling(change_frame, MOVER_SETTLE_FRAMES, frame);
         if(facts.is_mover)
         {
             collection.has_movers = true;
@@ -1388,11 +1373,98 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
     collection.static_key = static_key;
 }
 
+namespace
+{
+/// The views a model casts into, a bit of @ref mask each, and what decides which of them its submeshes cast into.
+struct cast_views
+{
+    uint8_t mask = 0;
+    uint8_t count = 0;
+    const math::frustum* frustums = nullptr;
+    const math::frustum* nesting_frustums = nullptr;
+    const shadow_reach* reach = nullptr;
+
+    /// The views a submesh with the world box @p bounds casts into.
+    auto get_mask(const math::bbox& bounds) const -> uint8_t
+    {
+        return compute_shadow_view_mask(frustums, count, bounds, nesting_frustums, *reach, mask);
+    }
+};
+
+/// Adds to the batches of @p casters the shadows @p ways gives them of @p drawn, the model of @p element, at level of
+/// detail @p lod_index, in the views each submesh casts into. Returns the views it was added to, a bit each.
+auto collect_model_casts(const drawn_model& drawn,
+                         const shadow_visibility_data& element,
+                         uint32_t lod_index,
+                         const model_draw_ways& ways,
+                         const cast_views& views,
+                         gathered_casters& casters) -> uint8_t
+{
+    if(!ways.draws_batched())
+    {
+        return 0;
+    }
+    skinning_palette_buffer::model_rows palette_rows;
+    if(ways.batches_skinned)
+    {
+        palette_rows = drawn.acquire_palette_rows(false);
+    }
+    // Every part of such a model casts where the model does.
+    const bool is_same = drawn.has_parts() &&
+                         holds_shadow_view_mask(views.frustums, views.mask, element.world_bounds, *views.reach);
+    const auto get_mask = [&](const math::bbox& bounds)
+    {
+        return is_same ? views.mask : views.get_mask(bounds);
+    };
+    uint8_t collected_views = 0;
+    const auto collect = [&](const model_draw& draw, uint8_t view_mask)
+    {
+        if(view_mask == 0u || !ways.batches(draw))
+        {
+            return;
+        }
+        batch_instance instance(draw.world);
+        if(draw.is_skinned)
+        {
+            instance.palette_row = palette_rows.get_current(draw.submesh_index);
+            instance.prev_palette_row = palette_rows.get_previous(draw.submesh_index);
+            if(instance.palette_row == skinning_palette_rows::INVALID_ROW)
+            {
+                return;
+            }
+        }
+        const auto key = draw.get_shadow_key();
+        const size_t key_hash = shadow_batch_collector::get_key_hash(key);
+        auto& collectors = draw.is_skinned ? casters.skinned_batches : casters.batches;
+        for(uint8_t view = 0; view < views.count; ++view)
+        {
+            if((view_mask & (1u << view)) == 0u)
+            {
+                continue;
+            }
+            auto* batch = collectors[view].find_or_add_batch(key,
+                                                             key_hash,
+                                                             [&]()
+                                                             {
+                                                                 return drawn.make_shadow_batch_key(draw);
+                                                             });
+            if(batch != nullptr)
+            {
+                batch->add_instance(instance);
+                collected_views |= uint8_t(1u << view);
+            }
+        }
+    };
+    drawn.for_each_cast(lod_index, views.mask, get_mask, collect);
+    return collected_views;
+}
+} // namespace
+
 void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& models,
+                                                 model_render_records& records,
                                                  const camera& cam,
                                                  caster_filter filter,
-                                                 shadow_collection& collection,
-                                                 ::unravel::rendering::pipeline_stats* stats)
+                                                 shadow_collection& collection)
 {
     const uint8_t view_count = get_view_count();
     auto& casters = resources_->get_casters();
@@ -1401,10 +1473,10 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
     collection.has_static_batches = false;
     collection.has_skinned_batches = false;
     collection.has_runs = false;
+    collection.models_by_views = {};
 
     const bool static_batching_enabled = batch_collector::is_static_mesh_batching_enabled();
     const bool skinned_batching_enabled = is_skinned_batching_enabled();
-    auto& skinning_palettes = engine::context().get_cached<renderer>().get_skinning_palettes();
     // Mesh particles are instanced whatever the project's batching setting: they have no other path.
     bool has_instanced_casters = false;
 
@@ -1420,26 +1492,35 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
     const shadow_reach reach = make_shadow_reach(cam);
     const uint64_t frame = gfx::get_render_frame();
 
+    // Culled by compute_caster_facts (the view mask) and given their LODs there.
     for(size_t caster_index = 0; caster_index < models.size(); ++caster_index)
     {
-        const auto& element = models[caster_index];
-        auto& facts = caster_facts_[caster_index];
-        // Culled by compute_caster_facts (the view mask) and given its LOD there.
-        const uint8_t view_mask = facts.view_mask;
-        if(view_mask == 0u)
+        const auto& facts = caster_facts_[caster_index];
+        if(facts.view_mask == 0u)
         {
             continue;
         }
-        const bool is_taken = filter == caster_filter::all || facts.is_mover == (filter == caster_filter::movers_only);
-        if(!is_taken)
+        if(filter == caster_filter::all || facts.is_mover == (filter == caster_filter::movers_only))
+        {
+            casters.taken.push_back(uint32_t(caster_index));
+        }
+        else if(filter == caster_filter::movers_only && facts.is_marked)
         {
             // Drawn from the static copy: marked rendered as when it was collected into it.
-            if(filter == caster_filter::movers_only && facts.is_marked)
-            {
-                element.entity.get<model_component>().set_last_render_frame(frame);
-            }
-            continue;
+            records.mark_rendered(models[caster_index].slot, frame);
         }
+    }
+    const auto get_slot = [&](size_t index)
+    {
+        return index < casters.taken.size() ? models[casters.taken[index]].slot : model_render_records::NO_SLOT;
+    };
+    for(size_t taken_index = 0; taken_index < casters.taken.size(); ++taken_index)
+    {
+        records.prefetch_draws(get_slot, taken_index);
+        const uint32_t caster_index = casters.taken[taken_index];
+        const auto& element = models[caster_index];
+        auto& facts = caster_facts_[caster_index];
+        const uint8_t view_mask = facts.view_mask;
         facts.is_marked = false;
 
         if(element.instances != nullptr)
@@ -1469,102 +1550,27 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
             continue;
         }
 
-        const auto& entity = element.entity;
-        const auto& transform_comp = entity.get<transform_component>();
-        auto& model_comp = entity.get<model_component>();
-        const auto& world_transform = transform_comp.get_transform_global();
-        const auto& submesh_transforms = model_comp.get_submesh_transforms();
-        const auto& skinning_matrices = model_comp.get_skinning_transforms();
-
-        const bool is_skinned = !skinning_matrices.empty();
-
-        const auto& model = model_comp.get_drawn_model();
-        if(!model.is_valid())
-            continue;
-
-        const uint32_t lod_index = facts.lod_index;
-
-        // Skinned batching takes a skinned model's skinned submeshes; its other submeshes then batch like a static
-        // model's (or stay individual when static batching is off).
-        // A morphed model casts its deformed shape from its own streams, which batches do not bind.
-        const bool is_morphed = model_comp.get_morph_deform_binding() != nullptr;
-        const bool batch_skinned = skinned_batching_enabled && is_skinned && !is_morphed;
-        const bool can_batch = static_batching_enabled && (!is_skinned || batch_skinned) && !is_morphed;
-
-        const auto extras = model_comp.get_submit_extras(true);
-
-        if(batch_skinned)
+        const cast_views views{view_mask, view_count, light_frustums_, nesting_frustums, &reach};
+        const auto drawn = records.open(element.slot, facts.lod_index);
+        const auto ways = drawn.pick_ways(static_batching_enabled, skinned_batching_enabled);
+        const uint8_t batched_views = collect_model_casts(drawn, element, facts.lod_index, ways, views, casters);
+        if(batched_views != 0u && ways.batches_skinned)
         {
-            // The palettes the G-buffer and every other view of this frame share.
-            const auto rows = skinning_palettes.acquire(entity,
-                                                        skinning_matrices,
-                                                        nullptr,
-                                                        model_comp.get_skinning_pose_stamp(),
-                                                        0,
-                                                        model_comp.get_skinning_changes());
-            const bool collected = model.submit_for_skinned_shadow_batching_cascaded(casters.skinned_batches,
-                                                                                     view_count,
-                                                                                     view_mask,
-                                                                                     reach,
-                                                                                     world_transform,
-                                                                                     submesh_transforms,
-                                                                                     skinning_matrices,
-                                                                                     rows.current,
-                                                                                     lod_index,
-                                                                                     light_frustums_,
-                                                                                     nesting_frustums,
-                                                                                     extras);
-            if(collected)
-            {
-                model_comp.set_last_render_frame(frame);
-                facts.is_marked = true;
-                collection.anything_collected = true;
-                collection.has_skinned_batches = true;
-                if(stats != nullptr)
-                {
-                    stats->drawn_skinned_models_for_shadows++;
-                }
-            }
+            collection.has_skinned_batches = true;
         }
-
-        if(can_batch)
+        if(ways.draws_alone())
         {
-            // Collect into all cascades in one pass so the nested-cascade trick can be
-            // applied at submesh granularity (a submesh fully inside a nearer cascade is
-            // not collected into farther cascades).
-            // The reach test repeats per submesh inside: a scene authored as ONE model with
-            // many submeshes passes the model-level test trivially (its bounds contain the
-            // camera), so that is the only granularity at which it can reject anything.
-            const bool collected = model.submit_for_shadow_batching_cascaded(casters.batches,
-                                                                      view_count,
-                                                                      view_mask,
-                                                                      reach,
-                                                                      world_transform,
-                                                                      submesh_transforms,
-                                                                      lod_index,
-                                                                      0.0f,
-                                                                      light_frustums_,
-                                                                      nesting_frustums,
-                                                                      extras);
-            if(collected)
-            {
-                model_comp.set_last_render_frame(frame);
-                facts.is_marked = true;
-                collection.anything_collected = true;
-                if(stats != nullptr)
-                {
-                    stats->drawn_models_for_shadows++;
-                }
-            }
-
-            continue;
+            // Drawn by submit_shadow_casters, into the views that render.
+            casters.individuals.push_back({&element, facts.lod_index, view_mask, ways});
         }
-
-        // The individual path is drawn by submit_shadow_casters, into the views that render.
-        model_comp.set_last_render_frame(frame);
-        facts.is_marked = true;
-        casters.individuals.push_back({&element, lod_index, view_mask, batch_skinned});
-        collection.anything_collected = true;
+        const uint8_t drawn_views = batched_views | (ways.draws_alone() ? view_mask : uint8_t(0));
+        if(drawn_views != 0u)
+        {
+            ++collection.models_by_views[drawn_views];
+            records.mark_rendered(element.slot, frame);
+            facts.is_marked = true;
+            collection.anything_collected = true;
+        }
     }
 
     collection.has_static_batches = static_batching_enabled || has_instanced_casters;
@@ -1581,6 +1587,26 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
     }
 }
 
+auto shadowmap_generator::count_drawn_casters(const shadow_collection& collection, uint8_t render_views) -> uint32_t
+{
+    uint32_t count = 0;
+    for(size_t views = 0; views < collection.models_by_views.size(); ++views)
+    {
+        count += (views & render_views) != 0u ? collection.models_by_views[views] : 0u;
+    }
+    return count;
+}
+
+auto shadowmap_generator::count_held_casters(const shadow_map_models_t& models) const -> uint32_t
+{
+    uint32_t count = 0;
+    for(size_t caster_index = 0; caster_index < models.size(); ++caster_index)
+    {
+        count += caster_facts_[caster_index].is_marked && models[caster_index].is_model() ? 1u : 0u;
+    }
+    return count;
+}
+
 auto shadowmap_generator::can_reuse_all_views(uint64_t casters_key) const -> bool
 {
     if(!is_map_caching_enabled() || !casters_key_valid_ || casters_key_ != casters_key)
@@ -1591,16 +1617,17 @@ auto shadowmap_generator::can_reuse_all_views(uint64_t casters_key) const -> boo
     return std::all_of(view_key_valid_, view_key_valid_ + view_count, [](bool is_valid) { return is_valid; });
 }
 
-void shadowmap_generator::mark_reused_casters(const shadow_map_models_t& models, uint64_t frame) const
+void shadowmap_generator::mark_reused_casters(const shadow_map_models_t& models,
+                                              model_render_records& records,
+                                              uint64_t frame) const
 {
     // The casters are the ones the last collection saw (the key holds every one of them, in order).
     for(size_t caster_index = 0; caster_index < models.size(); ++caster_index)
     {
         const auto& element = models[caster_index];
-        const bool is_model = element.instances == nullptr && element.geometry == nullptr;
-        if(caster_facts_[caster_index].is_marked && is_model)
+        if(caster_facts_[caster_index].is_marked && element.is_model())
         {
-            element.entity.get<model_component>().set_last_render_frame(frame);
+            records.mark_rendered(element.slot, frame);
         }
     }
 }
@@ -1667,6 +1694,7 @@ auto shadowmap_generator::can_use_static_copy(const shadow_collection& collectio
 }
 
 void shadowmap_generator::refresh_static_copy(const shadow_map_models_t& models,
+                                              model_render_records& records,
                                               const camera& cam,
                                               shadow_collection& collection,
                                               ::unravel::rendering::pipeline_stats* stats)
@@ -1685,7 +1713,7 @@ void shadowmap_generator::refresh_static_copy(const shadow_map_models_t& models,
     const map_views views = take_map_views(all_views, false);
     begin_local_light_map(views, target, BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL);
 
-    collect_shadow_casters(models, cam, caster_filter::static_only, collection, stats);
+    collect_shadow_casters(models, records, cam, caster_filter::static_only, collection);
     submit_shadow_casters(all_views, views, collection, false, stats);
 
     static_copy_key_ = collection.static_key;
@@ -1824,6 +1852,10 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
                                                 bool writes_color,
                                                 ::unravel::rendering::pipeline_stats* stats)
 {
+    if(stats != nullptr)
+    {
+        stats->drawn_shadow_casters += count_drawn_casters(collection, view_mask);
+    }
     auto& casters = resources_->get_casters();
     for(const auto& caster : casters.individuals)
     {
@@ -1964,16 +1996,12 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
     const auto& model_comp = entity.get<model_component>();
     const auto& world_transform = transform_comp.get_transform_global();
     const auto& submesh_transforms = model_comp.get_submesh_transforms();
-    const auto& bone_transforms = model_comp.get_bone_transforms();
-    const auto& skinning_matrices = model_comp.get_skinning_transforms();
     const auto& model = model_comp.get_drawn_model();
     const auto extras = model_comp.get_submit_extras(true);
 
     // The individual path (skinned casters) keeps the MODEL-level reach test only: a
     // skinned model is one character's worth of submeshes around one skeleton, so its
     // bounds are already the granularity the sweep can work at.
-    bool counted_static_model_for_shadows = false;
-    bool counted_skinned_model_for_shadows = false;
     for(uint8_t ii = 0; ii < get_view_count(); ++ii)
     {
         if((view_mask & (1u << ii)) == 0u)
@@ -1987,29 +2015,11 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
         // One draw per submesh: the models the batches do not take (skinned without skinned batching, or with
         // batching off).
         model::submit_callbacks callbacks;
-        callbacks.setup_begin = [&](const model::submit_callbacks::params& submit_params)
-        {
-            if(stats != nullptr)
-            {
-                if(submit_params.skinned)
-                {
-                    if(!counted_skinned_model_for_shadows)
-                    {
-                        stats->drawn_skinned_models_for_shadows++;
-                        counted_skinned_model_for_shadows = true;
-                    }
-                }
-                else if(!counted_static_model_for_shadows)
-                {
-                    stats->drawn_models_for_shadows++;
-                    counted_static_model_for_shadows = true;
-                }
-            }
-        };
         callbacks.setup_params_per_submesh =
             [&](const model::submit_callbacks::params& submit_params, const material& mat)
         {
-            if(const auto* graph = mat.safe_cast<graph_material>(); graph != nullptr && !graph->casts_shadow())
+            const auto traits = get_shadow_batch_traits(&mat, submit_params.mirrored);
+            if(!traits.casts_shadow)
             {
                 return;
             }
@@ -2035,8 +2045,7 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
                 prog->begin();
             }
 
-            const uint64_t draw_state =
-                apply_shadow_cull(render_state.state, get_drawn_cull(mat.get_cull_type(), submit_params.mirrored));
+            const uint64_t draw_state = apply_shadow_cull(render_state.state, traits.cull);
             bgfx::setStencil(render_state.stencil);
             bgfx::setState(draw_state);
 
@@ -2050,8 +2059,7 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
         // With skinned batching on, only the model's other submeshes are left: no palettes = no skinned submeshes.
         model.submit(world_transform,
                      submesh_transforms,
-                     bone_transforms,
-                     caster.skinned_batched ? model::get_empty_skinning() : skinning_matrices,
+                     caster.ways.get_lone_skinning(model_comp),
                      caster.lod_index,
                      callbacks,
                      &light_frustums_[ii],

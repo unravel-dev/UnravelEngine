@@ -156,6 +156,26 @@ auto has_animated_offset(const model& mdl) -> bool
     return is_animated;
 }
 
+/// Whether a model is drawn at both of its levels of detail: it fades from one to the other.
+auto is_lod_fading(const lod_data& data) -> bool
+{
+    return math::epsilonNotEqual(data.current_time, 0.0f, math::epsilon<float>());
+}
+
+/// Calls @p visit with each level of detail a model shows and how far its draw there is dithered
+/// (batch_instance::lod_params): the current one, which fades out from 1 to 0, and the target one, which fades in from 0
+/// to -1.
+template<typename Visitor>
+void for_each_shown_lod(const lod_data& data, Visitor&& visit)
+{
+    const float progress = data.transition_time > 0.0f ? data.current_time / data.transition_time : 1.0f;
+    visit(data.current_lod_index, 1.0f - progress);
+    if(is_lod_fading(data))
+    {
+        visit(data.target_lod_index, -progress);
+    }
+}
+
 /// Whether the batches of @p mat draw every instance in the velocity pass: its World Position Offset animates.
 auto is_offset_animated(const material* mat) -> bool
 {
@@ -175,19 +195,161 @@ auto deferred::collect_visible_models(scene& scn,
     {
         return visibility_set;
     }
+    const bool is_counting = current_run_->is_camera_run() && pipeline_stats::are_view_counts_requested();
     gather_visible_models(scn,
-                          &camera,
+                          camera,
                           rparams.vflags,
                           render_mask,
                           dt,
-                          [&](entt::handle entity, const lod_data& lod_data)
+                          [&](entt::handle entity, uint32_t slot, const lod_data& lod_data)
                           {
-                              visibility_set.emplace_back(visibility_data{entity, lod_data});
-                          });
+                              visibility_set.emplace_back(visibility_data{entity, slot, lod_data});
+                          },
+                          is_counting ? &stats_ : nullptr);
     return visibility_set;
 }
 
+auto deferred::collect_model_batches(const visibility_data& element,
+                                     const drawn_model& drawn,
+                                     const model_draw_ways& ways,
+                                     const camera& camera) -> bool
+{
+    if(!ways.draws_batched())
+    {
+        return false;
+    }
+    skinning_palette_buffer::model_rows palette_rows;
+    if(ways.batches_skinned)
+    {
+        palette_rows = drawn.acquire_palette_rows(velocity_run_active_);
+    }
+    bool is_drawn = false;
+    // What the model draws at the level of detail @p model_lod, faded by @p fade_param.
+    const auto collect_level = [&](uint32_t model_lod, float fade_param)
+    {
+        const auto collect = [&](const model_draw& draw)
+        {
+            if(!ways.batches(draw))
+            {
+                return;
+            }
+            batch_instance instance(draw.world);
+            instance.lod_params.x = fade_param;
+            instance.material_override = draw.material->material_override;
+            if(draw.is_skinned)
+            {
+                instance.palette_row = palette_rows.get_current(draw.submesh_index);
+                instance.prev_palette_row = palette_rows.get_previous(draw.submesh_index);
+                if(instance.palette_row == skinning_palette_rows::INVALID_ROW)
+                {
+                    return;
+                }
+            }
+            else if(velocity_run_active_)
+            {
+                // A mover stays in the shared batch and carries its matrix of the last frame: the velocity pass draws
+                // the batch again with the same instanced matrix math, so its EQUAL depth test holds.
+                instance.prev_world_transform_ptr = draw.prev_world;
+            }
+            auto& collector = draw.is_skinned ? skinned_batch_collector_ : batch_collector_;
+            const auto key = draw.get_key();
+            auto* batch = collector.find_or_add_batch(key,
+                                                      batch_collector::get_key_hash(key),
+                                                      [&]()
+                                                      {
+                                                          return drawn.make_batch_key(draw);
+                                                      });
+            if(batch != nullptr)
+            {
+                batch->add_instance(instance);
+                is_drawn = true;
+            }
+        };
+        drawn.for_each_drawn(model_lod, camera, collect);
+    };
+    for_each_shown_lod(element.lod_data, collect_level);
+    return is_drawn;
+}
+
+void deferred::draw_lone_model(gfx::render_pass& pass, const lone_model& lone, const camera& camera)
+{
+    const auto& entity = lone.element.entity;
+    const auto& model_comp = entity.get<model_component>();
+    const auto& model = model_comp.get_drawn_model();
+    if(!model.is_valid())
+    {
+        return;
+    }
+    const auto& world_transform = entity.get<transform_component>().get_transform_global();
+    // Surfaces of the translucency pass leave the G-buffer.
+    auto extras = model_comp.get_submit_extras(false);
+    extras.material_pass = model_material_pass::deferred;
+
+    const auto camera_pos = camera.get_position();
+    const auto clip_planes = pipeline::get_material_clip_planes(camera);
+    math::vec3 lod_params{0.0f};
+    model::submit_callbacks callbacks;
+    callbacks.setup_begin = [&](const model::submit_callbacks::params& submit_params)
+    {
+        if(submit_params.skinned)
+        {
+            stats_.drawn_skinned_models++;
+        }
+        else
+        {
+            stats_.drawn_models++;
+        }
+        geom_program& prog = submit_params.skinned ? geom_program_skinned_ : geom_program_;
+        prog.program->begin();
+        gfx::set_uniform(prog.u_camera_wpos, camera_pos);
+        gfx::set_uniform(prog.u_camera_clip_planes, clip_planes);
+    };
+    callbacks.setup_params_per_instance = [&](const model::submit_callbacks::params& submit_params)
+    {
+        geom_program& prog = submit_params.skinned ? geom_program_skinned_ : geom_program_;
+
+        gfx::set_uniform(prog.u_lod_params, lod_params);
+    };
+    callbacks.setup_params_per_submesh = [&](const model::submit_callbacks::params& submit_params, const material& mat)
+    {
+        if(submit_params.skinned)
+        {
+            stats_.drawn_skinned_submeshes++;
+        }
+        else
+        {
+            stats_.drawn_static_submeshes++;
+        }
+        geom_program& prog = submit_params.skinned ? geom_program_skinned_ : geom_program_;
+        const auto program_handle = submit_geometry_material(prog, mat, submit_params.mirrored);
+        bgfx::submit(pass.id, program_handle, 0, submit_params.preserve_state ? BGFX_DISCARD_NONE : BGFX_DISCARD_ALL);
+    };
+    callbacks.setup_end = [&](const model::submit_callbacks::params& submit_params)
+    {
+        geom_program& prog = submit_params.skinned ? geom_program_skinned_ : geom_program_;
+
+        prog.program->end();
+    };
+
+    const auto submit_level = [&](uint32_t model_lod, float fade_param)
+    {
+        lod_params.x = fade_param;
+        model.submit(world_transform,
+                     model_comp.get_submesh_transforms(),
+                     lone.ways.get_lone_skinning(model_comp),
+                     model_lod,
+                     callbacks,
+                     &camera.get_frustum(),
+                     &camera,
+                     extras);
+    };
+    terrain_blend_point_ = math::vec3(world_transform.get_position());
+    for_each_shown_lod(lone.element.lod_data, submit_level);
+    terrain_blend_point_.reset();
+}
+
 void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set,
+                                 model_render_records& records,
                                  const camera& camera,
                                  gfx::render_view& rview,
                                  const feature_limits& limits,
@@ -221,6 +383,8 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
         decal_receiver_skinned_batches_.clear();
         translucent_models_.clear();
         translucent_reads_.clear();
+        lone_models_.clear();
+        has_batched_movers_ = false;
         // The limits alone decide it: checking every drawn material would cost a scene with many of them on the CPU.
         gbuffer_has_subsurface_ = limits.subsurface;
         skinned_batching_run_ = is_skinned_batching_active();
@@ -234,213 +398,41 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
         std::swap(decal_receiver_batches_, batch_collector_);
         std::swap(decal_receiver_skinned_batches_, skinned_batch_collector_);
     }
-    auto& skinning_palettes = engine::context().get_cached<renderer>().get_skinning_palettes();
+    const uint64_t frame = gfx::get_render_frame();
+    const bool is_batching = batch_collector::is_static_mesh_batching_enabled();
 
-    const auto& view_frustum = camera.get_frustum();
-
-    for(const auto& element : visibility_set)
+    const auto get_slot = [&](size_t index)
     {
-        const auto& entity = element.entity;
-        const auto& lod_data = element.lod_data;
-        const auto& transform_comp = entity.get<transform_component>();
-        auto& model_comp = entity.get<model_component>();
-
-        const auto& model = model_comp.get_drawn_model();
-        if(!model.is_valid())
+        return index < visibility_set.size() ? visibility_set[index].slot : model_render_records::NO_SLOT;
+    };
+    for(size_t i = 0; i < visibility_set.size(); ++i)
+    {
+        records.prefetch_draws(get_slot, i);
+        const auto& element = visibility_set[i];
+        const auto& lods = element.lod_data;
+        const auto drawn = records.open(element.slot,
+                                        lods.current_lod_index,
+                                        is_lod_fading(lods) ? lods.target_lod_index : lods.current_lod_index);
+        const auto traits = drawn.get_traits();
+        const auto ways = drawn.pick_ways(is_batching, skinned_batching_run_);
+        records.mark_rendered(element.slot, frame);
+        // A model whose every submesh was culled draws nothing.
+        if(collect_model_batches(element, drawn, ways, camera))
         {
-            continue;
+            (traits.is_skinned ? stats_.drawn_skinned_models : stats_.drawn_models)++;
+            has_batched_movers_ = has_batched_movers_ || traits.is_moving;
         }
-
-        const auto& world_transform = transform_comp.get_transform_global();
-
-        const auto current_time = lod_data.current_time;
-        const auto current_lod_index = lod_data.current_lod_index;
-        const auto target_lod_index = lod_data.target_lod_index;
-
-        // Optimized single-component LOD transition parameters
-        // Positive: current LOD fading out (1.0 -> 0.0)
-        // Negative: target LOD fading in (0.0 -> -1.0)
-        const float transition_progress = lod_data.transition_time > 0.0f 
-            ? current_time / lod_data.transition_time 
-            : 1.0f;
-        
-        const auto params = math::vec3{1.0f - transition_progress, 0.0f, 0.0f};      // Current LOD: positive, fading out
-        const auto params_inv = math::vec3{-transition_progress, 0.0f, 0.0f};        // Target LOD: negative, fading in
-
-        const auto& submesh_transforms = model_comp.get_submesh_transforms();
-        const auto& bone_transforms = model_comp.get_bone_transforms();
-        const auto& skinning_matrices = model_comp.get_skinning_transforms();
-
-        model_comp.set_last_render_frame(gfx::get_render_frame());
-
-        // Surfaces of the translucency pass leave the G-buffer; a model that has some is drawn again there.
-        bool has_forward = false;
-        auto extras = model_comp.get_submit_extras(false);
-        extras.material_pass = model_material_pass::deferred;
-        extras.found_forward = &has_forward;
-
-        // Check if this model can be batched (static mesh, no skinning). Movers stay
-        // batched: their instances carry the previous-frame transform alongside the
-        // current one, and the velocity pass re-rasterizes them with the IDENTICAL
-        // instanced matrix math (vs_velocity_instanced mirrors vs_deferred_geom_instanced
-        // bit for bit), so the EQUAL depth test holds without excluding them here.
-        const bool is_skinned = !skinning_matrices.empty();
-        // A morphed model draws its own deform streams, which batches do not bind.
-        const bool is_morphed = model_comp.get_morph_deform_binding() != nullptr;
-        // Skinned batching takes the skinned submeshes; the model's other submeshes then batch like a static model's.
-        const bool batch_skinned = is_skinned && skinned_batching_run_ && !is_morphed;
-        const bool can_batch =
-            batch_collector::is_static_mesh_batching_enabled() && (!is_skinned || batch_skinned) && !is_morphed;
-
-        if(batch_skinned)
+        if(ways.draws_alone())
         {
-            // Movers carry their previous palettes for the velocity pass, which draws these batches again.
-            const auto* prev_skinning = velocity_run_active_ && model_comp.has_motion()
-                                            ? &model_comp.get_prev_skinning_transforms()
-                                            : nullptr;
-            const auto rows = skinning_palettes.acquire(entity,
-                                                        skinning_matrices,
-                                                        prev_skinning,
-                                                        model_comp.get_skinning_pose_stamp(),
-                                                        model_comp.get_prev_skinning_pose_stamp(),
-                                                        model_comp.get_skinning_changes());
-            bool is_drawn = model.submit_for_skinned_batching(skinned_batch_collector_,
-                                                              world_transform,
-                                                              submesh_transforms,
-                                                              skinning_matrices,
-                                                              rows.current,
-                                                              rows.previous,
-                                                              current_lod_index,
-                                                              params.x,
-                                                              &view_frustum,
-                                                              &camera,
-                                                              extras);
-            if(math::epsilonNotEqual(current_time, 0.0f, math::epsilon<float>()))
+            const lone_model lone{element, ways};
+            draw_lone_model(pass, lone, camera);
+            if(velocity_run_active_)
             {
-                is_drawn = model.submit_for_skinned_batching(skinned_batch_collector_,
-                                                             world_transform,
-                                                             submesh_transforms,
-                                                             skinning_matrices,
-                                                             rows.current,
-                                                             rows.previous,
-                                                             target_lod_index,
-                                                             params_inv.x,
-                                                             &view_frustum,
-                                                             &camera,
-                                                             extras) ||
-                           is_drawn;
+                lone_models_.push_back(lone);
             }
-            // Counted like the shadow path: a model whose every submesh was culled draws nothing.
-            stats_.drawn_skinned_models += is_drawn ? 1 : 0;
         }
-
-        if (can_batch)
-        {
-            // Movers attach their previous-frame transforms so the velocity pass's
-            // instanced submit can pick their instances out of the shared batches.
-            auto batch_extras = extras;
-            if(velocity_run_active_ && model_comp.has_motion())
-            {
-                batch_extras.prev_world_transform = &model_comp.get_prev_world_transform();
-                batch_extras.prev_submesh_transforms = &model_comp.get_prev_submesh_transforms();
-            }
-            // Collect this model for batching with appropriate transforms
-            bool is_drawn = model.submit_for_batching(batch_collector_, world_transform, submesh_transforms, current_lod_index, params.x, &view_frustum, &camera, batch_extras);
-            // Handle LOD transitions for batched models
-            if(math::epsilonNotEqual(current_time, 0.0f, math::epsilon<float>()))
-            {
-                is_drawn = model.submit_for_batching(batch_collector_, world_transform, submesh_transforms, target_lod_index, params_inv.x, &view_frustum, &camera, batch_extras) ||
-                           is_drawn;
-            }
-            // A skinned model counted as a skinned one above; a model whose every submesh was culled draws nothing.
-            stats_.drawn_models += !is_skinned && is_drawn ? 1 : 0;
-        }
-        else
-        {
-            const auto camera_pos = camera.get_position();
-            const auto clip_planes = pipeline::get_material_clip_planes(camera);
-            model::submit_callbacks callbacks;
-            callbacks.setup_begin = [&](const model::submit_callbacks::params& submit_params)
-            {
-                if(submit_params.skinned)
-                {
-                    stats_.drawn_skinned_models++;
-                }
-                else
-                {
-                    stats_.drawn_models++;
-                }
-                geom_program& prog = submit_params.skinned ? geom_program_skinned_ : geom_program_;
-                prog.program->begin();
-                gfx::set_uniform(prog.u_camera_wpos, camera_pos);
-                gfx::set_uniform(prog.u_camera_clip_planes, clip_planes);
-            };
-            callbacks.setup_params_per_instance = [&](const model::submit_callbacks::params& submit_params)
-            {
-                geom_program& prog = submit_params.skinned ? geom_program_skinned_ : geom_program_;
-
-                gfx::set_uniform(prog.u_lod_params, params);
-            };
-            callbacks.setup_params_per_submesh =
-                [&](const model::submit_callbacks::params& submit_params, const material& mat)
-            {
-                if(submit_params.skinned)
-                {
-                    stats_.drawn_skinned_submeshes++;
-                }
-                else
-                {
-                    stats_.drawn_static_submeshes++;
-                }
-                geom_program& prog = submit_params.skinned ? geom_program_skinned_ : geom_program_;
-                const auto program_handle = submit_geometry_material(prog, mat, submit_params.mirrored);
-                bgfx::submit(pass.id,
-                             program_handle,
-                             0,
-                             submit_params.preserve_state ? BGFX_DISCARD_NONE : BGFX_DISCARD_ALL);
-            };
-            callbacks.setup_end = [&](const model::submit_callbacks::params& submit_params)
-            {
-                geom_program& prog = submit_params.skinned ? geom_program_skinned_ : geom_program_;
-
-                prog.program->end();
-            };
-
-            // Render individually (skinned meshes, complex transforms, etc.). With skinned batching on, only the
-            // model's other submeshes are left: no palettes = no skinned submeshes.
-            const auto& individual_skinning = batch_skinned ? model::get_empty_skinning() : skinning_matrices;
-            terrain_blend_point_ = math::vec3(world_transform.get_position());
-            model.submit(world_transform,
-                         submesh_transforms,
-                         bone_transforms,
-                         individual_skinning,
-                         current_lod_index,
-                         callbacks,
-                         &view_frustum,
-                         &camera,
-                         extras);
-            if(math::epsilonNotEqual(current_time, 0.0f, math::epsilon<float>()))
-            {
-                callbacks.setup_params_per_instance = [&](const model::submit_callbacks::params& submit_params)
-                {
-                    geom_program& prog = submit_params.skinned ? geom_program_skinned_ : geom_program_;
-
-                    gfx::set_uniform(prog.u_lod_params, params_inv);
-                };
-
-                model.submit(world_transform,
-                             submesh_transforms,
-                             bone_transforms,
-                             individual_skinning,
-                             target_lod_index,
-                             callbacks,
-                             &view_frustum,
-                             &camera,
-                             extras);
-            }
-            terrain_blend_point_.reset();
-        }
-        if(has_forward)
+        // The G-buffer left those surfaces out: the translucency pass draws them.
+        if(traits.has_forward)
         {
             translucent_models_.push_back(element);
             translucent_reads_.push_back(get_translucent_reads(element));
@@ -802,8 +794,7 @@ auto deferred::is_velocity_wanted(const run_params& params) const -> bool
     return has_temporal_effect || debug_pass_ == debug_pass_velocity || temporal_probe_pass_.is_busy();
 }
 
-void deferred::run_velocity_pass(const visibility_set_models_t& visibility_set,
-                                 const camera& camera,
+void deferred::run_velocity_pass(const camera& camera,
                                  gfx::render_view& rview,
                                  const usize32_t& render_size)
 {
@@ -871,8 +862,14 @@ void deferred::run_velocity_pass(const visibility_set_models_t& visibility_set,
         const auto& view_frustum = camera.get_frustum();
         const auto camera_position = camera.get_position();
 
-        for(const auto& element : visibility_set)
+        // The batched movers are drawn by submit_batched_velocity and submit_batched_skinned_velocity.
+        if(has_batched_movers_)
         {
+            velocity_movers_frame_ = gfx::get_render_frame();
+        }
+        for(const auto& lone : lone_models_)
+        {
+            const auto& element = lone.element;
             const auto& entity = element.entity;
             auto& model_comp = entity.get<model_component>();
             const auto& model = model_comp.get_drawn_model();
@@ -885,32 +882,15 @@ void deferred::run_velocity_pass(const visibility_set_models_t& visibility_set,
             {
                 continue;
             }
-            // Mover stamp for the GI reflection temporal's gate, BEFORE the batched skip so
-            // batched movers (drawn by submit_batched_velocity below) count too: the buffer
-            // holds object velocity this frame, so reflected-content stillness readings are
-            // trustworthy only under the gate's cap for the next temporal window.
             velocity_movers_frame_ = gfx::get_render_frame();
-            // Batchable movers were collected into the shared batches with their previous
-            // transforms and are drawn by submit_batched_velocity below - mirroring the
-            // G-buffer's can_batch split exactly so nothing draws twice.
-            const bool is_skinned = !model_comp.get_skinning_transforms().empty();
             const auto* morph_deform = model_comp.get_morph_deform_binding();
             const bool is_morphed = morph_deform != nullptr;
-            const bool batch_skinned = is_skinned && skinned_batching_run_ && !is_morphed;
-            const bool batched =
-                batch_collector::is_static_mesh_batching_enabled() && (!is_skinned || batch_skinned) && !is_morphed;
-            if(batched)
-            {
-                continue;
-            }
 
             const auto& transform_comp = entity.get<transform_component>();
             const auto& world_transform = transform_comp.get_transform_global();
             const auto& submesh_transforms = model_comp.get_submesh_transforms();
-            const auto& bone_transforms = model_comp.get_bone_transforms();
             // Batched skinned submeshes are submit_batched_skinned_velocity's; the model's other submeshes stay here.
-            const auto& skinning_matrices =
-                batch_skinned ? model::get_empty_skinning() : model_comp.get_skinning_transforms();
+            const auto& skinning_matrices = lone.ways.get_lone_skinning(model_comp);
 
             auto extras = model_comp.get_submit_extras(false);
             extras.material_pass = model_material_pass::deferred;
@@ -957,7 +937,6 @@ void deferred::run_velocity_pass(const visibility_set_models_t& visibility_set,
             // a one-transition-long approximation not worth a second draw.
             model.submit(world_transform,
                          submesh_transforms,
-                         bone_transforms,
                          skinning_matrices,
                          lod_index,
                          callbacks,
@@ -1037,6 +1016,10 @@ auto deferred::split_velocity_batches(const batch_collector& decal_receivers, co
             const bool is_offset = draws_animated_offsets_ && is_offset_animated(batch->key.material_ptr.get());
             (is_offset ? offset_batches_ : mover_batches_).push_back(batch);
         }
+    }
+    if(!offset_batches_.empty())
+    {
+        velocity_movers_frame_ = gfx::get_render_frame();
     }
     return !mover_batches_.empty() || !offset_batches_.empty();
 }
@@ -1358,7 +1341,6 @@ void deferred::draw_translucent_velocity(bgfx::ViewId view, const visibility_dat
     const auto& view_frustum = camera.get_frustum();
     model.submit(entity.get<transform_component>().get_transform_global(),
                  model_comp.get_submesh_transforms(),
-                 model_comp.get_bone_transforms(),
                  model_comp.get_skinning_transforms(),
                  element.lod_data.current_lod_index,
                  callbacks,
@@ -1522,16 +1504,12 @@ auto deferred::draw_gi_reflection_layer_model(bgfx::ViewId view,
         return false;
     }
     const auto& camera = run.cam;
-    const auto& lod_data = element.lod_data;
     const auto& world_transform = entity.get<transform_component>().get_transform_global();
-    const float transition_progress = lod_data.transition_time > 0.0f ? lod_data.current_time / lod_data.transition_time : 1.0f;
-    const math::vec3 params{1.0f - transition_progress, 0.0f, 0.0f};
-    const math::vec3 params_inv{-transition_progress, 0.0f, 0.0f};
     const auto camera_pos = camera.get_position();
     const auto clip_planes = pipeline::get_material_clip_planes(camera);
     auto extras = model_comp.get_submit_extras(false);
     extras.material_pass = model_material_pass::forward;
-    math::vec3 lod_params = params;
+    math::vec3 lod_params{0.0f};
     bool drew = false;
 
     model::submit_callbacks callbacks;
@@ -1572,31 +1550,21 @@ auto deferred::draw_gi_reflection_layer_model(bgfx::ViewId view,
     };
 
     const auto& submesh_transforms = model_comp.get_submesh_transforms();
-    const auto& bone_transforms = model_comp.get_bone_transforms();
     const auto& skinning_matrices = model_comp.get_skinning_transforms();
     const auto& view_frustum = camera.get_frustum();
-    model.submit(world_transform,
-                 submesh_transforms,
-                 bone_transforms,
-                 skinning_matrices,
-                 lod_data.current_lod_index,
-                 callbacks,
-                 &view_frustum,
-                 &camera,
-                 extras);
-    if(math::epsilonNotEqual(lod_data.current_time, 0.0f, math::epsilon<float>()))
-    {
-        lod_params = params_inv;
-        model.submit(world_transform,
-                     submesh_transforms,
-                     bone_transforms,
-                     skinning_matrices,
-                     lod_data.target_lod_index,
-                     callbacks,
-                     &view_frustum,
-                     &camera,
-                     extras);
-    }
+    for_each_shown_lod(element.lod_data,
+                       [&](uint32_t model_lod, float fade_param)
+                       {
+                           lod_params.x = fade_param;
+                           model.submit(world_transform,
+                                        submesh_transforms,
+                                        skinning_matrices,
+                                        model_lod,
+                                        callbacks,
+                                        &view_frustum,
+                                        &camera,
+                                        extras);
+                       });
     return drew;
 }
 
@@ -1817,18 +1785,14 @@ void deferred::draw_translucent_model(bgfx::ViewId view, size_t index, const run
         return;
     }
     const auto& camera = run.cam;
-    const auto& lod_data = element.lod_data;
     const auto& world_transform = entity.get<transform_component>().get_transform_global();
-    const float transition_progress = lod_data.transition_time > 0.0f ? lod_data.current_time / lod_data.transition_time : 1.0f;
-    const math::vec3 params{1.0f - transition_progress, 0.0f, 0.0f};
-    const math::vec3 params_inv{-transition_progress, 0.0f, 0.0f};
     const math::bbox bounds = model_comp.get_world_bounds();
     const forward_probe& probe = translucent_model_probes_[index];
     const auto camera_pos = camera.get_position();
     const auto clip_planes = pipeline::get_material_clip_planes(camera);
     auto extras = model_comp.get_submit_extras(false);
     extras.material_pass = model_material_pass::forward;
-    math::vec3 lod_params = params;
+    math::vec3 lod_params{0.0f};
 
     model::submit_callbacks callbacks;
     callbacks.setup_begin = [&](const model::submit_callbacks::params& submit_params)
@@ -1872,31 +1836,21 @@ void deferred::draw_translucent_model(bgfx::ViewId view, size_t index, const run
     };
 
     const auto& submesh_transforms = model_comp.get_submesh_transforms();
-    const auto& bone_transforms = model_comp.get_bone_transforms();
     const auto& skinning_matrices = model_comp.get_skinning_transforms();
     const auto& view_frustum = camera.get_frustum();
-    model.submit(world_transform,
-                 submesh_transforms,
-                 bone_transforms,
-                 skinning_matrices,
-                 lod_data.current_lod_index,
-                 callbacks,
-                 &view_frustum,
-                 &camera,
-                 extras);
-    if(math::epsilonNotEqual(lod_data.current_time, 0.0f, math::epsilon<float>()))
-    {
-        lod_params = params_inv;
-        model.submit(world_transform,
-                     submesh_transforms,
-                     bone_transforms,
-                     skinning_matrices,
-                     lod_data.target_lod_index,
-                     callbacks,
-                     &view_frustum,
-                     &camera,
-                     extras);
-    }
+    for_each_shown_lod(element.lod_data,
+                       [&](uint32_t model_lod, float fade_param)
+                       {
+                           lod_params.x = fade_param;
+                           model.submit(world_transform,
+                                        submesh_transforms,
+                                        skinning_matrices,
+                                        model_lod,
+                                        callbacks,
+                                        &view_frustum,
+                                        &camera,
+                                        extras);
+                       });
 }
 
 } // namespace rendering

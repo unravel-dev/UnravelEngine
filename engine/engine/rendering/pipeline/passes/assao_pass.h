@@ -2,6 +2,7 @@
 
 #include <engine/rendering/camera.h>
 #include <engine/rendering/gpu_program.h>
+#include <engine/rendering/gpu_resource_utils.h>
 #include <graphics/render_view.h>
 
 #include <array>
@@ -191,7 +192,7 @@ private:
 
         void destroy()
         {
-            bgfx::destroy(u_params);
+            gpu_resource::destroy_handle(u_params);
         }
 
         // clang-format off

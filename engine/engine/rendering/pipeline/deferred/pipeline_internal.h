@@ -29,6 +29,7 @@
 #include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
+#include <engine/rendering/model_render_records.h>
 #include <engine/rendering/pipeline/passes/pass_helpers.h>
 #include <engine/rendering/render_scale.h>
 #include <engine/rendering/renderer.h>

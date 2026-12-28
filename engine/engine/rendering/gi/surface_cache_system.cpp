@@ -23,6 +23,7 @@
 #include <engine/rendering/ecs/systems/skylight_system.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
+#include <engine/rendering/model_draw_parts.h>
 #include <engine/rendering/render_feature_support.h>
 
 #include <concurrency/parallel.h>
@@ -818,26 +819,16 @@ void surface_cache_system::walk_scene(scene& scn)
             {
                 return;
             }
-            // Place each submesh's OWN field wherever that submesh is DRAWN, which means making
-            // the same per-submesh decision model::submit makes (see the has_transforms branch
-            // in submit_for_batching):
-            //
-            //   - A submesh with mapped node transforms is drawn once at each of them. A model
-            //     is an entity hierarchy, and the geometry hangs off child entities carrying
-            //     submesh_component; model::submit uses those children's global transforms
-            //     DIRECTLY, without composing them with the root, and importers routinely bake
-            //     an axis convention into that child node. The transforms also differ BETWEEN
-            //     submeshes on a real model, so one whole-mesh field placed at each transform
-            //     in turn would duplicate the entire model once per transform.
-            //   - A submesh with none is drawn at the model's own transform.
-            //
-            // The test has to be on THIS submesh's transform list. Testing whether the outer
-            // list is populated instead reads as "the hierarchy resolved" and is true for a
-            // primitive, whose pose is sized to the submesh count but never mapped, because
-            // nothing carries a submesh_component -- so every primitive would silently vanish
-            // from GI while still rendering normally.
-            const auto& submesh_transforms = model_comp.get_submesh_transforms();
+            // Each submesh's OWN field goes wherever that submesh is drawn (for_each_draw_place): the nodes of a model
+            // differ from submesh to submesh, and a mesh without nodes is drawn at the model's own transform. A submesh
+            // switched off is not drawn, so it neither occludes nor bounces light.
             const math::mat4& world_transform = transform_comp.get_transform_global().get_matrix();
+            const model_draw_pose posed{world_transform,
+                                        nullptr,
+                                        model_comp.get_submesh_transforms(),
+                                        nullptr,
+                                        model::get_empty_skinning(),
+                                        nullptr};
             const uint64_t entity_key = uint64_t(static_cast<uint32_t>(entity)) << 32u;
             const size_t submesh_count = mesh_ptr->get_submeshes_count();
             for(uint32_t submesh_index = 0; submesh_index < uint32_t(submesh_count); ++submesh_index)
@@ -851,25 +842,12 @@ void surface_cache_system::walk_scene(scene& scn)
                     continue;
                 }
                 const uint64_t submesh_key = entity_key | (uint64_t(submesh_index) << 16u);
-                if(!submesh_transforms.has_transforms(submesh_index))
-                {
-                    add_placement(scn, submesh_key, *surface, world_transform);
-                    continue;
-                }
-                const size_t transform_count = submesh_transforms.get_transform_count(submesh_index);
-                for(size_t instance_index = 0; instance_index < transform_count; ++instance_index)
-                {
-                    // Null for an inactive or out-of-range instance, which is the same accessor
-                    // and therefore the same answer the renderer gets: a submesh switched off is
-                    // not drawn, so it must not occlude or bounce light either.
-                    const math::mat4* transform_ptr =
-                        submesh_transforms.get_transform(submesh_index, instance_index);
-                    if(transform_ptr == nullptr)
-                    {
-                        continue;
-                    }
-                    add_placement(scn, submesh_key | (uint64_t(instance_index) & 0xFFFFu), *surface, *transform_ptr);
-                }
+                for_each_draw_place(posed,
+                                    submesh_index,
+                                    [&](const model_draw_place& place)
+                                    {
+                                        add_placement(scn, submesh_key | (uint64_t(place.index) & 0xFFFFu), *surface, *place.world);
+                                    });
             }
         });
     walk_terrains(scn);

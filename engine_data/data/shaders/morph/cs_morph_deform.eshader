@@ -1,0 +1,107 @@
+[code]
+/*
+ * The morph deform pass's shader (morph_deform_dispatcher.h), dispatched for the models of a mesh whose deform streams lie
+ * in one page: writes each vertex a target moves into the model's stream, its rest position and basis from the mesh plus
+ * its deltas times the model's weights. A vertex lists its own deltas, so each thread writes one vertex and no thread
+ * waits for another. The normal is renormalized, the tangent made orthogonal to it again and the bitangent rebuilt with
+ * the handedness it had, packed as bgfx::vertexPack packs the mesh (write_morphed_vertices does the same on the CPU). The
+ * groups along x go over the slots, those along y over the models.
+ */
+
+#include "morph_common.sh"
+
+/// The mesh's deltas (morph_deform_plan::make_delta_table): MORPH_SLOT_UINTS for each slot and once more for the end, the
+/// target of each delta, then MORPH_DELTA_UINTS for each delta.
+BUFFER_RO(b_morph_deltas, uint, 0);
+/// The models: the first vertex of the model's stream, then its weight for each of the mesh's targets as float bits, 0 for
+/// one that moves nothing.
+BUFFER_RO(b_morph_models, uint, 1);
+/// The mesh's vertex buffer, read as uints.
+BUFFER_RAW_RO(b_morph_mesh, 2);
+/// The deform streams, MORPH_STREAM_UINTS a vertex.
+BUFFER_RAW_WO(b_morph_deformed, 3);
+
+/// A 10-bit signed normalized component, as morph_targets.cpp packs it.
+float unpack_snorm10(uint bits)
+{
+	int value = int(bits << 22u) >> 22;
+	return max(float(value) / 511.0, -1.0);
+}
+
+/// A normal delta pack_morph_normal packed: each component in -2..2.
+vec3 unpack_morph_normal(uint packed)
+{
+	return vec3(unpack_snorm10(packed & 1023u), unpack_snorm10((packed >> 10u) & 1023u),
+				unpack_snorm10((packed >> 20u) & 1023u)) * 2.0;
+}
+
+/// A basis vector packed as 3 x Uint8 normalized, decoded as the mesh shaders decode it (a_normal * 2.0 - 1.0).
+vec3 unpack_basis_vector(uint word)
+{
+	vec3 bytes = vec3(float(word & 255u), float((word >> 8u) & 255u), float((word >> 16u) & 255u));
+	return bytes / 255.0 * 2.0 - 1.0;
+}
+
+/// @p value packed as bgfx::vertexPack packs a normalized 3 x Uint8 attribute marked as int: value * 127 + 128,
+/// truncated.
+uint pack_basis_vector(vec3 value)
+{
+	vec3 bytes = clamp(value, -1.0, 1.0) * 127.0 + 128.0;
+	return uint(bytes.x) | (uint(bytes.y) << 8u) | (uint(bytes.z) << 16u);
+}
+
+NUM_THREADS(MORPH_GROUP_SIZE, 1, 1)
+void main()
+{
+	uint slot_count = uint(u_morph_step.x);
+	uint slot = gl_GlobalInvocationID.x;
+	if(slot < slot_count)
+	{
+		uint model = uint(u_morph_step.z) * MORPH_BLOCK_UINTS + gl_WorkGroupID.y * uint(u_morph_step.w);
+		uint weights = model + 1u;
+		uint vertex_index = b_morph_deltas[slot * MORPH_SLOT_UINTS];
+		uint first_delta = b_morph_deltas[slot * MORPH_SLOT_UINTS + 1u];
+		uint end_delta = b_morph_deltas[(slot + 1u) * MORPH_SLOT_UINTS + 1u];
+		uint targets = (slot_count + 1u) * MORPH_SLOT_UINTS;
+		uint deltas = targets + b_morph_deltas[slot_count * MORPH_SLOT_UINTS + 1u];
+
+		vec3 moved = vec3(0.0, 0.0, 0.0);
+		vec3 turned = vec3(0.0, 0.0, 0.0);
+		for(uint i = first_delta; i < end_delta; ++i)
+		{
+			float weight = uintBitsToFloat(b_morph_models[weights + b_morph_deltas[targets + i]]);
+			if(weight != 0.0)
+			{
+				uint delta = deltas + i * MORPH_DELTA_UINTS;
+				moved += vec3(uintBitsToFloat(b_morph_deltas[delta]),
+							  uintBitsToFloat(b_morph_deltas[delta + 1u]),
+							  uintBitsToFloat(b_morph_deltas[delta + 2u])) * weight;
+				turned += unpack_morph_normal(b_morph_deltas[delta + 3u]) * weight;
+			}
+		}
+
+		uint mesh = vertex_index * uint(u_morph_step.y);
+		uint deformed = (b_morph_models[model] + vertex_index) * MORPH_STREAM_UINTS;
+		vec3 position = vec3(rawLoadFloat(b_morph_mesh, mesh), rawLoadFloat(b_morph_mesh, mesh + 1u),
+							 rawLoadFloat(b_morph_mesh, mesh + 2u)) + moved;
+		vec3 normal = normalize(unpack_basis_vector(rawLoadUint(b_morph_mesh, mesh + MORPH_BASIS_UINT)));
+		vec3 tangent = unpack_basis_vector(rawLoadUint(b_morph_mesh, mesh + MORPH_BASIS_UINT + 1u));
+		vec3 bitangent = unpack_basis_vector(rawLoadUint(b_morph_mesh, mesh + MORPH_BASIS_UINT + 2u));
+		float handedness = dot(cross(normal, tangent), bitangent) < 0.0 ? -1.0 : 1.0;
+
+		vec3 morphed_normal = normal + turned;
+		float normal_length = length(morphed_normal);
+		morphed_normal = normal_length > 1e-6 ? morphed_normal / max(normal_length, 1e-6) : normal;
+		vec3 morphed_tangent = tangent - morphed_normal * dot(morphed_normal, tangent);
+		float tangent_length = length(morphed_tangent);
+		morphed_tangent = tangent_length > 1e-6 ? morphed_tangent / max(tangent_length, 1e-6) : tangent;
+		vec3 morphed_bitangent = cross(morphed_normal, morphed_tangent) * handedness;
+
+		rawStoreFloat(b_morph_deformed, deformed, position.x);
+		rawStoreFloat(b_morph_deformed, deformed + 1u, position.y);
+		rawStoreFloat(b_morph_deformed, deformed + 2u, position.z);
+		rawStoreUint(b_morph_deformed, deformed + MORPH_BASIS_UINT, pack_basis_vector(morphed_normal));
+		rawStoreUint(b_morph_deformed, deformed + MORPH_BASIS_UINT + 1u, pack_basis_vector(morphed_tangent));
+		rawStoreUint(b_morph_deformed, deformed + MORPH_BASIS_UINT + 2u, pack_basis_vector(morphed_bitangent));
+	}
+}

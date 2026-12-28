@@ -518,21 +518,21 @@ auto assao_pass::get_ao_texture(gfx::render_view& rview) const -> gfx::texture::
 
 auto assao_pass::shutdown() -> int32_t
 {
-    // Cleanup.
+    // Cleanup. A pass that was never initialized holds no handle yet.
 
     m_uniforms.destroy();
 
-    bgfx::destroy(u_rect);
+    gpu_resource::destroy_handle(u_rect);
 
-    bgfx::destroy(s_normalmapSource);
-    bgfx::destroy(s_blurInput);
-    bgfx::destroy(s_finalSSAO);
-    bgfx::destroy(s_depthSource);
-    bgfx::destroy(s_viewspaceDepthSource);
-    bgfx::destroy(s_viewspaceDepthSourceMirror);
-    bgfx::destroy(s_importanceMap);
+    gpu_resource::destroy_handle(s_normalmapSource);
+    gpu_resource::destroy_handle(s_blurInput);
+    gpu_resource::destroy_handle(s_finalSSAO);
+    gpu_resource::destroy_handle(s_depthSource);
+    gpu_resource::destroy_handle(s_viewspaceDepthSource);
+    gpu_resource::destroy_handle(s_viewspaceDepthSourceMirror);
+    gpu_resource::destroy_handle(s_importanceMap);
 
-    bgfx::destroy(m_loadCounter);
+    gpu_resource::destroy_handle(m_loadCounter);
 
     m_prepareDepthsProgram.reset();
     m_prepareNormalsProgram.reset();

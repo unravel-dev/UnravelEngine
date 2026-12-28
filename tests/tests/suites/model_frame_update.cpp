@@ -59,10 +59,7 @@ auto make_update_mesh(const std::string& name, update_mesh_kind kind) -> asset_h
 {
     const bool has_nodes = kind == update_mesh_kind::nodes || kind == update_mesh_kind::skinned;
     const bool has_bones = kind == update_mesh_kind::skinned || kind == update_mesh_kind::bones_only;
-    mesh::load_data data;
-    mesh_shape shape;
-    shape.kind = mesh_shape_kind::cube;
-    check(build_shape_load_data(shape, data), name + ": the cube is built");
+    auto data = make_shape_data(mesh_shape_kind::cube);
     if(has_nodes)
     {
         data.root_node = std::make_unique<mesh::armature_node>();
@@ -74,21 +71,9 @@ auto make_update_mesh(const std::string& name, update_mesh_kind kind) -> asset_h
     }
     if(has_bones)
     {
-        data.submeshes.front().skinned = true;
-        skin_bind_data::bone_influence bone;
-        bone.bone_id = name + " Part";
-        for(uint32_t v = 0; v < data.vertex_count; ++v)
-        {
-            bone.influences.push_back({v, 1.0f});
-        }
-        data.skin_data.add_bone(bone);
-        check(mesh::apply_skin_to_load_data(data), name + ": the skin is baked");
+        skin_to_bone(data, name + " Part");
     }
-    auto result = std::make_shared<mesh>();
-    check(result->load_mesh(std::move(data), false), name + ": the mesh loads");
-    const auto handle = publish_asset("engine:/embedded/model_frame_update_test/" + name, result);
-    handle.get();
-    return handle;
+    return publish_mesh("engine:/embedded/model_frame_update_test/" + name, std::move(data));
 }
 
 auto make_update_model(const asset_handle<mesh>& first_lod) -> model

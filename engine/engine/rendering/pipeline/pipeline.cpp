@@ -3,6 +3,7 @@
 #include "engine/rendering/camera.h"
 #include "glm/ext.hpp"
 #include <engine/rendering/batch_collector.h>
+#include <engine/rendering/model_render_records.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/components/layer_component.h>
@@ -1006,145 +1007,125 @@ void pipeline::set_shadow_lod_bias(float bias)
     shadow_lod_bias.store(bias, std::memory_order_relaxed);
 }
 
-void pipeline::gather_visible_models(scene& scn,
-    const camera* cam, 
-    visibility_flags query, 
-    const layer_mask& render_mask, 
-    delta_t dt,
-    const std::function<void(entt::handle entity, const lod_data& lod_data)>& lod_data_callback,
-    const camera* lod_reference_cam)
+namespace
 {
-    
-    APP_SCOPE_PERF(cam ? "Rendering/Cull Models  " : "Rendering/Gather Models");
-    static const std::string thread_name = "Rendering/Gather Models Thread";
-    tpp::this_thread::register_this_thread(thread_name, true);
-    auto view = scn.registry->view<transform_component, model_component, layer_component, active_component>();
+/// Fewest models culled across the frame pool: for fewer, waking the pool costs more than reading the records and opening
+/// the models in view.
+constexpr uint32_t MIN_PARALLEL_CULLS = 3072;
 
-    if(cam)
-    {
-        // first force get the frustum to ensure it is up to date. it is internally cached and we don't want
-        // to updated it in the loop since it is not thread safe. Force it here.
-        auto& frustum = cam->get_frustum();
-        BX_UNUSED(frustum);
-    }
+/// Whether @p record is of a model that @p query asks for, on one of the layers of @p render_mask.
+auto is_queried_model(const model_cull_record& record, pipeline::visibility_flags query, const layer_mask& render_mask) -> bool
+{
+    return (record.layers & render_mask.mask) != 0 &&
+           ((query & pipeline::visibility_query::is_static) == 0 || record.is_static) &&
+           ((query & pipeline::visibility_query::is_shadow_caster) == 0 || record.casts_shadow);
+}
 
-    // Dispatched over the view's LEADING POOL (for_each_entity_par): its packed entity array is
-    // random access, so the pool carves chunks in O(1), and the view's filter - the three
-    // membership tests its forward-only iterator ran serially per step - runs inside each task.
-    // One result slot per packed position, sized once per call and reused across calls.
-    const auto* leading = view.handle();
-    if(leading == nullptr)
-    {
-        return;
-    }
-    const size_t slot_count = leading->size();
-    cull_lod_data_.resize(slot_count);
-    cull_visible_.assign(slot_count, 0u);
+/// Whether the model of @p record is in @p cam's view: measured, in its frustum and large enough on screen.
+auto is_model_in_view(const model_cull_record& record, const camera& cam) -> bool
+{
+    return record.world_bounds.is_populated() && cam.get_frustum().test_aabb(record.world_bounds) &&
+           !record.is_too_small(compute_bounds_screen_radius_squared(record.world_bounds, cam));
+}
+} // namespace
+
+void pipeline::gather_visible_models(scene& scn,
+                                     const camera& cam,
+                                     visibility_flags query,
+                                     const layer_mask& render_mask,
+                                     delta_t dt,
+                                     const std::function<void(entt::handle entity, uint32_t slot, const lod_data& lod_data)>& on_visible,
+                                     pipeline_stats* counts)
+{
+    APP_SCOPE_PERF("Rendering/Cull Models");
+    static const std::string thread_name = "Rendering/Cull Models Thread";
+    const auto& records = model_render_records::get_current(*scn.registry);
+    const uint32_t slot_count = records.get_slot_count();
+    // Resolves what the camera caches at its first use (the projection with it), which the tasks may not do.
+    cam.get_frustum();
     const uint64_t frame = gfx::get_render_frame();
 
-    // get_lod_data_for_camera is not thread safe, but each entity is visited by exactly one
-    // task, so the per-entity state is never shared. Results land in per-entity slots and are
-    // emitted below in pool order: the visibility set is deterministic frame to frame (the
-    // concurrent queue this replaced returned them in whatever order the pool threads finished)
-    // and nothing is allocated per call.
-    poolstl::for_each_entity_par(true,
-        view,
-        [&](const entt::entity entity)
-        {
-            tpp::this_thread::register_this_thread(thread_name, true);
-            const size_t index = leading->index(entity);
+    // One result per slot, reused across calls: no task writes what another one does, and the visible set comes out in
+    // the order of the slots, the same every frame.
+    cull_lods_.assign(slot_count, nullptr);
+    poolstl::for_each_par_if(slot_count >= MIN_PARALLEL_CULLS,
+                             poolstl::iota_iter<uint32_t>(0),
+                             poolstl::iota_iter<uint32_t>(slot_count),
+                             [&](uint32_t slot)
+                             {
+                                 const auto* record = records.find(slot);
+                                 if(record == nullptr || !is_queried_model(*record, query, render_mask) ||
+                                    !is_model_in_view(*record, cam))
+                                 {
+                                     return;
+                                 }
+                                 // Only a model in the view is opened. Its mesh may be read, which takes a registered
+                                 // thread.
+                                 tpp::this_thread::register_this_thread(thread_name, true);
+                                 auto& model_comp = scn.registry->get<model_component>(records.get_entity(slot));
+                                 cull_lods_[slot] = model_comp.update_view_lod(cam, frame, dt.count());
+                             });
 
-            auto&& [transform_comp, model_comp, layer_comp, active_comp] = view.get(entity);
-            
-            // Get layer component if it exists, otherwise use default layer
-            auto entity_layer = layer_comp.layers;
-            
-            // Layer filtering - check if entity's layer matches camera's render mask
-            if((entity_layer.mask & render_mask.mask) == 0)
-            {
-                return; // Entity's layer is not visible to this camera
-            }
-
-            // Early exit checks
-            if(!model_comp.is_enabled()) 
-            {
-                return;
-            }
-            if((query & visibility_query::is_static) && !model_comp.is_static()) 
-            {
-                return;
-            }
-            if((query & visibility_query::is_shadow_caster) && !model_comp.casts_shadow()) 
-            {
-                return;
-            }
-            
-            auto& current_lod_data = model_comp.get_lod_data_for_camera(cam, frame);
-            bool is_visible = true;
-
-            if(cam)
-            {
-                const auto& model = model_comp.get_drawn_model();
-
-
-                if(!model.is_valid())
-                {
-                    return;
-                }
-
-                // LOD and culling both measure the pose-aware world AABB (static bounds
-                // unioned with the cached per-submesh/skinned pose bounds) - one source of
-                // truth for "where the rendered geometry actually is". Refreshed by
-                // model_system::on_frame_before_render, which runs before any render path.
-                const auto& world_bounds = model_comp.get_world_bounds();
-
-                if(!model.calculate_lod_data(current_lod_data, world_bounds, *cam, dt.count()))
-                {
-                    return;
-                }
-
-                // Bind-pose local bounds are never used for culling or LOD - they don't
-                // track node/bone animation.
-                is_visible = cam->get_frustum().test_aabb(world_bounds);
-            }
-            else if(lod_reference_cam)
-            {
-                // No frustum culling (e.g. shadow gathering renders casters outside the view),
-                // but select a distance-appropriate LOD from the reference camera plus the
-                // shadow bias instead of always rendering LOD 0.
-                const auto& model = model_comp.get_drawn_model();
-
-                if(model.is_valid())
-                {
-                    const auto lod = model.compute_lod_index(model_comp.get_world_bounds(),
-                                                             *lod_reference_cam,
-                                                             get_shadow_lod_bias());
-                    current_lod_data.current_lod_index = lod;
-                    current_lod_data.target_lod_index = lod;
-                    current_lod_data.current_time = 0.0f;
-                    current_lod_data.transition_time = 0.0f;
-                }
-            }
-
-            if(is_visible)
-            {
-                cull_lod_data_[index] = current_lod_data;
-                cull_visible_[index] = 1u;
-            }
-        });
-
-    // Nothing touches the pool between the dispatch and here, so a slot's packed position still
-    // names its entity.
-    const entt::entity* packed = leading->data();
-    for(size_t index = 0; index < slot_count; ++index)
+    for(uint32_t slot = 0; slot < slot_count; ++slot)
     {
-        if(cull_visible_[index] != 0u)
+        if(cull_lods_[slot] != nullptr)
         {
-            lod_data_callback(scn.create_handle(packed[index]), cull_lod_data_[index]);
+            on_visible(scn.create_handle(records.get_entity(slot)), slot, *cull_lods_[slot]);
         }
+    }
+    if(counts != nullptr)
+    {
+        count_culled_models(records, cam, query, render_mask, *counts);
     }
 }
 
+void pipeline::count_culled_models(const model_render_records& records,
+                                   const camera& cam,
+                                   visibility_flags query,
+                                   const layer_mask& render_mask,
+                                   pipeline_stats& counts) const
+{
+    APP_SCOPE_PERF("Rendering/Count Culled Models");
+    const auto get_slot = [](size_t index)
+    {
+        return uint32_t(index);
+    };
+    for(uint32_t slot = 0; slot < cull_lods_.size(); ++slot)
+    {
+        records.prefetch_draws(get_slot, slot);
+        submesh_counts submeshes;
+        if(const auto* lods = cull_lods_[slot]; lods != nullptr)
+        {
+            submeshes = records.count_submeshes(slot, lods->current_lod_index, &cam);
+        }
+        else if(const auto* record = records.find(slot); record != nullptr && is_queried_model(*record, query, render_mask))
+        {
+            submeshes = records.count_submeshes(slot, 0, nullptr);
+        }
+        counts.visible_submeshes += submeshes.visible;
+        counts.culled_submeshes += submeshes.culled;
+        // A model with nothing to draw is in neither count.
+        counts.visible_models += submeshes.visible > 0 ? 1 : 0;
+        counts.culled_models += submeshes.visible == 0 && submeshes.culled > 0 ? 1 : 0;
+    }
+}
+
+void pipeline::gather_shadow_casters(
+    scene& scn,
+    const layer_mask& render_mask,
+    const std::function<void(entt::handle entity, uint32_t slot, const model_cull_record& record)>& on_caster)
+{
+    APP_SCOPE_PERF("Rendering/Gather Shadow Casters");
+    const auto& records = model_render_records::get_current(*scn.registry);
+    for(uint32_t slot = 0; slot < records.get_slot_count(); ++slot)
+    {
+        const auto* record = records.find(slot);
+        if(record != nullptr && is_queried_model(*record, visibility_query::is_shadow_caster, render_mask))
+        {
+            on_caster(scn.create_handle(records.get_entity(slot)), slot, *record);
+        }
+    }
+}
 
 auto pipeline::create_run_params(entt::handle camera_ent) const -> rendering::pipeline::run_params
 {
@@ -2534,6 +2515,25 @@ auto pipeline::begin_particle_material(const ps_soa::render_batch& batch, const 
 }
 
 // pipeline_stats implementation
+namespace
+{
+/// The last render frame pipeline_stats::request_view_counts asked counts for; 0 before the first call.
+std::atomic<uint32_t> view_counts_requested_until{0};
+/// Frames a request keeps the views counting: enough for a statistics view that asks once a frame to see a count.
+constexpr uint32_t VIEW_COUNT_REQUEST_FRAMES = 3;
+} // namespace
+
+void pipeline_stats::request_view_counts()
+{
+    view_counts_requested_until.store(gfx::get_render_frame() + VIEW_COUNT_REQUEST_FRAMES, std::memory_order_relaxed);
+}
+
+auto pipeline_stats::are_view_counts_requested() -> bool
+{
+    const uint32_t until = view_counts_requested_until.load(std::memory_order_relaxed);
+    return until != 0 && gfx::get_render_frame() <= until;
+}
+
 void pipeline_stats::add_batch_stats(const batch_stats& stats)
 {
     batching_stats.total_batches += stats.total_batches;
@@ -2554,11 +2554,17 @@ void pipeline_stats::add_stats(const pipeline_stats& stats)
     drawn_static_submeshes += stats.drawn_static_submeshes;
     drawn_skinned_models += stats.drawn_skinned_models;
     drawn_skinned_submeshes += stats.drawn_skinned_submeshes;
-    drawn_models_for_shadows += stats.drawn_models_for_shadows;
     drawn_submeshes_for_shadows += stats.drawn_submeshes_for_shadows;
-    drawn_skinned_models_for_shadows += stats.drawn_skinned_models_for_shadows;
     drawn_skinned_submeshes_for_shadows += stats.drawn_skinned_submeshes_for_shadows;
+    visible_models += stats.visible_models;
+    culled_models += stats.culled_models;
+    visible_submeshes += stats.visible_submeshes;
+    culled_submeshes += stats.culled_submeshes;
+    drawn_shadow_casters += stats.drawn_shadow_casters;
+    held_shadow_casters += stats.held_shadow_casters;
+    culled_shadow_casters += stats.culled_shadow_casters;
     drawn_lights += stats.drawn_lights;
+    culled_lights += stats.culled_lights;
     drawn_lights_casting_shadows += stats.drawn_lights_casting_shadows;
     shadow_maps_rendered += stats.shadow_maps_rendered;
     shadow_maps_reused += stats.shadow_maps_reused;

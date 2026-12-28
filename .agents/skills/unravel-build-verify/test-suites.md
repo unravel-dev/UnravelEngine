@@ -84,9 +84,11 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `texture residency` | the eviction planner and registry: drops to mip tails, rises, read kinds, accounting, the frame pass |
 | `render change` | render change tracking: what an edit changes, per aspect |
 | `render culling / batching` | CPU culling and batching, shadow culling |
+| `model culling` | what the camera and the shadow casters are culled from (`model_render_records`), held against the components, levels of detail that fade only in view, and the drawn and culled counts of the statistics |
+| `model draw records` | what the passes draw of a model (`model_draw_record`, `model_draw_parts`), held against what its component says: rigid, skinned and morphed models, their levels, and what is batched |
 | `lights` | a light's color temperature, its draw distance, and the light list the GI reads (`gpu_light_buffer`) |
 | `shadow atlas` | where each light's shadow map sits |
-| `shadow caching` | what shadow map caching keys on outside the shadow pass |
+| `shadow caching` | what shadow map caching keys on outside the shadow pass, and the casters the statistics count as drawn, kept and culled |
 | `cascade placement` | where a directional light's cascades sit (`shadow::place_cascades`): steady sizes and grids, full coverage |
 | `pre-exposure` | the view pre-exposure's GPU share and uniform layout |
 | `fog` | height fog document round trip, volume blending (effects fading with their volume, turned boxes), fog pass parameters, froxel grids |
@@ -146,7 +148,8 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `vertex attributes` | the mesh vertex's colour and second UV set: layout, import defaults, the recorded channels, shapes |
 | `normal map green` | a normal map's green direction from its texels, its file name and its model, the Normal Y setting; `UNRAVEL_NORMAL_MAP_CORPUS=<list>` reads a list of maps |
 | `morph targets` | morph target data, the CPU deform against a reference, glTF import, model weights and their prefab merge |
-| `morph deform` | the morph deform pass's streams over frames on the Noop renderer (CPU path), and the models it looks at |
+| `morph deform` | the morph deform pass's streams over frames on the Noop renderer (CPU path), the models it looks at, and the pages their streams lie in |
+| `morph deform plan` | the tables of the dispatches models share (`morph_deform_plan`), followed on the CPU and held against the CPU deform, and the sizes the shaders share with C++ |
 | `model frame update` | which models get armatures and default materials in a frame, and the nodes a mesh change leaves |
 | `mesh import corpus digest` | imports the models `UNRAVEL_MESH_IMPORT_CORPUS=<list>` names; SKIP without it |
 | `fs protocols` | path protocols, long paths, `fs::file_ostream` |

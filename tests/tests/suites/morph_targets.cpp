@@ -322,6 +322,34 @@ void test_model_weights_ignore_non_finite()
                              {"Blink", std::numeric_limits<float>::infinity()}});
     check(model.get_morph_weights() == std::vector<morph_weight>{{"Open", 1.0f}},
           "replacing the weights leaves out the entries that are not finite numbers");
+    model.set_morph_weights({{"Open", 1.0f}, {"Smile", 0.5f}, {"Open", 2.0f}});
+    check(model.get_morph_weights() == std::vector<morph_weight>{{"Open", 1.0f}, {"Smile", 0.5f}},
+          "and a name listed before");
+}
+
+/// The weights a model sets are found whatever their order, though they are looked for in the targets' order first.
+void test_model_weights_in_any_order()
+{
+    const auto targets = make_face_targets();
+    std::vector<std::string> names{"Open", "Gone", "Smile", "Blink"};
+    std::sort(names.begin(), names.end());
+    bool is_found = true;
+    do
+    {
+        model_component model;
+        for(const auto& name : names)
+        {
+            model.set_morph_weight(name, float(name.size()) + float(name.front()));
+        }
+        std::vector<float> weights;
+        model.resolve_morph_weights(targets, weights);
+        for(size_t i = 0; i < weights.size(); ++i)
+        {
+            const auto& name = targets.targets[i].name;
+            is_found = is_found && weights[i] == float(name.size()) + float(name.front());
+        }
+    } while(std::next_permutation(names.begin(), names.end()));
+    check(is_found, "each target takes the weight set by its name, in any order of the weights");
 }
 
 void test_weight_versions_are_unique_across_models()
@@ -894,6 +922,7 @@ void run_morph_targets(rtti::context& ctx)
     RUN_CASE(test_model_weights());
     RUN_CASE(test_model_weights_save_by_name());
     RUN_CASE(test_model_weights_ignore_non_finite());
+    RUN_CASE(test_model_weights_in_any_order());
     RUN_CASE(test_weight_versions_are_unique_across_models());
     RUN_CASE(test_model_weights_readable_round_trip());
     RUN_CASE(test_import_normals_without_turns_are_calculated());

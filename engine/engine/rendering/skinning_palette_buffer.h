@@ -1,4 +1,5 @@
 #pragma once
+#include <engine/ecs/registry_entity.h>
 #include <engine/engine_export.h>
 #include <engine/rendering/shader_buffer.h>
 
@@ -104,6 +105,17 @@ public:
         hpp::span<const uint32_t> current;
         /// Empty unless acquire() was asked for the previous palettes.
         hpp::span<const uint32_t> previous;
+
+        /// The first row of palette @p index; skinning_palette_rows::INVALID_ROW when it has no bones.
+        auto get_current(uint32_t index) const -> uint32_t
+        {
+            return index < current.size() ? current[index] : skinning_palette_rows::INVALID_ROW;
+        }
+        /// Where palette @p index was last frame: its current rows when the previous palettes were not asked for.
+        auto get_previous(uint32_t index) const -> uint32_t
+        {
+            return index < previous.size() ? previous[index] : get_current(index);
+        }
     };
 
     skinning_palette_buffer();
@@ -174,23 +186,6 @@ public:
     auto get_kept_rows() const -> hpp::span<const math::vec4>;
 
 private:
-    /// A model entity in one registry; the entity carries its version, so a recycled id is another owner.
-    struct owner_key
-    {
-        const entt::registry* registry = nullptr;
-        entt::entity entity = entt::null;
-
-        auto operator==(const owner_key& other) const -> bool
-        {
-            return registry == other.registry && entity == other.entity;
-        }
-    };
-
-    struct owner_key_hash
-    {
-        auto operator()(const owner_key& key) const noexcept -> std::size_t;
-    };
-
     /// Rows from first on, count of them.
     struct row_range
     {
@@ -312,7 +307,7 @@ private:
     /// The palettes' first rows, a run per owner (and a second run once its previous palettes were asked for).
     std::vector<uint32_t> first_rows_;
     /// Every owner drawn in the last SKINNING_PALETTE_KEPT_FRAMES frames.
-    entt::dense_map<owner_key, owner_entry, owner_key_hash> owners_;
+    entt::dense_map<registry_entity, owner_entry, registry_entity_hash> owners_;
     /// The kept rows as the storage holds them, the room for them its size: kept_used_ rows handed out, kept_free_ of
     /// those freed since the last arrange.
     std::vector<math::vec4> kept_rows_;

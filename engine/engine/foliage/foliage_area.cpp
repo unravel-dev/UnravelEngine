@@ -112,14 +112,6 @@ auto get_foliage_area_sorted_hidden(const foliage_area_source& source) -> std::v
     return ids;
 }
 
-auto make_foliage_area_table(const void* data, uint32_t size) -> bgfx::IndexBufferHandle
-{
-    static constexpr uint32_t none = 0;
-    const bool is_empty = data == nullptr || size == 0;
-    return bgfx::createIndexBuffer(bgfx::copy(is_empty ? static_cast<const void*>(&none) : data, is_empty ? uint32_t(sizeof(none)) : size),
-                                   BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_INDEX32);
-}
-
 auto get_foliage_area_box_min(const math::vec3& eye,
                               const math::vec3& size,
                               float snap,

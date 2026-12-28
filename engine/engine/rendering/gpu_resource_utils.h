@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <vector>
 
 /**
  * @file gpu_resource_utils.h
@@ -76,6 +77,23 @@ inline auto get_max_uint4_buffer_bytes() -> uint64_t
     const uint64_t most = is_direct3d ? std::min<uint64_t>(caps.max_storage_buffer_size, max_view_bytes) : caps.max_storage_buffer_size;
     constexpr uint64_t row_bytes = 4 * sizeof(uint32_t);
     return most > row_bytes ? most / row_bytes * row_bytes - row_bytes : 0;
+}
+
+/// A static buffer of the @p size bytes at @p data that compute shaders read as uints (BUFFER_RO(name, uint, stage)), one 0
+/// when there are none: a binding needs an entry.
+inline auto make_uint_table(const void* data, uint32_t size) -> bgfx::IndexBufferHandle
+{
+    static constexpr uint32_t none = 0;
+    const bool is_empty = data == nullptr || size == 0;
+    return bgfx::createIndexBuffer(is_empty ? bgfx::copy(&none, uint32_t(sizeof(none))) : bgfx::copy(data, size),
+                                   BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_INDEX32);
+}
+
+/// make_uint_table of @p data.
+template<typename T>
+auto make_uint_table(const std::vector<T>& data) -> bgfx::IndexBufferHandle
+{
+    return make_uint_table(data.data(), uint32_t(data.size() * sizeof(T)));
 }
 
 /// Destroys a bgfx handle when it is valid and invalidates it.

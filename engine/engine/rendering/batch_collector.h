@@ -151,12 +151,29 @@ public:
 
     void collect_renderable(const Key& key, const batch_instance& instance);
     void collect_renderable(const Key& key, const math::mat4& world_transform);
+    /// A key without its references.
+    using key_view = decltype(std::declval<const Key&>().view());
+
+    /// The hash a batch is found by, for a caller that looks in several collectors.
+    static auto get_key_hash(const key_view& key) -> size_t;
+
     void prepare_batches(const submit_context& context);
     auto get_prepared_batches() const -> const batch_list_t&;
     void clear();
     auto get_stats() const -> const batch_stats&;
     auto get_batch_count() const -> size_t;
     auto get_instance_count() const -> size_t;
+    /**
+     * @brief The batch whose key @p key views, valid until a new key is collected. When there is none yet it is made of
+     *        what @p make_key returns, the key with its references; null when that is not valid.
+     *
+     * Adding an instance to it collects a renderable of that key without a reference counted on its mesh and material:
+     * the batch holds those of its first one.
+     * @param key_hash get_key_hash of @p key.
+     */
+    template<typename MakeKey>
+    auto find_or_add_batch(const key_view& key, size_t key_hash, MakeKey&& make_key) -> batch_group_t<Key>*;
+
     /**
      * @brief A hash of what was collected since clear(): every group's key and its instances (world matrix pointer,
      * LOD parameter), in collection order. Equal hashes on two frames mean the same draws from the same transforms;
@@ -197,7 +214,11 @@ private:
     void count_oversized_batches(const submit_context& context);
     void calculate_camera_distances(const math::vec3& camera_pos);
     void update_statistics();
+    /// The batch whose key @p key views, or null when nothing of that key was collected since clear().
+    auto find_batch(const key_view& key, size_t key_hash) -> batch_group_t<Key>*;
     auto get_or_create_batch_group(const Key& key) -> batch_group_t<Key>&;
+    /// The bucket of @p key's group, or the empty one its group would take. The index is not empty.
+    auto find_bucket(const key_view& key, size_t key_hash) const -> size_t;
     void grow_buckets();
 };
 

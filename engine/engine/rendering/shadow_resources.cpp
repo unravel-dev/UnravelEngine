@@ -160,6 +160,7 @@ void gathered_casters::clear()
     }
     individuals.clear();
     geometry.clear();
+    taken.clear();
 }
 
 shadow_resources::shadow_resources()

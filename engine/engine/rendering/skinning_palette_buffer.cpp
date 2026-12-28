@@ -4,8 +4,6 @@
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/gpu_resource_utils.h>
 
-#include <base/hash.hpp>
-
 #include <concurrency/parallel.h>
 
 #include <algorithm>
@@ -258,13 +256,6 @@ void skinning_palette_buffer::arrange_kept_rows()
     }
 }
 
-auto skinning_palette_buffer::owner_key_hash::operator()(const owner_key& key) const noexcept -> std::size_t
-{
-    std::size_t hash = std::hash<const void*>{}(key.registry);
-    utils::hash_combine(hash, entt::to_integral(key.entity));
-    return hash;
-}
-
 auto skinning_palette_buffer::acquire(entt::const_handle owner,
                                       const std::vector<pose_mat4>& palettes,
                                       const std::vector<pose_mat4>* previous,
@@ -274,7 +265,7 @@ auto skinning_palette_buffer::acquire(entt::const_handle owner,
 {
     assert(!flushed_ && "palettes acquired after this frame's upload never reach the GPU");
     owner_entry unowned;
-    auto& entry = owner ? owners_[owner_key{owner.registry(), owner.entity()}] : unowned;
+    auto& entry = owner ? owners_[registry_entity{owner.registry(), owner.entity()}] : unowned;
     if(entry.frame != frame_)
     {
         entry.frame = frame_;

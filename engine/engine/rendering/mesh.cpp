@@ -1046,6 +1046,7 @@ auto mesh::end_prepare(bool hardware_copy, bool build_buffers, bool weld, bool o
 
     // The mesh is now prepared
     prepare_status_ = mesh_status::prepared;
+    update_same_submeshes();
     hardware_mesh_ = hardware_copy;
     optimize_mesh_ = optimize;
 
@@ -3667,6 +3668,7 @@ auto mesh::restore_lods_from_load_data(const load_data& data) -> bool
         lod_count_++;
     }
 
+    update_same_submeshes();
     return true;
 }
 
@@ -3710,6 +3712,38 @@ auto mesh::get_non_skinned_submeshes_indices(uint32_t data_group_id, uint32_t lo
     const auto* level = find_lod_level(lod_index);
     return find_group_submesh_indices(level != nullptr ? level->non_skinned_submesh_indices_ : non_skinned_submesh_indices_,
                                       data_group_id);
+}
+
+auto mesh::find_sole_submesh_group() const -> hpp::optional<uint32_t>
+{
+    if(mesh_submeshes_.size() != 1 || mesh_submeshes_.front()->skinned || !has_same_submeshes())
+    {
+        return hpp::nullopt;
+    }
+    return mesh_submeshes_.front()->data_group_id;
+}
+
+auto mesh::has_same_submeshes() const -> bool
+{
+    return prepare_status_ == mesh_status::prepared && has_same_submeshes_;
+}
+
+void mesh::update_same_submeshes()
+{
+    has_same_submeshes_ = true;
+    for(uint32_t lod_index = 1; lod_index < lod_count_; ++lod_index)
+    {
+        const auto& submeshes = get_submeshes(lod_index);
+        has_same_submeshes_ = has_same_submeshes_ &&
+                              std::equal(mesh_submeshes_.begin(),
+                                         mesh_submeshes_.end(),
+                                         submeshes.begin(),
+                                         submeshes.end(),
+                                         [](const submesh* base, const submesh* level)
+                                         {
+                                             return level->skinned == base->skinned && level->data_group_id == base->data_group_id;
+                                         });
+    }
 }
 
 auto mesh::get_bounds() const -> const math::bbox&
@@ -5006,11 +5040,11 @@ void mesh::bind_render_buffers_for_submesh(const submesh* submesh,
     // The index buffer stays; the streams replace the mesh's single one. No attribute is in two streams: Vulkan and
     // OpenGL would read the last stream's, Direct3D the first's.
     auto vb = std::static_pointer_cast<gfx::vertex_buffer>(hardware_vb_);
-    bgfx::setVertexBuffer(0, deform->current, 0, UINT32_MAX);
+    bgfx::setVertexBuffer(0, deform->current.buffer, deform->current.first_vertex, UINT32_MAX);
     bgfx::setVertexBuffer(1, vb->native_handle(), 0, UINT32_MAX, deform->rest_layout);
-    if(previous_positions && bgfx::isValid(deform->previous) && bgfx::isValid(deform->previous_layout))
+    if(previous_positions && bgfx::isValid(deform->previous_layout))
     {
-        bgfx::setVertexBuffer(2, deform->previous, 0, UINT32_MAX, deform->previous_layout);
+        bgfx::setVertexBuffer(2, deform->previous.buffer, deform->previous.first_vertex, UINT32_MAX, deform->previous_layout);
     }
 }
 

@@ -22,6 +22,7 @@
  *   - readers racing reloads, demotions and invalidations never receive a freed asset;
  *   - visit() passes what try_get() returns without taking a reference, keeps the visited asset
  *     alive through a reload on another thread, nests, and with `wait` waits for a running load;
+ *   - look() finds what is in memory, a finished load nobody read included, and neither waits nor loads;
  *   - the last-access stamp moves forward with get(), try_get() and version(), and never back.
  */
 
@@ -617,6 +618,43 @@ void test_visit_passes_what_try_get_returns()
           "a failed load passes the empty asset, as try_get() returns it");
 }
 
+void test_look_finds_what_is_in_memory()
+{
+    std::printf("look() returns what is in memory, and neither waits nor loads\n");
+    const auto look_at = [](const probe_handle& handle)
+    {
+        const asset_detail::epoch_domain::guard guard;
+        return handle.look();
+    };
+    check(look_at(probe_handle{}) == nullptr, "a handle without a link holds nothing");
+    probe_handle handle;
+    handle.set_internal_ids(hpp::uuid{}, "test:/looked");
+    check(look_at(handle) == nullptr, "nor does one with ids only");
+    handle.set_internal_job(make_deferred_job());
+    check(look_at(handle) == nullptr && handle.is_deferred(), "a deferred load stays deferred");
+    const auto loaded = handle.get();
+    check(look_at(handle) == loaded.get(), "a loaded asset is found");
+
+    std::atomic<bool> release{false};
+    probe_handle held;
+    held.set_internal_ids(hpp::uuid{}, "test:/looked_held");
+    held.set_internal_job(make_held_job(release, OLD_VALUE));
+    check(look_at(held) == nullptr, "a load that runs is not waited for");
+    release.store(true);
+    const auto is_found = [&]()
+    {
+        const auto* finished = look_at(held);
+        return finished != nullptr && finished->value == OLD_VALUE;
+    };
+    wait_until(is_found, FLAG_WAIT_LIMIT, "once its load ends it is found, before anyone read it");
+
+    probe_handle failed;
+    failed.set_internal_ids(hpp::uuid{}, "test:/looked_failed");
+    failed.set_internal_job(make_failing_job());
+    (void)failed.get();
+    check(probe_handle::is_empty(look_at(failed)), "a failed load gives the empty asset, as get() does");
+}
+
 void test_visited_asset_outlives_a_reload()
 {
     std::printf("an asset being visited outlives a reload on another thread\n");
@@ -689,6 +727,7 @@ void run_asset_handle_suite(rtti::context& ctx)
     RUN_CASE(test_id_change_keeps_the_loaded_asset());
     RUN_CASE(test_readers_never_receive_a_freed_asset());
     RUN_CASE(test_visit_passes_what_try_get_returns());
+    RUN_CASE(test_look_finds_what_is_in_memory());
     RUN_CASE(test_visited_asset_outlives_a_reload());
     RUN_CASE(test_visit_waits_when_asked());
 }

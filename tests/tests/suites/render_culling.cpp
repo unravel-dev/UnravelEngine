@@ -18,6 +18,7 @@
  *     granularity - checked case by case and against a verbatim copy of the old loop over
  *     thousands of random boxes; with nesting frustums less the lighting's edge band, a caster
  *     inside a cascade but in its band is drawn into the next one too;
+ *   - holds_shadow_view_mask says so only of models whose submeshes all cast where the model does;
  *   - batch_collector_t recycles its group slots: same grouping and counts as the node-based
  *     map it replaced, no stale instances or asset references after clear(), and the instance
  *     storage of a recycled slot is reused instead of reallocated;
@@ -42,7 +43,10 @@
 #include <engine/rendering/material_graph/standard_material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
+#include <engine/rendering/model_draw_parts.h>
+#include <engine/rendering/model_render_records.h>
 #include <engine/rendering/shadow.h>
+#include <engine/rendering/submesh_pose_writer.h>
 
 #include <graphics/graphics.h>
 #include <graphics/vertex_decl.h>
@@ -339,6 +343,46 @@ void test_shadow_reach_rejects_casters_that_cannot_shadow_the_view()
     check(no_reach.can_reach_view(ground_caster), "a reach with no view frustum keeps every caster");
 }
 
+/// What holds_shadow_view_mask says of a model must be so for every box inside the model's, with and without a view the
+/// shadows have to reach.
+void test_held_view_mask_is_every_submeshes()
+{
+    const auto cascades = make_nested_cascades();
+    const auto view = make_sky_view_frustum();
+    shadow_reach reach;
+    reach.view_frustum = &view;
+    reach.light_direction = math::vec3(0.0f, -1.0f, 0.0f);
+    reach.max_distance = 20.0f;
+    constexpr int MODEL_COUNT = 40000;
+    std::mt19937 random_engine(20261228u);
+    std::uniform_real_distribution<float> position(-40.0f, 40.0f);
+    std::uniform_real_distribution<float> half_extent(0.1f, 6.0f);
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    int held = 0;
+    int tested_apart = 0;
+    int mismatches = 0;
+    for(int model_index = 0; model_index < MODEL_COUNT; ++model_index)
+    {
+        const math::vec3 center(position(random_engine), position(random_engine), position(random_engine));
+        const math::vec3 extents(half_extent(random_engine), half_extent(random_engine), half_extent(random_engine));
+        const math::bbox model_bounds(center - extents, center + extents);
+        const shadow_reach used_reach = model_index % 2 == 0 ? reach : shadow_reach{};
+        const uint8_t model_mask = compute_shadow_view_mask(cascades.data(), CASCADE_COUNT, model_bounds, cascades.data(), used_reach);
+        const bool is_held = holds_shadow_view_mask(cascades.data(), model_mask, model_bounds, used_reach);
+        held += is_held ? 1 : 0;
+        const math::vec3 first = model_bounds.min + (model_bounds.max - model_bounds.min) * math::vec3(unit(random_engine), unit(random_engine), unit(random_engine));
+        const math::vec3 second = model_bounds.min + (model_bounds.max - model_bounds.min) * math::vec3(unit(random_engine), unit(random_engine), unit(random_engine));
+        const math::bbox submesh_bounds(math::min(first, second), math::max(first, second));
+        const uint8_t submesh_mask =
+            compute_shadow_view_mask(cascades.data(), CASCADE_COUNT, submesh_bounds, cascades.data(), used_reach, model_mask);
+        tested_apart += submesh_mask != model_mask ? 1 : 0;
+        mismatches += is_held && submesh_mask != model_mask ? 1 : 0;
+    }
+    std::printf("  held masks: %d of %d models, %d submeshes cast elsewhere\n", held, MODEL_COUNT, tested_apart);
+    check(mismatches == 0, "a held mask is the one of every box inside (" + std::to_string(mismatches) + " mismatches)");
+    check(held > MODEL_COUNT / 20 && tested_apart > MODEL_COUNT / 100, "the sweep has models of both kinds");
+}
+
 void test_shadow_reach_clears_the_whole_view_mask()
 {
     const auto cascades = make_nested_cascades();
@@ -615,6 +659,112 @@ void test_pose_flags_its_mirrored_transforms()
     check(!pose.is_owner_mirrored, "a cleared pose starts with a plain owner");
 }
 
+/// Two submeshes: the second at the last of the placements, the first at those before it.
+void write_pose(submesh_pose_writer& writer,
+                submesh_pose_mat4& pose,
+                std::vector<math::mat4>& previous,
+                hpp::span<const math::mat4> placements,
+                bool is_first_active)
+{
+    writer.begin(pose, previous, 2);
+    for(size_t place = 0; place < placements.size(); ++place)
+    {
+        const bool is_last = place + 1 == placements.size();
+        writer.map_submesh(is_last ? 1 : 0, {writer.add_transform(placements[place]), place != 0 || is_first_active});
+    }
+    writer.finish();
+}
+
+void test_pose_is_written_over_the_one_held()
+{
+    submesh_pose_writer writer;
+    submesh_pose_mat4 pose;
+    std::vector<math::mat4> previous;
+    std::vector<math::mat4> placements{make_scaled(math::vec3(1.0f)), make_scaled(math::vec3(2.0f)), make_scaled(math::vec3(3.0f))};
+    write_pose(writer, pose, previous, placements, true);
+    check(writer.is_changed(), "a first pose is a change");
+    check(pose.transforms == placements && pose.get_transform_count(0) == 2 && pose.get_transform(1, 0) == &pose.transforms[2],
+          "it holds what was written");
+
+    const auto* matrices = pose.transforms.data();
+    const auto* places = pose.submesh_to_transform_indices[0].data();
+    write_pose(writer, pose, previous, placements, true);
+    check(!writer.is_changed(), "the same pose written again is no change");
+
+    previous = pose.transforms;
+    placements[1] = make_scaled(math::vec3(4.0f));
+    write_pose(writer, pose, previous, placements, true);
+    check(writer.is_changed(), "a node that moved changes the pose");
+    check(pose.transforms.data() == matrices && pose.submesh_to_transform_indices[0].data() == places, "which keeps its memory");
+
+    placements.erase(placements.begin());
+    write_pose(writer, pose, previous, placements, true);
+    check(writer.is_changed(), "a node that went changes the pose");
+    check(pose.transforms == placements && pose.get_transform_count(0) == 1 && pose.get_transform(1, 0) == &pose.transforms[1],
+          "and leaves nothing behind");
+
+    writer.begin(pose, previous, 1);
+    writer.finish();
+    check(writer.is_changed() && pose.transforms.empty() && pose.submesh_to_transform_indices.size() == 1 && !pose.has_transforms(0),
+          "a mesh whose nodes place nothing has no transforms");
+}
+
+void test_pose_tells_where_a_place_was()
+{
+    submesh_pose_writer writer;
+    submesh_pose_mat4 pose;
+    std::vector<math::mat4> previous;
+    std::vector<math::mat4> placements{make_scaled(math::vec3(1.0f)), make_scaled(math::vec3(2.0f)), make_scaled(math::vec3(3.0f))};
+    const auto get_previous = [&](uint32_t submesh_index, size_t place)
+    {
+        return pose.get_previous_transform(previous, *pose.find_active_instance(submesh_index, place));
+    };
+    write_pose(writer, pose, previous, placements, false);
+    previous = pose.transforms;
+    const auto last_frame = placements;
+
+    placements[1] = make_scaled(math::vec3(4.0f));
+    write_pose(writer, pose, previous, placements, false);
+    check(get_previous(0, 1) == last_frame[1] && get_previous(1, 0) == last_frame[2], "a place finds where it was last frame");
+
+    placements[0] = make_scaled(math::vec3(5.0f));
+    write_pose(writer, pose, previous, placements, true);
+    check(get_previous(0, 0) == placements[0], "one that was hidden was nowhere, wherever its node was");
+    check(get_previous(0, 1) == last_frame[1], "and the others still find theirs");
+
+    placements.erase(placements.begin());
+    write_pose(writer, pose, previous, placements, true);
+    check(get_previous(0, 0) == placements[0] && get_previous(1, 0) == placements[1],
+          "the matrices of another set of nodes tell nothing of where a place was");
+}
+
+/// A model that moves writes its boxes every frame.
+void test_boxes_are_written_again_in_place()
+{
+    submesh_render_proxies proxies;
+    const auto write = [&]()
+    {
+        proxies.begin_refresh(6);
+        check(!proxies.has_instance_bounds() && proxies.instance_bounds[0].empty(), "boxes started again are none");
+        for(uint32_t place = 0; place < 3; ++place)
+        {
+            proxies.add_instance_bounds(0, math::bbox{-1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f});
+        }
+    };
+    write();
+    const auto* storage = proxies.instance_bounds[0].data();
+    write();
+    check(proxies.instance_bounds[0].data() == storage, "a submesh in several places keeps the memory of its boxes");
+}
+
+void test_model_component_stays_small()
+{
+    // Scenes hold tens of thousands of models: what only a few of them need lives behind a pointer or in a list.
+    constexpr size_t MOST_BYTES = 4096;
+    check(sizeof(model_component) <= MOST_BYTES,
+          "a model component takes " + std::to_string(sizeof(model_component)) + " bytes, at most " + std::to_string(MOST_BYTES));
+}
+
 void test_palette_says_its_mirror()
 {
     const math::mat4 plain = make_scaled(math::vec3(1.0f));
@@ -628,37 +778,24 @@ void test_palette_says_its_mirror()
           "a bone that collapses its vertices leaves the answer to the next");
 }
 
-/// Collects @p input_model the way @p pose places it and checks that its @p expected_plain plain and
-/// @p expected_mirrored mirrored instances are in batches that cull each its own side.
-void check_mirrored_batches(const model& input_model,
-                            const submesh_pose_mat4& pose,
-                            size_t expected_plain,
-                            size_t expected_mirrored,
-                            const std::string& what)
+/// Checks that @p input_model placed by @p pose draws @p expected_plain plain and @p expected_mirrored mirrored parts.
+void check_mirrored_parts(const model& input_model,
+                          const submesh_pose_mat4& pose,
+                          size_t expected_plain,
+                          size_t expected_mirrored,
+                          const std::string& what)
 {
     const math::mat4 world = make_scaled(math::vec3(1.0f));
-    batch_collector collector;
-    input_model.submit_for_batching(collector, world, pose, 0);
-    collector.prepare_batches(submit_context{});
-    size_t plain = 0;
-    size_t mirrored = 0;
-    for(const auto* batch : collector.get_prepared_batches())
-    {
-        (batch->key.is_mirrored ? mirrored : plain) += batch->instances.size();
-    }
-    check(plain == expected_plain && mirrored == expected_mirrored, what + ": the batches keep the mirrored instances apart");
-    std::vector<shadow_batch_collector> shadows(1);
-    input_model.submit_for_shadow_batching_cascaded(shadows, 1, 0x1, {}, world, pose, 0, 0.0f, nullptr, nullptr);
-    shadows[0].prepare_batches(submit_context{});
-    size_t plain_casters = 0;
-    size_t mirrored_casters = 0;
-    for(const auto* batch : shadows[0].get_prepared_batches())
-    {
-        plain_casters += batch->key.cull == cull_type::counter_clockwise ? batch->instances.size() : 0;
-        mirrored_casters += batch->key.cull == cull_type::clockwise ? batch->instances.size() : 0;
-    }
-    check(plain_casters == expected_plain && mirrored_casters == expected_mirrored,
-          what + ": the shadow batches cull the mirrored casters' other faces");
+    const model_draw_pose posed{world, nullptr, pose, nullptr, model::get_empty_skinning(), nullptr};
+    std::vector<model_draw_part> parts;
+    collect_draw_parts(*input_model.get_lod(0).get(), 0, posed, parts);
+    const auto mirrored = size_t(std::count_if(parts.begin(),
+                                               parts.end(),
+                                               [](const model_draw_part& part)
+                                               {
+                                                   return part.is_mirrored;
+                                               }));
+    check(parts.size() - mirrored == expected_plain && mirrored == expected_mirrored, what + ": each part says whether it is mirrored");
 }
 
 /// A cube with a Standard material, both ready.
@@ -713,11 +850,11 @@ void test_mirrored_instances_batch_apart()
     pose.add_transform(first_submesh, make_scaled(math::vec3(1.0f)), true);
     pose.add_transform(first_submesh, make_scaled(math::vec3(-1.0f, 1.0f, 1.0f)), true);
     pose.add_transform(first_submesh, make_scaled(math::vec3(2.0f)), true);
-    check_mirrored_batches(input_model, pose, 2, 1, "nodes");
+    check_mirrored_parts(input_model, pose, 2, 1, "nodes");
     submesh_pose_mat4 owner_pose;
-    check_mirrored_batches(input_model, owner_pose, 1, 0, "a plain owner");
+    check_mirrored_parts(input_model, owner_pose, 1, 0, "a plain owner");
     owner_pose.is_owner_mirrored = true;
-    check_mirrored_batches(input_model, owner_pose, 0, 1, "a mirrored owner");
+    check_mirrored_parts(input_model, owner_pose, 0, 1, "a mirrored owner");
     const auto two_sided = make_standard_material({});
     two_sided->set_cull_type(cull_type::none);
     check(batch_key(cube, two_sided, 0, 0, true) == batch_key(cube, two_sided, 0, 0, false),
@@ -766,17 +903,25 @@ void test_cull_screen_size()
         return math::bbox(input_tree.min + math::vec3(0.0f, 0.0f, distance), input_tree.max + math::vec3(0.0f, 0.0f, distance));
     };
     model input_model;
+    // As the views and the shadows ask: the model's limit, held against its bounds on screen.
+    const auto is_too_small = [&](const math::bbox& bounds)
+    {
+        model_cull_record record;
+        record.world_bounds = bounds;
+        record.cull_radius_squared = input_model.get_cull_radius_squared();
+        return record.is_too_small(compute_bounds_screen_radius_squared(bounds, input_camera));
+    };
     check(input_model.get_cull_screen_size() == model::DEFAULT_CULL_SCREEN_SIZE, "a model hides at the default size");
-    check(!input_model.is_too_small_on_screen(at(1000.0f), input_camera), "a tree a kilometre away still draws by default");
-    check(input_model.is_too_small_on_screen(at(5000.0f), input_camera), "and five kilometres away it does not");
+    check(!is_too_small(at(1000.0f)), "a tree a kilometre away still draws by default");
+    check(is_too_small(at(5000.0f)), "and five kilometres away it does not");
     input_model.set_cull_screen_size(0.02f);
-    check(input_model.is_too_small_on_screen(at(1000.0f), input_camera) && !input_model.is_too_small_on_screen(at(500.0f), input_camera),
+    check(is_too_small(at(1000.0f)) && !is_too_small(at(500.0f)),
           "a larger cull size hides it nearer");
     input_model.set_cull_screen_size(0.0f);
-    check(!input_model.is_too_small_on_screen(at(100000.0f), input_camera), "at 0 it is never hidden for its size");
+    check(!is_too_small(at(100000.0f)), "at 0 it is never hidden for its size");
     input_model.set_cull_screen_size(-1.0f);
     check(input_model.get_cull_screen_size() == 0.0f, "the size stays between 0 and 1");
-    check(!input_model.is_too_small_on_screen(math::bbox(), input_camera), "unmeasured bounds are never hidden");
+    check(!is_too_small(math::bbox()), "unmeasured bounds are never hidden");
 }
 
 void test_orthographic_projection_stays_finite_without_viewport()
@@ -823,6 +968,7 @@ void run_render_culling_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_view_mask_matches_old_cascade_loop());
     RUN_CASE(test_light_projection_culling_frustum());
     RUN_CASE(test_shadow_reach_rejects_casters_that_cannot_shadow_the_view());
+    RUN_CASE(test_held_view_mask_is_every_submeshes());
     RUN_CASE(test_shadow_reach_clears_the_whole_view_mask());
     RUN_CASE(test_collector_groups_by_key());
     RUN_CASE(test_collector_clear_releases_references_and_instances());
@@ -833,6 +979,10 @@ void run_render_culling_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_mirrored_matrices());
     RUN_CASE(test_drawn_cull_follows_the_mirror());
     RUN_CASE(test_pose_flags_its_mirrored_transforms());
+    RUN_CASE(test_pose_is_written_over_the_one_held());
+    RUN_CASE(test_pose_tells_where_a_place_was());
+    RUN_CASE(test_boxes_are_written_again_in_place());
+    RUN_CASE(test_model_component_stays_small());
     RUN_CASE(test_palette_says_its_mirror());
     RUN_CASE(test_undrawn_model_follows_its_owner_mirror());
     RUN_CASE(test_mirrored_instances_batch_apart());

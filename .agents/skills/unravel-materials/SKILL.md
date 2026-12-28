@@ -44,7 +44,7 @@ Materials and instances:
 - Overrides of parameters in registers 0..3 keep the shared instanced draw (`material_instance::shares_draw`);
   textures, later registers and graphs whose vertex stage computes values (World Position Offset, Vertex
   Interpolators: `computes_vertex_values`) draw on their own. Overrides that feed nothing
-  `render_interest::shadow_caster` reads cast with the shared material (`model::get_shadow_material`), so they keep
+  `render_interest::shadow_caster` reads cast with the shared material (`model::find_batch_materials`), so they keep
   one shadow batch.
 - Code that keeps entity handles into the window's or an inspector's preview scene checks them at every use and
   rebuilds (`material_graph_scene_preview`): script recompiles and play end reload those scenes too.

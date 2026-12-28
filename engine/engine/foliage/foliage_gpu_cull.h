@@ -20,13 +20,6 @@ namespace unravel
 
 struct foliage_view_draw;
 
-/// Asks the GPU-culled views of the next frames to count the plants they draw, for the statistics. A count comes back
-/// from the GPU through a readback, which makes it wait, so views count only while something shows the statistics.
-ENGINE_EXPORT void request_foliage_gpu_counts();
-
-/// Whether the views of this frame count their plants (request_foliage_gpu_counts).
-ENGINE_EXPORT auto are_foliage_gpu_counts_requested() -> bool;
-
 /// Adds the triangles a view's GPU-culled plants drew, as last read back, to this frame's total
 /// (get_foliage_gpu_triangles).
 ENGINE_EXPORT void add_foliage_gpu_triangles(uint32_t triangles);
@@ -171,7 +164,7 @@ public:
         foliage_select_view camera;
         foliage_shadow_faces faces;
         bool is_shadow = false;
-        /// Whether the use counts the plants it draws (request_foliage_gpu_counts).
+        /// Whether the use counts the plants it draws (rendering::pipeline_stats::request_view_counts).
         bool counts_drawn = false;
         /// The pyramid of the view's last frame a camera's first pass tests against, or null for none.
         const foliage_occlusion* occlusion = nullptr;

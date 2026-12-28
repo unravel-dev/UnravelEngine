@@ -11,6 +11,8 @@ namespace unravel
 {
 namespace
 {
+/// Weights closer to 0 move nothing.
+constexpr float k_morph_weight_threshold = 1e-4f;
 
 /// One 10-bit signed normalized component of a value in -1..1.
 auto pack_snorm10(float value) -> uint32_t
@@ -253,14 +255,18 @@ auto get_morph_vertex_displacements(const morph_target_data& data, uint32_t vert
     return displacements;
 }
 
+auto is_active_morph_weight(float weight) -> bool
+{
+    return std::isfinite(weight) && std::abs(weight) > k_morph_weight_threshold;
+}
+
 void accumulate_morph_deltas(const morph_target_data& data, hpp::span<const float> weights, std::vector<float>& deltas)
 {
-    deltas.assign(data.morphed_vertices.size() * 6, 0.0f);
+    deltas.assign(data.morphed_vertices.size() * k_morph_slot_values, 0.0f);
     for(size_t t = 0; t < data.targets.size() && t < weights.size(); ++t)
     {
         const float weight = weights[t];
-        // A weight that is not a finite number moves nothing, as one of 0 does: scaled deltas would be NaN.
-        if(!std::isfinite(weight) || std::abs(weight) <= k_morph_weight_threshold)
+        if(!is_active_morph_weight(weight))
         {
             continue;
         }
@@ -268,7 +274,7 @@ void accumulate_morph_deltas(const morph_target_data& data, hpp::span<const floa
         for(uint32_t i = target.first_delta; i < target.first_delta + target.delta_count; ++i)
         {
             const auto& delta = data.deltas[i];
-            float* slot = deltas.data() + size_t(delta.slot) * 6;
+            float* slot = deltas.data() + size_t(delta.slot) * k_morph_slot_values;
             const math::vec3 normal = unpack_morph_normal(delta.normal);
             slot[0] += delta.position[0] * weight;
             slot[1] += delta.position[1] * weight;
@@ -284,12 +290,12 @@ void apply_morph_position_deltas(const morph_target_data& data,
                                  const std::vector<float>& deltas,
                                  std::vector<math::vec3>& positions)
 {
-    for(size_t slot = 0; slot < data.morphed_vertices.size() && slot * 6 + 2 < deltas.size(); ++slot)
+    for(size_t slot = 0; slot < data.morphed_vertices.size() && slot * k_morph_slot_values + 2 < deltas.size(); ++slot)
     {
         const uint32_t vertex = data.morphed_vertices[slot];
         if(vertex < positions.size())
         {
-            const float* delta = deltas.data() + slot * 6;
+            const float* delta = deltas.data() + slot * k_morph_slot_values;
             positions[vertex] += math::vec3(delta[0], delta[1], delta[2]);
         }
     }
@@ -301,7 +307,7 @@ auto get_morph_bounds_padding(const morph_target_data& data, hpp::span<const flo
     for(size_t t = 0; t < data.targets.size() && t < weights.size(); ++t)
     {
         const float weight = weights[t];
-        if(std::isfinite(weight) && std::abs(weight) > k_morph_weight_threshold)
+        if(is_active_morph_weight(weight))
         {
             padding += std::abs(weight) * data.targets[t].max_displacement;
         }
@@ -351,7 +357,7 @@ void write_morphed_vertices(const morph_target_data& data,
     for(uint32_t slot = 0; slot < data.morphed_vertices.size(); ++slot)
     {
         const uint32_t vertex = data.morphed_vertices[slot];
-        const float* delta = deltas.data() + size_t(slot) * 6;
+        const float* delta = deltas.data() + size_t(slot) * k_morph_slot_values;
         float position[4] = {};
         bgfx::vertexUnpack(position, bgfx::Attrib::Position, mesh_layout, mesh_vertices, vertex);
         const math::vec3 moved(position[0] + delta[0], position[1] + delta[1], position[2] + delta[2]);

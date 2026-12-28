@@ -36,6 +36,8 @@
 namespace unravel
 {
 class graph_material;
+class model_render_records;
+struct model_draw_ways;
 class surface_cache_system;
 class surface_cache_view;
 class reflection_probe_component;
@@ -176,7 +178,9 @@ public:
 
     /// Draws the visible models into the G-buffer; without subsurface in `limits` (feature_limits::subsurface), with
     /// every subsurface color black.
+    /// @param records The records of the models' scene.
     void run_g_buffer_pass(hpp::span<const visibility_data> visibility_set,
+                           model_render_records& records,
                            const camera& camera,
                            gfx::render_view& rview,
                            const feature_limits& limits,
@@ -187,8 +191,7 @@ public:
     /// uv_curr - uv_prev): a fullscreen camera-motion pass reconstructed from depth, then the
     /// movers (has_motion models) drawn over it with true per-object motion, depth-tested
     /// EQUAL against the shared G-buffer depth. Removes the buffer when inactive.
-    void run_velocity_pass(const visibility_set_models_t& visibility_set,
-                           const camera& camera,
+    void run_velocity_pass(const camera& camera,
                            gfx::render_view& rview,
                            const usize32_t& render_size);
 
@@ -574,7 +577,6 @@ public:
     /// Renders the shadow maps the camera needs, every light as `limits` limit it (limit_light).
     void build_shadows(scene& scn,
                        const camera& camera,
-                       delta_t dt,
                        const feature_limits& limits,
                        layer_mask render_mask = layer_mask{layer_reserved::everything_layer});
 
@@ -598,7 +600,11 @@ public:
     void reserve_shadow_atlas_tiles(const camera& camera);
 
     /// Renders the maps of one of shadow_lights_, or keeps them when nothing they show changed.
-    void render_light_shadows(const shadow_light& item, const camera& camera);
+    void render_light_shadows(const shadow_light& item, model_render_records& records, const camera& camera);
+
+    /// Counts for the statistics, while they ask, the models the maps of @p generator hold and those its culling turned
+    /// down of all that cast shadows. Call right after render_light_shadows: it reads the casters that listed.
+    void count_shadow_casters(const shadow::shadowmap_generator& generator);
 
     /// Lists the casters @p item's maps may show into shadow_light_casters_.
     void gather_light_casters(const shadow_light& item);
@@ -638,6 +644,21 @@ private:
     /// The post-process mask (CUSTOM_MASK and its depth) of the renderers with a Post Process Mask among @p
     /// visible, while a post-process material of the run reads it. Camera runs only.
     void run_post_process_mask_pass(const run_context& run, hpp::span<const visibility_data> visible);
+    /// Adds to the batches of the G-buffer what @p ways gives them of the visible model @p drawn, at each level of detail
+    /// it shows.
+    /// @return Whether anything was added.
+    auto collect_model_batches(const visibility_data& element,
+                               const drawn_model& drawn,
+                               const model_draw_ways& ways,
+                               const camera& camera) -> bool;
+    /// A visible model that has submeshes no batch takes: a pass draws those one by one from its component.
+    struct lone_model
+    {
+        visibility_data element;
+        model_draw_ways ways;
+    };
+    /// Draws @p lone into the G-buffer @p pass.
+    void draw_lone_model(gfx::render_pass& pass, const lone_model& lone, const camera& camera);
     /// Moves the models that receive decals to the front of @p visibility_set, keeping their order.
     /// @return The end of the receivers.
     static auto split_decal_receivers(visibility_set_models_t& visibility_set) -> visibility_set_models_t::iterator;
@@ -1504,7 +1525,8 @@ private:
     };
 
     /**
-     * @brief Draws one light into the light buffer over its screen rectangle (nothing when it is out of view).
+     * @brief Draws one light into the light buffer over its screen rectangle, and counts it as drawn; as culled when it
+     * adds nothing to the view.
      * @param world_transform The light's place, its scale reset.
      * @param linear_color The light's linear color (the atmosphere's transmittance included for the sky's sun).
      * @param shadows The light's shadow maps, or null to draw it without a shadow.
@@ -1698,6 +1720,11 @@ private:
     /// The visible models the G-buffer left surfaces of the translucency pass out of (graph_material::is_forward): the
     /// translucency pass draws those surfaces. Cleared with batch_collector_.
     std::vector<visibility_data> translucent_models_;
+    /// The models the G-buffer drew one by one while velocity_run_active_: the velocity pass draws them so too. Cleared
+    /// with batch_collector_.
+    std::vector<lone_model> lone_models_;
+    /// One of the batched models moves.
+    bool has_batched_movers_{false};
     /// What each of translucent_models_ needs besides its draws (get_translucent_reads), taken as it is collected.
     std::vector<translucent_reads> translucent_reads_;
     /// The translucent_models_ with a sorted surface in draw order, and those with an Order Independent surface
@@ -1823,7 +1850,7 @@ private:
     };
     /// Shared with the readbacks in flight, which may land after the pipeline is gone.
     std::shared_ptr<foliage_count_sample> foliage_gpu_counts_ = std::make_shared<foliage_count_sample>();
-    /// Whether this run's GPU-culled views count the plants they draw (are_foliage_gpu_counts_requested).
+    /// Whether this run's GPU-culled views count the plants they draw (pipeline_stats::are_view_counts_requested).
     bool foliage_counts_drawn_ = false;
     /// The views of a camera run's occlusion test, made in order right after the G-buffer view that draws foliage, so
     /// that they run before every view made later: the second pass's draws are submitted with the first's.
@@ -1892,16 +1919,16 @@ private:
     /// can never survive in them and there is nothing to prune.
     /// Static casters: membership AND bounds only change on a shadow_caster_revision bump.
     shadow::shadow_map_models_t shadow_static_casters_;
-    /// Movers: membership only changes on a revision bump, but their bounds and LOD are
-    /// re-read every frame from the cached handles - which is a walk over a handful of
-    /// entries instead of over every model in the scene.
+    /// Movers: membership only changes on a revision bump, but their bounds are re-read
+    /// every frame from their records - which is a walk over a handful of entries
+    /// instead of over every model in the scene.
     shadow::shadow_map_models_t shadow_dynamic_casters_;
     /// The registry and shadow_caster_revision both lists were built from, and the layer mask they
     /// were filtered with; any of them changing retires them.
     const entt::registry* shadow_casters_registry_{};
     uint64_t shadow_casters_revision_{~0ULL};
     layer_mask shadow_casters_mask_{};
-    /// Render frame the mover bounds / LOD were last refreshed in: build_shadows can run
+    /// Render frame the mover bounds were last refreshed in: build_shadows can run
     /// several times per frame (probe faces, then the camera) and one refresh serves them all.
     uint64_t shadow_casters_frame_{~0ULL};
     /// The casters of the light being rendered (gather_light_casters).
@@ -1913,9 +1940,9 @@ private:
     bool has_source_instances_{false};
 
     /// Brings the cached caster lists up to date for this frame: a wholesale rebuild when the
-    /// revision or the layer mask changed, then a per-frame refresh of the movers' bounds and
-    /// LOD. @return the lists, static first.
-    void refresh_shadow_casters(scene& scn, const camera& camera, delta_t dt, layer_mask render_mask);
+    /// revision or the layer mask changed, else a per-frame refresh of the movers' bounds.
+    /// @return the records they were read from.
+    auto refresh_shadow_casters(scene& scn, layer_mask render_mask) -> model_render_records&;
 
 public:
 
@@ -2013,8 +2040,8 @@ private:
     /// PBUFFER was cleared and drawn in this run (run_reflection_probe_pass).
     bool probe_layer_written_{false};
     /// Render frame of the last velocity pass that drew ANY mover (individual or batched),
-    /// stamped inside run_velocity_pass's own visibility walk - the CPU-side signal for SSR's
-    /// mover gate, held one temporal window by the consumer. Riding the owning pass's loop keeps
+    /// stamped by run_velocity_pass from what the G-buffer drew - the CPU-side signal for SSR's
+    /// mover gate, held one temporal window by the consumer. Riding the pass's own models keeps
     /// the signal exactly as covered as the buffer it describes (off-screen movers are accepted as
     /// uncovered by design - no registry scan).
     uint64_t velocity_movers_frame_{~0ull};

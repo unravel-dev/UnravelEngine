@@ -7,6 +7,7 @@
 #include <engine/foliage/foliage_renderer.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
+#include <engine/rendering/gpu_resource_utils.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/pipeline/passes/pass_helpers.h>
 #include <engine/rendering/render_feature_support.h>
@@ -404,9 +405,9 @@ void foliage_far_canopy_builder::dispatch_splat(bgfx::ViewId view,
     }
     const auto hidden = get_foliage_area_sorted_hidden(area);
     // The tables last this build alone, as the sums do.
-    const auto chunk_table = make_foliage_area_table(chunks);
-    const auto type_table = make_foliage_area_table(rows);
-    const auto hidden_table = make_foliage_area_table(hidden);
+    const auto chunk_table = gpu_resource::make_uint_table(chunks);
+    const auto type_table = gpu_resource::make_uint_table(rows);
+    const auto hidden_table = gpu_resource::make_uint_table(hidden);
     area.gpu->get_buffer().bind_compute(FAR_CANOPY_SPLAT_STORE_STAGE, bgfx::Access::Read);
     bgfx::setBuffer(FAR_CANOPY_SPLAT_CHUNKS_STAGE, chunk_table, bgfx::Access::Read);
     bgfx::setBuffer(FAR_CANOPY_SPLAT_TYPES_STAGE, type_table, bgfx::Access::Read);

@@ -48,10 +48,10 @@ void cull_shadow_casters(const shadow::shadow_map_models_t& static_casters,
 }
 } // namespace
 
-void deferred::refresh_shadow_casters(scene& scn, const camera& camera, delta_t dt, layer_mask render_mask)
+auto deferred::refresh_shadow_casters(scene& scn, layer_mask render_mask) -> model_render_records&
 {
-    const auto* revision = scn.registry->ctx().find<shadow_caster_revision>();
-    const uint64_t current_revision = revision != nullptr ? revision->value : 0ULL;
+    auto& records = model_render_records::get_current(*scn.registry);
+    const uint64_t current_revision = get_shadow_caster_revision(*scn.registry);
     // The revision counts per registry: another scene's lists can sit at the same number with other entities.
     const bool lists_retired = scn.registry.get() != shadow_casters_registry_ ||
                                current_revision != shadow_casters_revision_ ||
@@ -65,26 +65,25 @@ void deferred::refresh_shadow_casters(scene& scn, const camera& camera, delta_t 
         // steady scene this does not run again.
         shadow_static_casters_.clear();
         shadow_dynamic_casters_.clear();
-        const auto query = visibility_flags{visibility_query::is_shadow_caster};
-        // No LOD reference camera: the shadow submit resolves LOD itself, per caster it draws.
-        gather_visible_models(scn, nullptr, query, render_mask, dt,
-            [&](entt::handle entity, const lod_data& /*lod_data*/)
-            {
-                const auto& model_comp = entity.get<model_component>();
-                auto& casters = model_comp.is_static() ? shadow_static_casters_ : shadow_dynamic_casters_;
-                casters.emplace_back(shadow::shadow_visibility_data{entity, model_comp.get_world_bounds()});
-            }, nullptr);
+        gather_shadow_casters(scn,
+                              render_mask,
+                              [&](entt::handle entity, uint32_t slot, const model_cull_record& record)
+                              {
+                                  auto& casters = record.is_static ? shadow_static_casters_ : shadow_dynamic_casters_;
+                                  casters.emplace_back(
+                                      shadow::shadow_visibility_data{entity, record.world_bounds, nullptr, nullptr, slot});
+                              });
         shadow_casters_registry_ = scn.registry.get();
         shadow_casters_revision_ = current_revision;
         shadow_casters_mask_ = render_mask;
         shadow_casters_frame_ = gfx::get_render_frame();
-        return;
+        return records;
     }
 
     const uint64_t frame = gfx::get_render_frame();
     if(shadow_casters_frame_ == frame)
     {
-        return;
+        return records;
     }
     shadow_casters_frame_ = frame;
 
@@ -94,8 +93,12 @@ void deferred::refresh_shadow_casters(scene& scn, const camera& camera, delta_t 
     // revision and took the branch above.
     for(auto& caster : shadow_dynamic_casters_)
     {
-        caster.world_bounds = caster.entity.get<model_component>().get_world_bounds();
+        if(const auto* record = records.find(caster.slot))
+        {
+            caster.world_bounds = record->world_bounds;
+        }
     }
+    return records;
 }
 
 namespace
@@ -175,7 +178,6 @@ void deferred::reserve_shadow_atlas_tiles(const camera& camera)
 
 void deferred::build_shadows(scene& scn,
                              const camera& camera,
-                             delta_t dt,
                              const feature_limits& limits,
                              layer_mask render_mask)
 {
@@ -187,7 +189,8 @@ void deferred::build_shadows(scene& scn,
     reserve_shadow_atlas_tiles(camera);
 
     const bool has_render_mask = render_mask.mask != layer_reserved::everything_layer;
-    bool has_fresh_casters = false;
+    // Null until a light needs the casters.
+    model_render_records* records = nullptr;
     for(const auto& item : shadow_lights_)
     {
         // A local light's maps are the same for every view of the frame: the first one that resolves them serves the
@@ -196,19 +199,19 @@ void deferred::build_shadows(scene& scn,
         const bool is_view_dependent = item.settings.type == light_type::directional || has_render_mask;
         if(is_view_dependent || !item.generator->is_settled_this_frame())
         {
-            if(!has_fresh_casters)
+            if(records == nullptr)
             {
-                refresh_shadow_casters(scn, camera, dt, render_mask);
-                has_fresh_casters = true;
+                records = &refresh_shadow_casters(scn, render_mask);
             }
-            render_light_shadows(item, camera);
+            render_light_shadows(item, *records, camera);
+            count_shadow_casters(*item.generator);
         }
         skipped_shadow_lights_ += item.generator->is_out_of_passes() ? 1u : 0u;
     }
     warn_of_skipped_shadows();
 }
 
-void deferred::render_light_shadows(const shadow_light& item, const camera& camera)
+void deferred::render_light_shadows(const shadow_light& item, model_render_records& records, const camera& camera)
 {
     APP_SCOPE_PERF("Rendering/Shadow Generation Pass Per Light");
 
@@ -223,7 +226,19 @@ void deferred::render_light_shadows(const shadow_light& item, const camera& came
     }
 
     APP_SCOPE_PERF("Rendering/Shadow Generation Pass Per Light After Cull");
-    generator.generate_shadowmaps(shadow_light_casters_, camera, &stats_);
+    generator.generate_shadowmaps(shadow_light_casters_, records, camera, &stats_);
+}
+
+void deferred::count_shadow_casters(const shadow::shadowmap_generator& generator)
+{
+    // A light left without a map culls nothing: it has no shadow at all.
+    if(!pipeline_stats::are_view_counts_requested() || !generator.has_shadow_map())
+    {
+        return;
+    }
+    const uint32_t held = generator.count_held_casters(shadow_light_casters_);
+    stats_.held_shadow_casters += held;
+    stats_.culled_shadow_casters += uint32_t(shadow_static_casters_.size() + shadow_dynamic_casters_.size()) - held;
 }
 
 void deferred::gather_light_casters(const shadow_light& item)

@@ -13,6 +13,7 @@
  */
 
 #include "../tests.h"
+#include "shader_constants.h"
 
 #include <engine/meta/ecs/components/particle_emitter_component.hpp>
 #include <engine/rendering/ecs/components/particle_emitter_component.h>
@@ -2372,28 +2373,6 @@ void test_trail_reach_holds_the_past_path()
     check(is_held, "a trail's cull sphere holds its past path under drag");
 }
 
-/// The integer constants particle_common.sh defines (PARTICLE_NAME 12u), by name.
-auto parse_particle_shader_constants(const std::string& path) -> std::map<std::string, uint32_t>
-{
-    std::map<std::string, uint32_t> constants;
-    std::ifstream file(path);
-    const std::regex define(R"(^#define (PARTICLE_\w+) (0x[0-9A-Fa-f]+|\d+)u\s*$)");
-    std::string line;
-    while(std::getline(file, line))
-    {
-        if(!line.empty() && line.back() == '\r')
-        {
-            line.pop_back();
-        }
-        std::smatch match;
-        if(std::regex_match(line, match, define))
-        {
-            constants[match[1].str()] = uint32_t(std::stoul(match[2].str(), nullptr, 0));
-        }
-    }
-    return constants;
-}
-
 /// The ribbon facing reaches the static row the vertex shader reads (camera 0, launch direction 1).
 void test_ribbon_facing_reaches_the_static_row()
 {
@@ -2473,16 +2452,11 @@ void test_ribbons_and_strip_ranges()
 void test_shader_layout_matches_cpp()
 {
 #ifdef GI_TESTS_SHADER_DIR
-    struct shader_constant
-    {
-        const char* name;
-        uint32_t value;
-    };
     const auto flag = [](ps_soa::emitter_feature feature)
     {
         return uint32_t(feature);
     };
-    const shader_constant expected[] = {
+    const std::vector<shader_constant> expected = {
         {"PARTICLE_RECORD_UINTS", ps_soa::record_uints},
         {"PARTICLE_STATIC_VEC4S", ps_soa::static_row_vec4s},
         {"PARTICLE_DYNAMIC_UINTS", ps_soa::dynamic_row_uints},
@@ -2561,36 +2535,7 @@ void test_shader_layout_matches_cpp()
         {"PARTICLE_SALT_SHEET_ROW", ps_soa::salt_sheet_row},
         {"PARTICLE_SALT_MATERIAL", ps_soa::salt_material},
     };
-    const auto shader = parse_particle_shader_constants(std::string(GI_TESTS_SHADER_DIR) + "/particles/particle_common.sh");
-    bool is_matching = !shader.empty();
-    for(const auto& constant : expected)
-    {
-        const auto found = shader.find(constant.name);
-        const bool is_same = found != shader.end() && found->second == constant.value;
-        if(!is_same)
-        {
-            std::printf("  %s differs between particle_common.sh and C++\n", constant.name);
-        }
-        is_matching = is_matching && is_same;
-    }
-    // Every integer the shader defines is one of them: a new slot or flag lands in the table too.
-    bool is_owned = true;
-    for(const auto& [name, value] : shader)
-    {
-        const bool owned = std::any_of(std::begin(expected),
-                                       std::end(expected),
-                                       [&](const shader_constant& constant)
-                                       {
-                                           return name == constant.name;
-                                       });
-        if(!owned)
-        {
-            std::printf("  %s in particle_common.sh has no C++ counterpart in the test's table\n", name.c_str());
-        }
-        is_owned = is_owned && owned;
-    }
-    check(is_matching, "the shader layout constants match the C++ ones");
-    check(is_owned, "every shader layout constant has a C++ counterpart");
+    check_shader_constants(std::string(GI_TESTS_SHADER_DIR) + "/particles/particle_common.sh", "PARTICLE_", expected);
 #else
     check(false, "GI_TESTS_SHADER_DIR is not defined by the build: the layout parity cannot run");
 #endif
@@ -2642,7 +2587,7 @@ void test_collide_kernel_matches_cpp()
 {
 #ifdef GI_TESTS_SHADER_DIR
     const std::string folder = std::string(GI_TESTS_SHADER_DIR) + "/particles/";
-    const auto kernel = parse_particle_shader_constants(folder + "cs_particle_collide.eshader");
+    const auto kernel = parse_shader_constants(folder + "cs_particle_collide.eshader", "PARTICLE_");
     const auto value_of = [&](const char* name)
     {
         const auto found = kernel.find(name);
@@ -2740,7 +2685,7 @@ void test_collide_kernel_matches_cpp()
     }
     check(is_distinct, "the kernel's bindings each take a stage of their own below 8");
 
-    const auto copy = parse_particle_shader_constants(folder + "cs_particle_pool_copy.eshader");
+    const auto copy = parse_shader_constants(folder + "cs_particle_pool_copy.eshader", "PARTICLE_");
     const auto copied = copy.find("PARTICLE_RECORD_UINTS");
     check(copied != copy.end() && copied->second == ps_soa::record_uints, "the pool copy moves whole records");
 #else

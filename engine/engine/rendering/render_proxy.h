@@ -1,9 +1,10 @@
 #pragma once
 #include <engine/engine_export.h>
+#include <engine/rendering/submesh_lists.h>
 
-#include <hpp/small_vector.hpp>
 #include <math/math.h>
 
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -30,7 +31,7 @@ struct submesh_render_proxies
 {
     /// Cached world-space bounds per (submesh, transform instance). Mirrors
     /// submesh_pose_mat4::submesh_to_transform_indices layout.
-    hpp::small_vector<hpp::small_vector<math::bbox>> instance_bounds;
+    submesh_lists<math::bbox> instance_bounds;
 
     /// Cached world-space animated bounds per skinned submesh index.
     std::vector<math::bbox> skinned_bounds;
@@ -43,7 +44,8 @@ struct submesh_render_proxies
     /// refresh so whole-model bounds don't need to walk the per-instance lists.
     math::bbox instance_bounds_union;
 
-    /// Increments on every refresh so consumers can detect staleness.
+    /// Taken anew on every refresh, and by no other model's: two equal ones are of the same pose. A copy keeps its
+    /// source's until its own refresh.
     uint64_t version{0};
 
     void clear()
@@ -56,12 +58,17 @@ struct submesh_render_proxies
 
     void begin_refresh(size_t submesh_count)
     {
-        instance_bounds.clear();
+        // The lists are emptied in place, so that a model that moves allocates none.
         instance_bounds.resize(submesh_count);
+        for(auto& bounds : instance_bounds)
+        {
+            bounds.clear();
+        }
         skinned_bounds.clear();
         animated_bounds = {};
         instance_bounds_union = {};
-        version++;
+        static std::atomic<uint64_t> last_version{0};
+        version = last_version.fetch_add(1, std::memory_order_relaxed) + 1;
     }
 
     void add_instance_bounds(uint32_t submesh_index, const math::bbox& world_bounds)

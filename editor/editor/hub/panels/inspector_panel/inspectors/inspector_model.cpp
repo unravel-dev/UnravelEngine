@@ -398,7 +398,7 @@ void inspector_model_component::draw_morph_targets_section(rtti::context& ctx, m
     const auto names = make_morph_row_names(targets);
     const auto is_moving = [&data](const morph_target& target)
     {
-        return std::abs(get_shown_morph_weight(data, target)) > k_morph_weight_threshold;
+        return is_active_morph_weight(get_shown_morph_weight(data, target));
     };
     const auto active = size_t(std::count_if(targets.begin(), targets.end(), is_moving));
     std::vector<std::string> groups;

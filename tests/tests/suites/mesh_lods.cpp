@@ -952,9 +952,7 @@ auto publish_tree(const std::string& id, bool has_lods) -> asset_handle<mesh>
     {
         mesh::generate_lods_for_load_data(data, mesh::generate_default_lod_configs(data, 0.01f));
     }
-    const auto made = std::make_shared<mesh>();
-    require(made->load_mesh(std::move(data), false), "the tree loads");
-    return test::publish_asset<mesh>(id, made);
+    return test::publish_mesh(id, std::move(data));
 }
 
 void test_model_levels_follow_their_sizes()

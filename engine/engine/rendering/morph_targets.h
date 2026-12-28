@@ -64,6 +64,18 @@ struct morph_target_data
     auto find_target(hpp::string_view name) const -> int;
 };
 
+/// A deform stream: the deformed vertices of one model, from the vertex first_vertex on in a buffer that models share.
+struct morph_stream
+{
+    bgfx::DynamicVertexBufferHandle buffer = BGFX_INVALID_HANDLE;
+    uint32_t first_vertex{0};
+
+    friend auto operator==(const morph_stream& lhs, const morph_stream& rhs) -> bool
+    {
+        return lhs.buffer.idx == rhs.buffer.idx && lhs.first_vertex == rhs.first_vertex;
+    }
+};
+
 /**
  * @brief What a draw of a morphed model binds: the deform streams its morph deform pass wrote for one mesh. Stream 0
  *        is the deformed position and basis, stream 1 the mesh's own buffer under a layout that skips them, and in the
@@ -73,20 +85,20 @@ struct morph_deform_binding
 {
     /// The mesh the streams deform: a draw of any other mesh (another LOD's) ignores them.
     const void* deformed_mesh{nullptr};
-    /// This frame's deformed vertices, and last frame's.
-    bgfx::DynamicVertexBufferHandle current = BGFX_INVALID_HANDLE;
-    bgfx::DynamicVertexBufferHandle previous = BGFX_INVALID_HANDLE;
+    /// This frame's deformed vertices and last frame's, the same stream while the model has no motion of its own.
+    morph_stream current;
+    morph_stream previous;
     /// The mesh's layout without position and basis, and the previous stream's layout (position as TexCoord7).
     bgfx::VertexLayoutHandle rest_layout = BGFX_INVALID_HANDLE;
     bgfx::VertexLayoutHandle previous_layout = BGFX_INVALID_HANDLE;
-    /// The current stream can also be bound as a read-only shader buffer (bgfx::setBuffer): compute writes it. The
-    /// CPU path's streams cannot, and binding one is undefined.
+    /// The streams' buffer can also be bound as a read-only shader buffer (bgfx::setBuffer): compute writes it. The CPU
+    /// path's cannot, and binding one is undefined.
     bool is_shader_readable{false};
 
     /// Whether the streams deform @p mesh.
     auto deforms(const void* mesh) const -> bool
     {
-        return mesh != nullptr && mesh == deformed_mesh && bgfx::isValid(current) && bgfx::isValid(rest_layout);
+        return mesh != nullptr && mesh == deformed_mesh && bgfx::isValid(current.buffer) && bgfx::isValid(rest_layout);
     }
 
     /// Whether a shader can read the deformed vertices of @p mesh from the current stream as a buffer (vertex pulling).
@@ -151,13 +163,17 @@ void add_morph_vertex_copies(morph_target_data& data, const std::vector<std::pai
 /// The largest distance each of @p vertex_count vertices moves under any one target at weight 1.
 auto get_morph_vertex_displacements(const morph_target_data& data, uint32_t vertex_count) -> std::vector<float>;
 
-/// Whether a weight moves its target: weights closer to 0 are skipped.
-constexpr float k_morph_weight_threshold = 1e-4f;
+/// Whether @p weight moves its target's vertices. One next to 0 does not, nor one that is not finite, so nothing worked
+/// out from the active weights is ever infinite or NaN.
+auto is_active_morph_weight(float weight) -> bool;
+
+/// The numbers that a slot's summed deltas take: the position delta, then the normal delta.
+constexpr uint32_t k_morph_slot_values = 6;
 
 /**
- * @brief Adds every target whose weight is not 0 into per-slot deltas: 6 floats a slot, the position delta then the
- *        normal delta. @p weights holds one weight per target, in the mesh's target order; missing ones and ones that
- *        are not finite numbers count as 0.
+ * @brief Adds every target whose weight is not 0 into per-slot deltas: k_morph_slot_values floats a slot. @p weights
+ *        holds one weight per target, in the mesh's target order; missing ones and ones that are not finite numbers count
+ *        as 0.
  */
 void accumulate_morph_deltas(const morph_target_data& data, hpp::span<const float> weights, std::vector<float>& deltas);
 

@@ -545,7 +545,7 @@ void instanced_draw_list::build_draw_parts(draw& item)
     // material itself.
     material::sptr instance_material;
     // Overrides a shadow does not read cast with the instance's shared material: one shadow run with its other
-    // casters (model::get_shadow_material).
+    // casters (model::find_batch_materials).
     material::sptr instance_shadow_material;
     if(item.settings.render_material_instance)
     {

@@ -338,7 +338,7 @@ auto deferred::foliage_shadow_caster::make_shadow_submit(const shadow_own_draw& 
     how.submit = [target, complete](const material& mat, bool /*is_mirrored*/, const foliage_indirect_call* call)
     {
         // As the G-buffer: a surface of the translucency pass is not drawn as a plant, so it casts none.
-        if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
+        if(!is_material_drawn_in(mat, model_material_pass::deferred))
         {
             return false;
         }
@@ -545,7 +545,7 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
     how.submit = [&](const material& mat, bool is_mirrored, const foliage_indirect_call* call)
     {
         // Surfaces of the translucency pass are not drawn as plants.
-        if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
+        if(!is_material_drawn_in(mat, model_material_pass::deferred))
         {
             return false;
         }
@@ -567,7 +567,7 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
         return submit_foliage_impostor(pass, type, is_far, call);
     };
     foliage_counts_drawn_ =
-        current_run_ != nullptr && current_run_->is_camera_run() && are_foliage_gpu_counts_requested() &&
+        current_run_ != nullptr && current_run_->is_camera_run() && pipeline_stats::are_view_counts_requested() &&
         foliage_gpu_counts_->pending == 0;
     const auto* occlusion = make_foliage_occlusion_views(camera);
     // After the occlusion's views: binding a view submits an empty draw to it, which takes every uniform set before it
@@ -885,7 +885,7 @@ void deferred::submit_foliage_velocity(gfx::render_pass& pass, const math::trans
     how.submit = [&](const material& mat, bool is_mirrored, const foliage_indirect_call* call)
     {
         // As the G-buffer: a surface of the translucency pass is not a plant.
-        if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
+        if(!is_material_drawn_in(mat, model_material_pass::deferred))
         {
             return false;
         }

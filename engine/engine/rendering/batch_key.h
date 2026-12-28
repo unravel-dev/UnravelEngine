@@ -2,6 +2,7 @@
 
 #include <engine/assets/asset_handle.h>
 
+#include <base/hash.hpp>
 #include <graphics/texture.h>
 #include <math/math.h>
 
@@ -16,6 +17,36 @@ namespace unravel
 {
 class mesh;
 class material;
+class graph_material;
+
+/**
+ * @brief A batch_key that holds no reference to its mesh and material: what a batch is looked up by without counting any.
+ *
+ * The pointers are only compared, never followed. A batch holds references of its own, so the pointer of an asset that
+ * is gone matches none.
+ */
+struct batch_key_view
+{
+    const mesh* mesh_ptr = nullptr;
+    const material* material_ptr = nullptr;
+    uint16_t lod_index = 0;
+    /// batch_key::is_mirrored, which is_mirrored_batch decides.
+    bool is_mirrored = false;
+    uint32_t submesh_index = 0;
+
+    auto operator==(const batch_key_view& other) const -> bool = default;
+
+    auto hash() const noexcept -> size_t
+    {
+        size_t seed = 0;
+        utils::hash_combine(seed, mesh_ptr);
+        utils::hash_combine(seed, material_ptr);
+        utils::hash_combine(seed, lod_index);
+        // The mirror takes the index's lowest bit, which costs no combine of its own.
+        utils::hash_combine(seed, (submesh_index << 1u) | static_cast<uint32_t>(is_mirrored));
+        return seed;
+    }
+};
 
 /**
  * @brief Batch key structure for grouping compatible draw calls.
@@ -75,11 +106,20 @@ struct batch_key
      */
     auto operator==(const batch_key& other) const -> bool = default;
     
+    /// The key without its references: what a batch_collector looks it up and hashes it by.
+    auto view() const noexcept -> batch_key_view
+    {
+        return {mesh_ptr.get(), material_ptr.get(), lod_index, is_mirrored, submesh_index};
+    }
+
     /**
      * @brief Generate hash value for this batch key
      * @return Hash value suitable for use in hash tables
      */
-    auto hash() const noexcept -> size_t;
+    auto hash() const noexcept -> size_t
+    {
+        return view().hash();
+    }
     
     /**
      * @brief Check if this batch key is valid
@@ -92,6 +132,33 @@ struct batch_key
      * @return String representation of the batch key
      */
     auto to_string() const -> std::string;
+};
+
+/// Whether instances whose world matrices mirror (@p is_mirrored) and that draw with @p mat make a batch of their own
+/// (batch_key::is_mirrored).
+auto is_mirrored_batch(const material& mat, bool is_mirrored) -> bool;
+
+/// A shadow_batch_key that holds no references, as batch_key_view is one of a batch_key.
+struct shadow_batch_key_view
+{
+    const mesh* mesh_ptr = nullptr;
+    uint32_t lod_index = 0;
+    uint32_t submesh_index = 0;
+    cull_type cull = cull_type::counter_clockwise;
+    const material* masked_graph = nullptr;
+
+    auto operator==(const shadow_batch_key_view& other) const -> bool = default;
+
+    [[nodiscard]] auto hash() const noexcept -> size_t
+    {
+        size_t seed = 0;
+        utils::hash_combine(seed, mesh_ptr);
+        utils::hash_combine(seed, lod_index);
+        utils::hash_combine(seed, submesh_index);
+        utils::hash_combine(seed, static_cast<std::uint8_t>(cull));
+        utils::hash_combine(seed, masked_graph);
+        return seed;
+    }
 };
 
 /**
@@ -118,12 +185,37 @@ struct shadow_batch_key
     auto operator<=>(const shadow_batch_key& other) const -> std::strong_ordering;
     auto operator==(const shadow_batch_key& other) const -> bool;
 
-    [[nodiscard]] auto hash() const noexcept -> size_t;
+    /// The key without its references, as batch_key::view.
+    [[nodiscard]] auto view() const noexcept -> shadow_batch_key_view
+    {
+        return {mesh_ptr.get(), lod_index, submesh_index, cull, masked_graph.get()};
+    }
+    [[nodiscard]] auto hash() const noexcept -> size_t
+    {
+        return view().hash();
+    }
     [[nodiscard]] auto is_valid() const -> bool;
     /// The caster's graph material draws its shadow with its own shader (masked_graph).
     [[nodiscard]] auto uses_graph_mask() const -> bool;
     [[nodiscard]] auto to_string() const -> std::string;
 };
+
+/// What a caster's material decides about the batch of its shadow.
+struct shadow_batch_traits
+{
+    /// The surface casts a shadow at all (graph_material::casts_shadow).
+    bool casts_shadow = true;
+    /// shadow_batch_key::masked_graph is the material.
+    bool draws_own_shadow = false;
+    /// shadow_batch_key::cull.
+    cull_type cull = cull_type::counter_clockwise;
+};
+
+/// The traits of a caster that draws with @p mat, or with no material when it is null, and whose world matrix mirrors it
+/// or not.
+auto get_shadow_batch_traits(const material* mat, bool is_mirrored) -> shadow_batch_traits;
+/// The same when @p graph, what @p mat is as a graph_material, is known; null when it is none.
+auto get_shadow_batch_traits(const material* mat, const graph_material* graph, bool is_mirrored) -> shadow_batch_traits;
 
 /// Build a shadow batch key from mesh geometry, the caster's material and whether its world matrix mirrors it.
 auto make_shadow_batch_key(const std::shared_ptr<mesh>& mesh_ptr,

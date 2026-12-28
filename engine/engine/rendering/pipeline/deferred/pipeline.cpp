@@ -437,7 +437,7 @@ void deferred::prepare_passes(const run_context& run)
 {
     if(run.runs_shadow_step())
     {
-        build_shadows(run.scn, run.cam, run.dt, run.params.limits, run.render_mask);
+        build_shadows(run.scn, run.cam, run.params.limits, run.render_mask);
     }
     // Before any pass writes or reads scene lighting (the nested probe captures rendered with their own unit
     // pre-exposure). Stored in the render view; the passes read it back.
@@ -460,9 +460,10 @@ void deferred::render_geometry(const run_context& run)
     render_foliage_ground(run);
     decal_pass_.collect(run.scn, run.cam, run.params.limits, run.render_mask);
     const hpp::span<const visibility_data> visible(visibility_set.data(), visibility_set.size());
+    auto& records = model_render_records::get_current(*run.scn.registry);
     if(!decal_pass_.has_decals())
     {
-        run_g_buffer_pass(visible, run.cam, run.rview, run.params.limits, run.dt);
+        run_g_buffer_pass(visible, records, run.cam, run.rview, run.params.limits, run.dt);
     }
     else
     {
@@ -470,7 +471,7 @@ void deferred::render_geometry(const run_context& run)
         const auto receiver_count = size_t(std::distance(visibility_set.begin(), split_decal_receivers(visibility_set)));
         const auto receivers = visible.first(receiver_count);
         const auto others = visible.subspan(receiver_count);
-        run_g_buffer_pass(receivers, run.cam, run.rview, run.params.limits, run.dt);
+        run_g_buffer_pass(receivers, records, run.cam, run.rview, run.params.limits, run.dt);
         decal_pass_.run(run.rview, run.cam, run.params.limits, depth_copy_pass_, mask_pass_, receivers);
         const auto& decal_stats = decal_pass_.get_stats();
         stats_.drawn_decals += decal_stats.decals;
@@ -479,11 +480,11 @@ void deferred::render_geometry(const run_context& run)
         // Lines, trails and plants draw in this phase alone.
         if(!others.empty() || has_dynamic_opaque_geometry() || foliage_draw_count_ > 0)
         {
-            run_g_buffer_pass(others, run.cam, run.rview, run.params.limits, run.dt, g_buffer_phase::after_decals);
+            run_g_buffer_pass(others, records, run.cam, run.rview, run.params.limits, run.dt, g_buffer_phase::after_decals);
         }
     }
     finish_foliage_g_buffer(run);
-    run_velocity_pass(visibility_set, run.cam, run.rview, run.render_size);
+    run_velocity_pass(run.cam, run.rview, run.render_size);
     run_screen_ao_pass(run.cam, run.rview, run.dt, run.params);
     run_post_process_mask_pass(run, visible);
 }

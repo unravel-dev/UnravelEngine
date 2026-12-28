@@ -554,6 +554,31 @@ struct asset_handle
     }
 
     /**
+     * @brief The asset in place, with no reference counted: the one get() returns, the empty asset after a failed load
+     * included; null without a task and while it is not in memory. Like peek(), it neither waits, submits a load nor
+     * touches the access stamp.
+     *
+     * Call under an epoch_domain::guard, which the pointer is valid for. For a further look at an asset the same task
+     * already visited: that visit touched the stamp.
+     */
+    auto look() const -> const T*
+    {
+        const auto* state = link_ ? load_state() : nullptr;
+        if(state == nullptr)
+        {
+            return nullptr;
+        }
+        if(const auto* resolved = state->resolved.load(std::memory_order_acquire))
+        {
+            return resolved->get();
+        }
+        // Loaded, but nobody read it yet, or its load failed.
+        const bool is_finished = state->task.valid() && state->task.is_ready();
+        const auto* found = is_finished ? find_loaded(*state) : nullptr;
+        return found != nullptr ? found->get() : nullptr;
+    }
+
+    /**
      * @brief Ensures the asset link is initialized.
      */
     void ensure()

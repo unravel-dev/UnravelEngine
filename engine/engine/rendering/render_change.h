@@ -201,15 +201,15 @@ public:
         return get_last_change(interest) > frame;
     }
 
-    /// Whether an aspect in @p interest changed within the @p frames frames up to @p frame: it is still settling.
-    auto has_changed_within(render_change::mask interest, std::uint64_t frames, std::uint64_t frame) const noexcept
-        -> bool
-    {
-        return frame < get_last_change(interest) + frames;
-    }
-
 private:
     render_change_values frames_{};
 };
+
+/// Whether what last changed in @p last_change (render_change_stamps::get_last_change) did so within the @p frames frames
+/// up to @p frame: it is still settling.
+inline auto is_settling(std::uint64_t last_change, std::uint64_t frames, std::uint64_t frame) noexcept -> bool
+{
+    return frame < last_change + frames;
+}
 
 } // namespace unravel
