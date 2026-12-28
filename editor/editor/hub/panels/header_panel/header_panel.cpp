@@ -284,6 +284,8 @@ auto make_max_fps_name(int max_fps) -> std::string
     return max_fps <= 0 ? std::string("Uncapped") : fmt::format("{} FPS", max_fps);
 }
 
+/// As many zeros as the highest limit has digits: the limit changes while its slider is dragged, and a changing width
+/// would move the whole right aligned group.
 auto make_widest_max_fps_name() -> std::string
 {
     const std::string zeros(std::to_string(HEADER_MAX_FPS_LIMIT).size(), '0');
@@ -293,26 +295,6 @@ auto make_widest_max_fps_name() -> std::string
 void set_max_fps(simulation& sim, int max_fps)
 {
     sim.set_max_fps(static_cast<uint32_t>(max_fps < 0 ? 0 : max_fps));
-}
-
-struct frame_pacing_text
-{
-    std::string text;
-    /// Empty when the text holds no number.
-    std::string width_text;
-};
-
-/// The cap changes while its slider is dragged, so the width is measured from as many zeros as
-/// the highest cap has digits: a changing width would move the whole right aligned group.
-auto make_frame_pacing_text(bool is_vsync_on, int max_fps) -> frame_pacing_text
-{
-    const std::string prefix = is_vsync_on ? ICON_MDI_SPEEDOMETER " VSync" : ICON_MDI_SPEEDOMETER;
-    if(max_fps <= 0)
-    {
-        return {is_vsync_on ? prefix : prefix + " Uncapped", {}};
-    }
-    const std::string cap_prefix = prefix + (is_vsync_on ? ", " : " ");
-    return {cap_prefix + make_max_fps_name(max_fps), cap_prefix + make_widest_max_fps_name()};
 }
 
 /// The renderer a profile's builds start with: Android's player renders with Vulkan, the browser player with
@@ -1201,7 +1183,27 @@ void header_panel::draw_time_scale(rtti::context& ctx)
     const std::string text = fmt::format(ICON_MDI_PLAY_SPEED " {:.2f}x", time_scale);
     const bool is_default = is_time_scale_at(time_scale, HEADER_TIME_SCALE_DEFAULT);
     const ImU32 text_color = is_default ? 0 : imgui_style::get_changed_value_color_u32();
-    if(!panel_toolbar::begin_dropdown("##time_scale", text.c_str(), "Time scale", text_color, ICON_MDI_PLAY_SPEED " 0.00x"))
+    const bool is_stopped = is_time_scale_at(time_scale, 0.0f);
+    if(!is_stopped)
+    {
+        // Only what this button stops goes back to the scale it had: a slider dragged to 0, or a script that slows time
+        // down to a stop, passes scales nobody asked for.
+        resumed_time_scale_ = HEADER_TIME_SCALE_DEFAULT;
+    }
+    const std::string tooltip = is_stopped ? fmt::format("Let time run again at {:.2f}x.", resumed_time_scale_)
+                                           : std::string("Stop time: set the time scale to 0.");
+    if(panel_toolbar::toggle("##stop_time",
+                             text.c_str(),
+                             is_stopped,
+                             tooltip.c_str(),
+                             ICON_MDI_PLAY_SPEED " 0.00x",
+                             HEADER_PAUSED_COLOR,
+                             text_color))
+    {
+        sim.set_time_scale(is_stopped ? resumed_time_scale_ : 0.0f);
+        resumed_time_scale_ = is_stopped ? HEADER_TIME_SCALE_DEFAULT : time_scale;
+    }
+    if(!panel_toolbar::begin_dropdown("##time_scale", nullptr, "Pick a time scale."))
     {
         return;
     }
@@ -1214,10 +1216,21 @@ void header_panel::draw_frame_pacing(rtti::context& ctx)
     auto& rend = ctx.get_cached<renderer>();
     auto& sim = ctx.get_cached<simulation>();
     const bool is_vsync_on = rend.get_vsync();
+    const char* vsync_tooltip = is_vsync_on ? "Turn VSync off: present every frame as soon as it is ready."
+                                            : "Turn VSync on: wait for the display before presenting a frame.";
+    if(panel_toolbar::toggle("##vsync", ICON_MDI_SPEEDOMETER " VSync", is_vsync_on, vsync_tooltip))
+    {
+        rend.set_vsync(!is_vsync_on);
+    }
+    // The limit is named only where there is one.
     const int max_fps = static_cast<int>(sim.get_max_fps());
-    const frame_pacing_text text = make_frame_pacing_text(is_vsync_on, max_fps);
-    const char* width_text = text.width_text.empty() ? nullptr : text.width_text.c_str();
-    if(!panel_toolbar::begin_dropdown("##frame_pacing", text.text.c_str(), "Frame pacing: VSync and max FPS", 0, width_text))
+    const std::string limit = make_max_fps_name(max_fps);
+    const std::string widest_limit = make_widest_max_fps_name();
+    if(!panel_toolbar::begin_dropdown("##frame_pacing",
+                                      max_fps > 0 ? limit.c_str() : nullptr,
+                                      "Set VSync and the frame rate limit.",
+                                      0,
+                                      widest_limit.c_str()))
     {
         return;
     }

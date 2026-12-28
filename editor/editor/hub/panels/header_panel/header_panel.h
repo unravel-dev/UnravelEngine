@@ -41,11 +41,15 @@ private:
     void draw_preview_profile(rtti::context& ctx);
     void draw_transport_controls(rtti::context& ctx);
     void draw_deploy_and_run_button(rtti::context& ctx);
+    /// The time scale: its button stops time and lets it run again at the scale it had, its menu picks a scale.
     void draw_time_scale(rtti::context& ctx);
+    /// The frame pacing: a button that turns VSync on and off, and a menu with the frame rate limit too.
     void draw_frame_pacing(rtti::context& ctx);
 
     imgui_panels* parent_{};
     about_window about_window_;
     bool play_splash_in_editor_ = false;
+    /// The time scale the time scale button stopped time at, which it goes back to. 1 when something else stopped it.
+    float resumed_time_scale_ = 1.0f;
 };
 } // namespace unravel

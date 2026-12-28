@@ -873,13 +873,15 @@ auto toggle(const char* id,
             bool is_active,
             const char* tooltip,
             const char* width_text,
-            ImU32 active_color) -> bool
+            ImU32 active_color,
+            ImU32 text_color) -> bool
 {
     item_desc desc{};
     desc.text = text;
     desc.width_text = width_text;
     desc.is_active = is_active;
     desc.active_color = active_color;
+    desc.text_color = text_color;
     const bool is_pressed = add_item(id, desc, nullptr);
     set_item_tooltip(tooltip);
     return is_pressed;

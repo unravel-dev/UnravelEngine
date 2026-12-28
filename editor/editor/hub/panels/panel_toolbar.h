@@ -229,13 +229,15 @@ auto button(const char* id,
 /// changes every frame would otherwise resize its bar, and an anchored bar would jitter.</param>
 /// <param name="active_color">Fill while on, 0 for the theme accent. For a state with a color
 /// of its own (playing, paused).</param>
+/// <param name="text_color">Optional tint of the text while off, 0 for the default</param>
 //-----------------------------------------------------------------------------
 auto toggle(const char* id,
             const char* text,
             bool is_active,
             const char* tooltip,
             const char* width_text = nullptr,
-            ImU32 active_color = 0) -> bool;
+            ImU32 active_color = 0,
+            ImU32 text_color = 0) -> bool;
 
 //-----------------------------------------------------------------------------
 /// <summary>
