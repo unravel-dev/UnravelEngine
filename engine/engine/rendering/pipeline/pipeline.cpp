@@ -2561,7 +2561,6 @@ void pipeline_stats::add_stats(const pipeline_stats& stats)
     visible_submeshes += stats.visible_submeshes;
     culled_submeshes += stats.culled_submeshes;
     drawn_shadow_casters += stats.drawn_shadow_casters;
-    held_shadow_casters += stats.held_shadow_casters;
     culled_shadow_casters += stats.culled_shadow_casters;
     drawn_lights += stats.drawn_lights;
     culled_lights += stats.culled_lights;

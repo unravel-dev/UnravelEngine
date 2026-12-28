@@ -157,7 +157,7 @@ auto pipeline_stats_json(const rendering::pipeline_stats& stats) -> std::string
         R"("translucent_submeshes":{},"lines_trails":{{"drawn":{},"draws":{}}},)"
         R"("foliage":{{"drawn":{},"draws":{},"cells":{},"gpu_triangles":{}}},"shadow_models":{},)"
         R"("shadow_submeshes":{},"lights":{},"culling":{{"models":{{"drawn":{},"culled":{}}},"submeshes":{{"drawn":{},"culled":{}}},)"
-        R"("shadow_casters":{{"drawn":{},"kept":{},"culled":{}}},"lights":{{"drawn":{},"culled":{}}}}},"shadow_lights":{},"shadow_maps":{{"rendered":{},"reused":{},"restored":{}}},)"
+        R"("shadow_casters":{{"drawn":{},"culled":{}}},"lights":{{"drawn":{},"culled":{}}}}},"shadow_lights":{},"shadow_maps":{{"rendered":{},"reused":{},"restored":{}}},)"
         R"("gi":{{"cards":{},"captures":{},"material_changes":{},"direct_dirty_pages":{},"pages_used":{},)"
         R"("direct_invalidated":{}}},)"
         R"("particle_emitters":{{"active":{},"simulated":{},)"
@@ -183,8 +183,7 @@ auto pipeline_stats_json(const rendering::pipeline_stats& stats) -> std::string
         stats.culled_models,
         stats.visible_submeshes,
         stats.culled_submeshes,
-        stats.drawn_shadow_casters + stats.get_kept_shadow_casters(),
-        stats.get_kept_shadow_casters(),
+        stats.drawn_shadow_casters,
         stats.culled_shadow_casters,
         stats.drawn_lights,
         stats.culled_lights,
@@ -1318,7 +1317,7 @@ void register_editor_tools(mcp_tool_registry& registry)
              "models, lights, shadow casters, particles, decals, lines_trails and foliage (the ones in view and the draws "
              "they took) drawn and the post-process material passes run, and culling: what the view's culling kept "
              "(drawn) and turned down (culled) of the models, their submeshes, the shadow casters (once for each light; "
-             "drawn are the ones in its shadow maps, kept those of them an earlier frame drew) and the lights. Last "
+             "a reused shadow map draws none, so the ones it shows are in neither number) and the lights. Last "
              "frame's values; with vsync on, times include waiting for the display. The culling of models, submeshes and "
              "shadow casters and the plants culled on the GPU are counted only while asked for, so a second call a few "
              "frames later reads them (with the plants' triangles, foliage gpu_triangles, part of the triangles: the "

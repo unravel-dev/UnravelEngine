@@ -204,7 +204,7 @@ void deferred::build_shadows(scene& scn,
                 records = &refresh_shadow_casters(scn, render_mask);
             }
             render_light_shadows(item, *records, camera);
-            count_shadow_casters(*item.generator);
+            count_culled_casters(*item.generator);
         }
         skipped_shadow_lights_ += item.generator->is_out_of_passes() ? 1u : 0u;
     }
@@ -229,16 +229,15 @@ void deferred::render_light_shadows(const shadow_light& item, model_render_recor
     generator.generate_shadowmaps(shadow_light_casters_, records, camera, &stats_);
 }
 
-void deferred::count_shadow_casters(const shadow::shadowmap_generator& generator)
+void deferred::count_culled_casters(const shadow::shadowmap_generator& generator)
 {
     // A light left without a map culls nothing: it has no shadow at all.
     if(!pipeline_stats::are_view_counts_requested() || !generator.has_shadow_map())
     {
         return;
     }
-    const uint32_t held = generator.count_held_casters(shadow_light_casters_);
-    stats_.held_shadow_casters += held;
-    stats_.culled_shadow_casters += uint32_t(shadow_static_casters_.size() + shadow_dynamic_casters_.size()) - held;
+    const auto caster_count = uint32_t(shadow_static_casters_.size() + shadow_dynamic_casters_.size());
+    stats_.culled_shadow_casters += caster_count - generator.count_held_casters(shadow_light_casters_);
 }
 
 void deferred::gather_light_casters(const shadow_light& item)

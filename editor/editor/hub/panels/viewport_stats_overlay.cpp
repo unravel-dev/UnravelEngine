@@ -60,8 +60,6 @@ constexpr ImU32 METER_TRACK_COLOR = IM_COL32(255, 255, 255, 24);
 constexpr ImU32 METER_MARKER_COLOR = IM_COL32(255, 255, 255, 130);
 /// What culling turned down: the rest of a share bar, and its dot in the captions over the bars.
 constexpr ImU32 CULLED_COLOR = IM_COL32(255, 255, 255, 56);
-/// The accent of the drawn part of a share bar that was kept from an earlier frame.
-constexpr float KEPT_ALPHA = 0.45f;
 constexpr ImU32 GUIDE_COLOR = IM_COL32(255, 255, 255, 48);
 constexpr ImU32 SWITCH_OFF_COLOR = IM_COL32(255, 255, 255, 46);
 constexpr ImU32 SWITCH_OFF_HOVERED_COLOR = IM_COL32(255, 255, 255, 70);
@@ -523,8 +521,6 @@ struct culling_row
     const char* label{};
     std::uint32_t drawn{};
     std::uint32_t culled{};
-    /// Of the drawn ones, those shown as an earlier frame drew them.
-    std::uint32_t kept{};
     const char* tooltip{};
 
     auto get_total() const -> std::uint64_t
@@ -538,14 +534,11 @@ auto describe_culling(const culling_row& row) -> std::string
 {
     if(row.get_total() == 0)
     {
-        return "There are none.";
+        return "None were drawn or culled.";
     }
-    const std::string kept = row.kept > 0 ? fmt::format(" ({} kept from an earlier frame)", row.kept) : std::string();
     const double culled_share = static_cast<double>(row.culled) / static_cast<double>(row.get_total());
-    return fmt::format("{} in all: {} drawn{} and {} culled, {:.1f}%.",
-                       row.get_total(),
+    return fmt::format("{} drawn and {} culled ({:.1f}%).",
                        row.drawn,
-                       kept,
                        row.culled,
                        culled_share * static_cast<double>(PERCENT));
 }
@@ -561,9 +554,7 @@ void draw_culling_row(const culling_row& row)
     const ImRect track = draw_meter_track(total > 0.0f ? CULLED_COLOR : METER_TRACK_COLOR);
     if(total > 0.0f)
     {
-        // The kept part shows behind the end of the rest.
-        draw_meter_fill(track, row.kept > 0 ? static_cast<float>(row.drawn) / total : 0.0f, get_accent_color(KEPT_ALPHA));
-        draw_meter_fill(track, static_cast<float>(row.drawn - row.kept) / total, get_accent_color());
+        draw_meter_fill(track, static_cast<float>(row.drawn) / total, get_accent_color());
     }
     ImGui::EndGroup();
     ImGui::SetItemTooltipEx("%s\n%s", describe_culling(row).c_str(), row.tooltip);
@@ -788,27 +779,23 @@ void draw_culling_section(const rendering::pipeline_stats& pstats)
     draw_culling_row({"Models",
                       pstats.visible_models,
                       pstats.culled_models,
-                      0,
                       "Models of the scene in the camera's view, and the ones left out: outside the view, or too\n"
                       "small in it."});
     draw_culling_row({"Meshes",
                       pstats.visible_submeshes,
                       pstats.culled_submeshes,
-                      0,
                       "The submeshes of those models, each counted once whatever draws it. A model in view\n"
                       "can still have submeshes outside it, and those are culled on their own."});
     draw_culling_row({"Shadow Casters",
-                      pstats.drawn_shadow_casters + pstats.get_kept_shadow_casters(),
+                      pstats.drawn_shadow_casters,
                       pstats.culled_shadow_casters,
-                      pstats.get_kept_shadow_casters(),
-                      "Models in the shadow maps, and the ones left out: beyond the light's reach, too small in\n"
-                      "the view, or with a shadow the camera cannot see. Each light in view counts its own. The\n"
-                      "dim part of the bar is the ones kept from an earlier frame: nothing in their shadow map\n"
-                      "changed, so they were not drawn again."});
+                      "Models drawn into shadow maps this frame, and the ones left out: beyond the light's reach,\n"
+                      "too small in the view, or with a shadow the camera cannot see. Each light in view counts\n"
+                      "its own. A shadow map that is reused draws nothing, so a scene that holds still shows 0\n"
+                      "drawn."});
     draw_culling_row({"Lights",
                       pstats.drawn_lights,
                       pstats.culled_lights,
-                      0,
                       "Lights that light the view, those of particles included, and the ones left out: they reach\n"
                       "nothing in view, or are past their Max Draw Distance. Each drawn light adds shading cost."});
 }

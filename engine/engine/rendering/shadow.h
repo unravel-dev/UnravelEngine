@@ -271,8 +271,8 @@ public:
                              const camera& cam,
                              ::unravel::rendering::pipeline_stats* stats = nullptr);
 
-    /// How many of @p models, the casters the last generate_shadowmaps was given, are models the light's maps hold
-    /// (pipeline_stats::held_shadow_casters).
+    /// How many of @p models, the casters the last generate_shadowmaps was given, are models the light's maps hold,
+    /// drawn by it or by an earlier one.
     auto count_held_casters(const shadow_map_models_t& models) const -> uint32_t;
 
     auto get_rt_texture(uint8_t split) const -> bgfx::TextureHandle;

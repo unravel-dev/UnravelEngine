@@ -123,10 +123,9 @@ struct pipeline_stats
     uint32_t visible_submeshes = 0;
     uint32_t culled_submeshes = 0;
     /// The models that cast shadows, once for each light whose shadow maps a view brought up to date: those drawn into
-    /// its maps this frame. Then, counted on request (request_view_counts), those its maps hold, drawn this frame or kept
-    /// from an earlier one, and those culling turned down.
+    /// its maps this frame. Then, counted on request (request_view_counts), those culling turned down. The ones a reused
+    /// map shows are neither: nothing draws them this frame.
     uint32_t drawn_shadow_casters = 0;
-    uint32_t held_shadow_casters = 0;
     uint32_t culled_shadow_casters = 0;
 
     uint32_t drawn_lights = 0;
@@ -202,13 +201,6 @@ struct pipeline_stats
 
     // Static mesh batching statistics
     batch_stats batching_stats;
-
-    /// The casters the shadow maps show as an earlier frame drew them.
-    auto get_kept_shadow_casters() const -> uint32_t
-    {
-        // What the maps hold is counted from the first request on, what they draw always.
-        return held_shadow_casters > drawn_shadow_casters ? held_shadow_casters - drawn_shadow_casters : 0;
-    }
 
     auto anything_drawn() const -> bool
     {

@@ -187,7 +187,7 @@ silently reads zero.
   light), particles (with scene_collision_tested, the particle slots the view
   tested against its scene surfaces), lines_trails (the ones in view and
   the draws they took) and culling: drawn and culled models, submeshes,
-  shadow casters (once for each light, with the ones its maps kept) and
+  shadow casters (once for each light; a reused map draws none) and
   lights. Culling is counted while asked for: read a second call made a few
   frames later.
   The first check for

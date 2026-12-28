@@ -602,9 +602,9 @@ public:
     /// Renders the maps of one of shadow_lights_, or keeps them when nothing they show changed.
     void render_light_shadows(const shadow_light& item, model_render_records& records, const camera& camera);
 
-    /// Counts for the statistics, while they ask, the models the maps of @p generator hold and those its culling turned
-    /// down of all that cast shadows. Call right after render_light_shadows: it reads the casters that listed.
-    void count_shadow_casters(const shadow::shadowmap_generator& generator);
+    /// Counts for the statistics, while they ask, the models that cast shadows and that the maps of @p generator do not
+    /// hold: its culling turned them down. Call right after render_light_shadows: it reads the casters that listed.
+    void count_culled_casters(const shadow::shadowmap_generator& generator);
 
     /// Lists the casters @p item's maps may show into shadow_light_casters_.
     void gather_light_casters(const shadow_light& item);

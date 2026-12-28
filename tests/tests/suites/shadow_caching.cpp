@@ -17,7 +17,7 @@
  *     change none;
  *   - a spot or point light the frame has no render passes left for goes unshadowed instead of splitting the frame, and
  *     renders its maps once there are some;
- *   - the statistics count each caster of a light once: drawn or kept by its map, or culled.
+ *   - the statistics count a caster as drawn only in the frame that draws it, and a map that is reused still holds it.
  */
 
 #include "../tests.h"
@@ -371,9 +371,9 @@ void test_lights_past_the_last_passes_go_unshadowed()
     gfx::render_pass::reset();
 }
 
-void test_statistics_count_every_caster_once()
+void test_statistics_count_the_casters_a_map_draws()
 {
-    std::printf("the statistics count the casters a light's map draws, keeps and leaves out\n");
+    std::printf("the statistics count the casters a light's map draws, not the ones a reused map shows\n");
     gfx::render_pass::reset();
     scene scn("shadow caster counts");
     model cube;
@@ -409,17 +409,15 @@ void test_statistics_count_every_caster_once()
         rendering::pipeline_stats stats;
         lamp.update(cam, settings, math::transform{});
         lamp.generate_shadowmaps(casters, model_render_records::get_current(*scn.registry), cam, &stats);
-        stats.held_shadow_casters = lamp.count_held_casters(casters);
-        return stats;
+        return std::make_pair(stats, lamp.count_held_casters(casters));
     };
-    const auto first = render();
+    const auto [first, first_held] = render();
     check_eq(first.drawn_shadow_casters, 2u, "the map draws the two cubes in front of the light");
-    check_eq(first.held_shadow_casters, 2u, "and holds them, not the one behind it");
-    check_eq(first.get_kept_shadow_casters(), 0u, "none is from an earlier frame");
-    const auto kept = render();
-    check_eq(kept.shadow_maps_reused, 1u, "nothing changed: the map is kept");
-    check_eq(kept.drawn_shadow_casters, 0u, "so it draws none");
-    check(kept.held_shadow_casters == 2u && kept.get_kept_shadow_casters() == 2u, "but keeps both");
+    check_eq(first_held, 2u, "and holds them, not the one behind it");
+    const auto [reused, reused_held] = render();
+    check_eq(reused.shadow_maps_reused, 1u, "nothing changed: the map is reused");
+    check_eq(reused.drawn_shadow_casters, 0u, "so it draws none");
+    check_eq(reused_held, 2u, "and still holds both, which culling did not turn down");
     gfx::render_pass::reset();
 }
 
@@ -437,7 +435,7 @@ void run_shadow_pass_cases()
     RUN_CASE(test_a_light_frees_maps_that_no_longer_fit());
     RUN_CASE(test_maps_take_the_passes_they_need());
     RUN_CASE(test_lights_past_the_last_passes_go_unshadowed());
-    RUN_CASE(test_statistics_count_every_caster_once());
+    RUN_CASE(test_statistics_count_the_casters_a_map_draws());
     gfx::shutdown();
 }
 
