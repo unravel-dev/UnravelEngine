@@ -1372,17 +1372,55 @@ void test_probe_shape_values_are_saved_under_their_reflected_names()
     test::check_near(partly.box_data.transition_distance, 2.0f, tolerance, "and leaves the transition distance");
 }
 
+/// A device for the cases whose components build resources on one when they are made: a camera its render
+/// pipeline, a text its buffers. The runner starts none. Before it shuts down, the loads a case started end and the
+/// textures loaded on it are unloaded; what a case makes on it is declared after it, so it goes first.
+struct test_device
+{
+    bool is_up{};
+
+    test_device()
+    {
+        bgfx::Init init;
+        init.type = bgfx::RendererType::Noop;
+        is_up = gfx::init(init);
+        check(is_up, "bgfx initialises on the Noop renderer");
+    }
+
+    ~test_device()
+    {
+        if(is_up)
+        {
+            // A material's load starts its textures' loads, and one that ran on would make its texture on no device.
+            auto& pool = *engine::context().get_cached<threader>().pool;
+            while(pool.get_jobs_count() > 0)
+            {
+                pool.wait_all();
+            }
+            auto& assets = engine::context().get_cached<asset_manager>();
+            for(const auto& texture : assets.get_assets<gfx::texture>())
+            {
+                if(texture.is_ready())
+                {
+                    assets.unload_asset<gfx::texture>(texture.id());
+                }
+            }
+        }
+        gfx::shutdown();
+    }
+
+    test_device(const test_device&) = delete;
+    auto operator=(const test_device&) -> test_device& = delete;
+};
+
 void test_text_loads_keep_the_members_they_leave_out()
 {
     begin_test("a load that lists one member of a text's style or area keeps the members it leaves out");
 
     // A text builds its buffers on the device: the runner starts none.
-    bgfx::Init init;
-    init.type = bgfx::RendererType::Noop;
-    if(!gfx::init(init))
+    const test_device device;
+    if(!device.is_up)
     {
-        check(false, "bgfx initialises on the Noop renderer");
-        gfx::shutdown();
         return;
     }
     {
@@ -1414,7 +1452,6 @@ void test_text_loads_keep_the_members_they_leave_out()
         check_eq(text.get_auto_size_range().max, 16, "text size range: the listed end is the document's");
         check_eq(text.get_auto_size_range().min, 20, "text size range: the other stays");
     }
-    gfx::shutdown();
 }
 
 void test_filtered_list_load_steps_over_skipped_elements()
@@ -2270,12 +2307,9 @@ void test_resync_honours_particle_emitter_overrides()
     begin_test("resync keeps a particle emitter's overridden properties and lets the rest follow the prefab");
 
     // Emitters live in the particle system, which needs a device: the runner starts neither.
-    bgfx::Init init;
-    init.type = bgfx::RendererType::Noop;
-    if(!gfx::init(init))
+    const test_device device;
+    if(!device.is_up)
     {
-        check(false, "bgfx initialises on the Noop renderer");
-        gfx::shutdown();
         return;
     }
     ps_soa::init(16);
@@ -2372,7 +2406,6 @@ void test_resync_honours_particle_emitter_overrides()
         }
     }
     ps_soa::shutdown();
-    gfx::shutdown();
 }
 
 /// What a scene saved before materials drew particles holds of an emitter's look, under the emitter's keys of then.
@@ -2448,12 +2481,9 @@ void test_particle_emitter_legacy_look()
 {
     begin_test("an emitter saved with its own texture and blend loads as the Standard particle material of that look");
 
-    bgfx::Init init;
-    init.type = bgfx::RendererType::Noop;
-    if(!gfx::init(init))
+    const test_device device;
+    if(!device.is_up)
     {
-        check(false, "bgfx initialises on the Noop renderer");
-        gfx::shutdown();
         return;
     }
     ps_soa::init(16);
@@ -2629,7 +2659,6 @@ void test_particle_emitter_legacy_look()
               "an override of the normal map is one of both: the map is an override, and picks the material that reads it");
     }
     ps_soa::shutdown();
-    gfx::shutdown();
 }
 
 /// Overrides below a particle emitter property, as the inspector records an edit of one field: one end of a
@@ -2638,12 +2667,9 @@ void test_resync_honours_particle_emitter_field_overrides()
 {
     begin_test("resync keeps an overridden field of a particle emitter property and updates its siblings");
 
-    bgfx::Init init;
-    init.type = bgfx::RendererType::Noop;
-    if(!gfx::init(init))
+    const test_device device;
+    if(!device.is_up)
     {
-        check(false, "bgfx initialises on the Noop renderer");
-        gfx::shutdown();
         return;
     }
     ps_soa::init(16);
@@ -2697,7 +2723,6 @@ void test_resync_honours_particle_emitter_field_overrides()
         }
     }
     ps_soa::shutdown();
-    gfx::shutdown();
 }
 
 /// A Line and a Trail in a prefab: an instance's override of one point, of one field of the strip and of one row
@@ -2807,42 +2832,6 @@ void test_resync_honours_reflection_probe_shape_overrides()
         test::check_near(probe.intensity, 2.5f, tolerance, "the intensity follows the prefab");
     }
 }
-
-
-/// A device for the cases whose components build resources on one when they are made: a camera its render
-/// pipeline, a text its buffers. The runner starts none. The textures loaded on the device are unloaded before it
-/// shuts down; what a case makes on it is declared after it, so it goes first.
-struct test_device
-{
-    bool is_up{};
-
-    test_device()
-    {
-        bgfx::Init init;
-        init.type = bgfx::RendererType::Noop;
-        is_up = gfx::init(init);
-        check(is_up, "bgfx initialises on the Noop renderer");
-    }
-
-    ~test_device()
-    {
-        if(is_up)
-        {
-            auto& assets = engine::context().get_cached<asset_manager>();
-            for(const auto& texture : assets.get_assets<gfx::texture>())
-            {
-                if(texture.is_ready())
-                {
-                    assets.unload_asset<gfx::texture>(texture.id());
-                }
-            }
-        }
-        gfx::shutdown();
-    }
-
-    test_device(const test_device&) = delete;
-    auto operator=(const test_device&) -> test_device& = delete;
-};
 
 /// Adds to @p out the writable rows under @p object whose path names no node of the saved document that has the
 /// leaf paths @p leaves. A row is a reflected property the Inspector lets a user edit; a group of rows is walked

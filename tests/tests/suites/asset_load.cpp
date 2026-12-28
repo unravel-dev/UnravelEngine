@@ -55,6 +55,7 @@
 
 #include <filesystem/filesystem.h>
 #include <graphics/texture.h>
+#include <hpp/optional.hpp>
 #include <uuid/uuid.h>
 
 #include <algorithm>
@@ -80,6 +81,44 @@ auto get_loader() -> asset_loader&
 {
     return engine::context().get_cached<asset_loader>();
 }
+
+/// Keeps every worker of the pool busy while it lives, so that a job scheduled meanwhile has not started until someone
+/// waits for it: what a case checks of a load that still prepares does not depend on how fast the workers are.
+class held_workers
+{
+public:
+    held_workers()
+    {
+        auto& pool = *engine::context().get_cached<threader>().pool;
+        for(size_t i = 0; i < pool.get_workers_count(); ++i)
+        {
+            jobs_.push_back(pool.schedule("Held worker",
+                                          [this]()
+                                          {
+                                              while(!is_released_)
+                                              {
+                                                  std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                              }
+                                          }));
+        }
+    }
+
+    ~held_workers()
+    {
+        is_released_ = true;
+        for(auto& job : jobs_)
+        {
+            job.wait();
+        }
+    }
+
+    held_workers(const held_workers&) = delete;
+    auto operator=(const held_workers&) -> held_workers& = delete;
+
+private:
+    std::atomic<bool> is_released_{false};
+    std::vector<tpp::job_future<void>> jobs_;
+};
 
 /// Publishes an empty clip.
 auto publish_clip(const std::string& id) -> asset_handle<animation_clip>
@@ -476,6 +515,8 @@ void test_kept_loads_run_their_action_once_done()
     auto level = make_scene_file("test:/scene_load_kept.spfb", "level");
     scene world("scene_load");
 
+    hpp::optional<held_workers> held;
+    held.emplace();
     const auto id = loader.keep(loader.prepare(level, asset_load_strategy::start), asset_loader::keep_until::committed);
     check(id != 0, "a kept load has an id");
     auto load = loader.find_kept(id);
@@ -497,6 +538,7 @@ void test_kept_loads_run_their_action_once_done()
                             }),
           "a second action is refused");
     check_eq(runs, 0, "the action waits for the load");
+    held.reset();
     prepare_by_frames(*load);
     check_eq(runs, 1, "the action ran in the frame update that found the load done");
     run_loader_frame();
@@ -529,6 +571,7 @@ void test_kept_loads_run_their_action_once_done()
     loader.cancel_kept(done_id);
     check(loader.get_kept_state(done_id) == asset_load_state::cancelled, "a ready load can be cancelled");
 
+    held.emplace();
     const auto cancelled_id = loader.keep(loader.prepare(level, asset_load_strategy::start), asset_loader::keep_until::committed);
     int cancelled_runs = 0;
     loader.when_done(cancelled_id,
@@ -537,6 +580,7 @@ void test_kept_loads_run_their_action_once_done()
                          ++cancelled_runs;
                      });
     loader.cancel_kept(cancelled_id);
+    held.reset();
     run_loader_frame();
     check_eq(cancelled_runs, 0, "a cancel drops the action of a load still preparing");
     check(loader.get_kept_state(cancelled_id) == asset_load_state::cancelled, "the cancelled state stays readable");
@@ -550,6 +594,7 @@ void test_kept_loads_run_their_action_once_done()
           "the error of a failed load stays readable");
     check(loader.get_kept_state(0) == asset_load_state::cancelled, "an id that names no load reads as cancelled");
 
+    held.emplace();
     const auto ended_id = loader.keep(loader.prepare(level, asset_load_strategy::start), asset_loader::keep_until::committed);
     const auto ended = loader.find_kept(ended_id);
     int ended_runs = 0;
@@ -562,6 +607,7 @@ void test_kept_loads_run_their_action_once_done()
     check(ended->get_state() == asset_load_state::cancelled, "the end of play cancels a kept load");
     check(loader.find_kept(ended_id) == nullptr, "the end of play lets go of the kept loads");
     check(loader.get_kept_state(failed_id) == asset_load_state::cancelled, "the end of play forgets ended loads");
+    held.reset();
     run_loader_frame();
     check_eq(ended_runs, 0, "the action of a load that ended with play never runs");
 }
@@ -769,6 +815,7 @@ void test_loads_kept_until_done()
     check(loader.get_kept_state(id) == asset_load_state::ready, "the state it ended with stays readable");
     check(loader.get_kept_progress(id) == 1.0f, "an ended load reports its progress as done");
 
+    const held_workers held;
     const auto preparing_id =
         loader.keep(loader.prepare(pfb, asset_load_strategy::all), asset_loader::keep_until::done);
     const auto preparing = loader.find_kept(preparing_id);
@@ -815,6 +862,8 @@ void test_play_end_forgets_only_its_loads()
     check(nothing->get_state() == asset_load_state::failed, "a load of no id fails at once");
     check(nothing->get_error().find("was given") != std::string::npos, "its error says no asset was given");
 
+    hpp::optional<held_workers> held;
+    held.emplace();
     const auto edit_id = loader.keep(loader.prepare(pfb, asset_load_strategy::all), asset_loader::keep_until::done);
     require(!loader.find_kept(edit_id)->is_done(), "a load kept outside play still prepares");
 
@@ -828,6 +877,7 @@ void test_play_end_forgets_only_its_loads()
         loader.keep(loader.prepare(pfb, asset_load_strategy::all), asset_loader::keep_until::done);
     const auto play_preparing = loader.find_kept(play_preparing_id);
     loader.on_play_end(ctx);
+    held.reset();
 
     check(loader.get_kept_state(done_id) == asset_load_state::ready, "a load that ended before play stays ready");
     check(loader.get_kept_state(failed_id) == asset_load_state::failed, "a load that failed before play stays failed");
@@ -848,29 +898,11 @@ void test_play_end_forgets_only_its_loads()
 /// Whoever makes an asset from an instance uses it in the same frame, and a busy machine must not change that.
 void test_an_instance_is_ready_at_once()
 {
-    auto& pool = *engine::context().get_cached<threader>().pool;
-    std::atomic<bool> is_released{false};
-    std::vector<tpp::job_future<void>> held;
-    for(size_t i = 0; i < pool.get_workers_count(); ++i)
-    {
-        held.push_back(pool.schedule("Held worker",
-                                     [&is_released]()
-                                     {
-                                         while(!is_released)
-                                         {
-                                             std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                                         }
-                                     }));
-    }
+    const held_workers held;
     const auto clip = std::make_shared<animation_clip>();
     const auto handle = publish_asset("app:/data/asset_load/instance.anim", clip);
     const bool is_ready = handle.is_ready();
     const auto found = handle.try_get();
-    is_released = true;
-    for(auto& job : held)
-    {
-        job.wait();
-    }
     check(is_ready, "an asset made from an instance is ready while every worker is busy");
     check(found == clip, "its handle gives the instance at once");
 }
