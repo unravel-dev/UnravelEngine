@@ -1,6 +1,5 @@
 #pragma once
 
-#include <engine/layers/layer_mask.h>
 #include <engine/rendering/feature_limits.h>
 #include <engine/rendering/gpu_program.h>
 #include <engine/rendering/material.h>
@@ -24,6 +23,7 @@ class graph_material;
 class mask_pass;
 namespace rendering
 {
+struct culling_view;
 struct visibility_data;
 }
 
@@ -31,9 +31,9 @@ struct visibility_data;
  * @brief Draws the Decal components a camera sees into its G-buffer, after the G-buffer of the renderers that receive
  * decals and before any lighting reads it.
  *
- * collect() culls the decals by layer, frustum, distance and screen size, fades them (opacity, screen size, distance,
- * lifetime) and sorts them by Sort Order, then by material and entity, so overlaps draw in a fixed order. run()
- * draws them, a box per decal, instanced per material:
+ * collect() culls the decals by layer, frustum, distance and screen size as the culling view sees them, fades them
+ * (opacity, screen size, distance, lifetime) and sorts them by Sort Order, then by material and entity, so overlaps
+ * draw in a fixed order. run() draws them, a box per decal, instanced per material:
  *
  * - the colour path, while no decal writes a normal, metallic or roughness or reads the surface (or the limits'
  *   decal_surface_channels are off): one view into the G-buffer's base colour and emissive;
@@ -58,19 +58,21 @@ public:
     auto init(rtti::context& ctx) -> bool;
     void deinit();
 
-    /// The decals a run of @p cam draws: culled, faded and sorted. A run without decals draws none of the passes.
-    void collect(scene& scn, const camera& cam, const feature_limits& limits, layer_mask render_mask);
+    /// The decals a run of @p cam draws: culled and faded for @p culling, then sorted. A run without decals draws none of
+    /// the passes.
+    void collect(scene& scn, const camera& cam, const rendering::culling_view& culling, const feature_limits& limits);
 
     /// Whether the last collect found a decal to draw.
     auto has_decals() const -> bool;
 
     /**
-     * @brief Draws the collected decals into the G-buffer of @p rview, which holds @p receivers. While a decal keeps to
-     * some Receiver Layers, @p masks first draws the receivers' layers into a mask of the surfaces the view shows, which
-     * each decal pixel tests.
+     * @brief Draws the collected decals into the G-buffer of @p rview, which holds what @p culling sees of @p receivers.
+     * While a decal keeps to some Receiver Layers, @p masks first draws the receivers' layers into a mask of the surfaces
+     * the view shows, which each decal pixel tests.
      */
     void run(gfx::render_view& rview,
              const camera& cam,
+             const rendering::culling_view& culling,
              const feature_limits& limits,
              depth_copy_pass& depth_copy,
              mask_pass& masks,
@@ -116,6 +118,7 @@ private:
     /// (DECAL_LAYERS); null while no decal keeps to some layers.
     auto draw_layers(gfx::render_view& rview,
                      const camera& cam,
+                     const rendering::culling_view& culling,
                      mask_pass& masks,
                      hpp::span<const rendering::visibility_data> receivers,
                      const gfx::texture::ptr& depth) -> gfx::texture::ptr;

@@ -41,6 +41,12 @@ auto get_foliage_focal(const camera& cam) -> float
     return get_foliage_projection_focal(cam.get_projection().get_matrix());
 }
 
+/// What @p culling_cam picks plants with: its eye and focal scale, and @p frustum where the picking also culls.
+auto make_foliage_select_view(const camera& culling_cam, const math::frustum* frustum) -> foliage_select_view
+{
+    return {culling_cam.get_position(), get_foliage_focal(culling_cam), frustum};
+}
+
 /// The render state an impostor quad draws with in a view whose surfaces draw with @p state: both its faces.
 auto get_foliage_impostor_state(uint64_t state) -> uint64_t
 {
@@ -419,19 +425,19 @@ auto has_gpu_cull_dispatch(const foliage_view_draw& draw) -> bool
     return draw.gpu_cull.is_used && draw.gpu_cull.buffers != nullptr;
 }
 
-/// Whether @p draw's GPU cull tested occlusion, so plants it hid wait for a second pass.
+/// Whether plants @p draw's GPU cull hid wait for a second pass.
 auto has_second_pass(const foliage_view_draw& draw) -> bool
 {
-    return has_gpu_cull_dispatch(draw) && draw.gpu_cull.buffers->layout.has_occlusion;
+    return has_gpu_cull_dispatch(draw) && draw.gpu_cull.buffers->layout.has_second_pass;
 }
 
-/// What a camera's GPU cull tests against: its frustum, the eye that picks the levels, and @p occlusion when given.
-auto make_foliage_camera_cull(const camera& camera, bool counts_drawn, const foliage_occlusion* occlusion)
+/// What the GPU cull for @p culling_cam tests against: its frustum, the eye that picks the levels, and @p occlusion when
+/// given.
+auto make_foliage_camera_cull(const camera& culling_cam, bool counts_drawn, const foliage_occlusion* occlusion)
     -> foliage_gpu_culler::cull_view
 {
-    const foliage_shadow_faces faces{&camera.get_frustum(), 1, nullptr, nullptr, 0};
-    const foliage_select_view eye{camera.get_position(), get_foliage_focal(camera), nullptr};
-    return {eye, faces, false, counts_drawn, occlusion};
+    const foliage_shadow_faces faces{&culling_cam.get_frustum(), 1, nullptr, nullptr, 0};
+    return {make_foliage_select_view(culling_cam, nullptr), faces, false, counts_drawn, occlusion};
 }
 } // namespace
 
@@ -481,10 +487,7 @@ void deferred::collect_foliage(const run_context& run)
         return;
     }
     APP_SCOPE_PERF("Rendering/Foliage/Select");
-    foliage_select_view select_view;
-    select_view.eye = run.cam.get_position();
-    select_view.focal = get_foliage_focal(run.cam);
-    select_view.frustum = &run.cam.get_frustum();
+    const foliage_select_view select_view = make_foliage_select_view(run.culling.cam, &run.culling.cam.get_frustum());
     const auto& foliage = engine::context().get_cached<foliage_system>();
     const auto wind = get_foliage_wind_field(registry, select_view.eye, foliage.get_shadow_wind_distance());
     const auto* bodies = get_foliage_scene_interaction(run.scn);
@@ -492,7 +495,7 @@ void deferred::collect_foliage(const run_context& run)
     const bool wants_far_canopy = wants_foliage_far_canopy(run);
     for(const auto entity : view)
     {
-        if(!pipeline::is_on_rendered_layer(registry, entity, run.render_mask))
+        if(!pipeline::is_on_rendered_layer(registry, entity, run.culling.layers))
         {
             continue;
         }
@@ -524,7 +527,7 @@ void deferred::collect_foliage(const run_context& run)
     }
 }
 
-void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
+void deferred::submit_foliage(gfx::render_pass& pass, const run_context& run)
 {
     if(foliage_draw_count_ == 0)
     {
@@ -567,15 +570,16 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
         return submit_foliage_impostor(pass, type, is_far, call);
     };
     foliage_counts_drawn_ =
-        current_run_ != nullptr && current_run_->is_camera_run() && pipeline_stats::are_view_counts_requested() &&
-        foliage_gpu_counts_->pending == 0;
-    const auto* occlusion = make_foliage_occlusion_views(camera);
+        run.is_camera_run() && pipeline_stats::are_view_counts_requested() && foliage_gpu_counts_->pending == 0;
+    const auto* occlusion = make_foliage_occlusion_views(run);
     // After the occlusion's views: binding a view submits an empty draw to it, which takes every uniform set before it
     // into that later view, and the plants would read the last camera another pass set.
-    gfx::set_uniform(program.u_camera_wpos, camera.get_position());
-    gfx::set_uniform(program.u_camera_clip_planes, pipeline::get_material_clip_planes(camera));
-    const auto cull = make_foliage_camera_cull(camera, foliage_counts_drawn_, occlusion);
+    gfx::set_uniform(program.u_camera_wpos, run.render_cam.get_position());
+    gfx::set_uniform(program.u_camera_clip_planes, pipeline::get_material_clip_planes(run.render_cam));
     const bgfx::ViewId revealed_view = foliage_occlusion_views_ ? foliage_occlusion_views_->draws : UINT16_MAX;
+    const camera& culling_cam = run.culling.cam;
+    auto cull = make_foliage_camera_cull(culling_cam, foliage_counts_drawn_, occlusion);
+    cull.has_second_pass = revealed_view != UINT16_MAX;
     for(size_t index = 0; index < foliage_draw_count_; ++index)
     {
         auto& draw = *foliage_draws_[index];
@@ -590,8 +594,7 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
             }
             // Kernels that could not run this frame leave the view to the CPU.
             draw.gpu_cull.is_used = false;
-            const foliage_select_view select_view{camera.get_position(), get_foliage_focal(camera), &camera.get_frustum()};
-            select_foliage(draw.input, select_view, draw.selection, true);
+            select_foliage(draw.input, make_foliage_select_view(culling_cam, &culling_cam.get_frustum()), draw.selection, true);
         }
         submit_cpu_foliage(draw, how);
     }
@@ -613,7 +616,7 @@ void deferred::update_foliage_gi_canopy(const run_context& run)
         return;
     }
     auto& volume = run.rview.data().get_or_emplace<foliage_gi_canopy_volume>(FOLIAGE_GI_CANOPY_DATA);
-    foliage_gi_canopy_.update(volume, foliage_gi_canopy_sources_, run.cam.get_position());
+    foliage_gi_canopy_.update(volume, foliage_gi_canopy_sources_, run.render_cam.get_position());
 }
 
 void deferred::far_canopy_shell::cache_uniforms()
@@ -641,16 +644,13 @@ void deferred::update_foliage_far_canopy(const run_context& run)
         return;
     }
     auto& cache = run.rview.data().get_or_emplace<foliage_far_canopy_cache>(FOLIAGE_FAR_CANOPY_DATA);
-    foliage_far_canopy_.update(cache, foliage_far_canopy_sources_, run.cam.get_position());
+    // Around the camera whose plants it stands in for.
+    foliage_far_canopy_.update(cache, foliage_far_canopy_sources_, run.culling.cam.get_position());
 }
 
-void deferred::submit_foliage_far_canopy(gfx::render_pass& pass, const camera& camera)
+void deferred::submit_foliage_far_canopy(gfx::render_pass& pass, const run_context& run)
 {
-    if(current_run_ == nullptr)
-    {
-        return;
-    }
-    const auto* cache = current_run_->rview.data().try_get<foliage_far_canopy_cache>(FOLIAGE_FAR_CANOPY_DATA);
+    const auto* cache = find_foliage_far_canopy(run.rview);
     if(cache == nullptr || !cache->get_map().color)
     {
         return;
@@ -658,8 +658,9 @@ void deferred::submit_foliage_far_canopy(gfx::render_pass& pass, const camera& c
     APP_SCOPE_PERF("Rendering/Foliage/Far Canopy Shell");
     const auto& map = cache->get_map();
     const auto& cover = cache->get_cover();
-    const math::vec3 eye = camera.get_position();
-    const float focal = get_foliage_focal(camera);
+    // The shell shows where the plants have faded out: seen from the camera they fade for.
+    const math::vec3 eye = run.culling.cam.get_position();
+    const float focal = get_foliage_focal(run.culling.cam);
     const auto& shell = far_canopy_shell_;
     // Golden-ratio steps of the dither's noise, frame by frame.
     const float dither = std::fmod(float(gfx::get_render_frame() % 1024u) * 0.618034f, 1.0f);
@@ -694,13 +695,9 @@ auto deferred::find_foliage_gi_canopy(const gfx::render_view& rview) -> gi_canop
     return volume != nullptr ? volume->get_canopy() : gi_canopy{};
 }
 
-auto deferred::find_foliage_occlusion() const -> const foliage_occlusion*
+auto deferred::find_foliage_occlusion(const gfx::render_view& rview) -> const foliage_occlusion*
 {
-    if(current_run_ == nullptr || !current_run_->is_camera_run())
-    {
-        return nullptr;
-    }
-    const auto* occlusion = current_run_->rview.data().try_get<foliage_occlusion>(FOLIAGE_OCCLUSION_DATA);
+    const auto* occlusion = rview.data().try_get<foliage_occlusion>(FOLIAGE_OCCLUSION_DATA);
     return occlusion != nullptr && occlusion->pyramid ? occlusion : nullptr;
 }
 
@@ -714,32 +711,36 @@ auto deferred::any_foliage_draw(bool (*predicate)(const foliage_view_draw&)) con
                        });
 }
 
-auto deferred::can_test_foliage_occlusion() const -> bool
+auto deferred::can_test_foliage_occlusion(const run_context& run) const -> bool
 {
-    const bool is_camera_run = current_run_ != nullptr && current_run_->is_camera_run();
     // The views must follow the G-buffer view's in one frame: ids running out between them would flush it.
     const bool has_view_ids = gfx::render_pass::get_passes_left() >= FOLIAGE_OCCLUSION_VIEW_COUNT;
-    return is_camera_run && has_view_ids && any_foliage_draw(&is_gpu_culled) && foliage_culler_.can_test_occlusion();
+    return run.is_camera_run() && has_view_ids && any_foliage_draw(&is_gpu_culled) && foliage_culler_.can_test_occlusion();
 }
 
-auto deferred::make_foliage_occlusion_views(const camera& camera) -> const foliage_occlusion*
+auto deferred::make_foliage_occlusion_views(const run_context& run) -> const foliage_occlusion*
 {
     foliage_occlusion_views_.reset();
-    if(!can_test_foliage_occlusion())
+    if(!can_test_foliage_occlusion(run))
     {
         return nullptr;
+    }
+    const auto* occlusion = find_foliage_occlusion(run.culling.rview);
+    if(!run.culls_for_render_camera())
+    {
+        const bool is_current =
+            occlusion != nullptr && gfx::get_render_frame() - occlusion->frame <= run.culling.max_depth_age;
+        return is_current ? occlusion : nullptr;
     }
     foliage_occlusion_views views;
     views.pyramid_generate = gfx::render_pass("Hi-Z/Farthest Generate").id;
     views.pyramid_downsample = gfx::render_pass("Hi-Z/Farthest Downsample").id;
-    const auto* occlusion = find_foliage_occlusion();
     if(occlusion != nullptr)
     {
         views.cull = gfx::render_pass("Foliage/Revealed Cull").id;
         // The second pass draws as the G-buffer view does.
         gfx::render_pass draws("Foliage/Revealed");
-        camera.set_pass_view_proj(draws, camera.get_projection());
-        const auto& run = *current_run_;
+        run.render_cam.set_pass_view_proj(draws, run.render_cam.get_projection());
         draws.bind(run.rview.fbo_get(run.params.limits.subsurface ? "GBUFFER" : "GBUFFER_NO_SUBSURFACE").get());
         views.draws = draws.id;
     }
@@ -766,9 +767,22 @@ auto deferred::keep_foliage_occlusion(const run_context& run) -> const foliage_o
     }
     auto& occlusion = run.rview.data().get_or_emplace<foliage_occlusion>(FOLIAGE_OCCLUSION_DATA);
     occlusion.pyramid = pyramid;
-    occlusion.view_proj = run.cam.get_view_projection_relative().get_matrix();
-    occlusion.eye = run.cam.get_position();
+    occlusion.view_proj = run.render_cam.get_view_projection_relative().get_matrix();
+    occlusion.eye = run.render_cam.get_position();
+    occlusion.frame = gfx::get_render_frame();
     return &occlusion;
+}
+
+void deferred::hold_culling_depth(gfx::render_view& from, gfx::render_view& to) const
+{
+    const auto* occlusion = find_foliage_occlusion(from);
+    if(occlusion == nullptr)
+    {
+        return;
+    }
+    to.data().get_or_emplace<foliage_occlusion>(FOLIAGE_OCCLUSION_DATA) = *occlusion;
+    from.data().remove(FOLIAGE_OCCLUSION_DATA);
+    from.tex_remove(FOLIAGE_OCCLUSION_TEXTURE);
 }
 
 void deferred::finish_foliage_g_buffer(const run_context& run)
@@ -791,7 +805,7 @@ void deferred::dispatch_foliage_second_pass(const run_context& run, const foliag
     }
     // The twins the first pass submitted draw what this leaves them, in the view after it.
     gfx::render_pass pass(foliage_occlusion_views_->cull, "Foliage/Revealed Cull");
-    const auto cull = make_foliage_camera_cull(run.cam, foliage_counts_drawn_, nullptr);
+    const auto cull = make_foliage_camera_cull(run.culling.cam, foliage_counts_drawn_, nullptr);
     for(size_t index = 0; index < foliage_draw_count_; ++index)
     {
         const auto& draw = *foliage_draws_[index];
@@ -818,9 +832,9 @@ void deferred::count_gpu_foliage()
     }
 }
 
-auto deferred::get_foliage_ground_reach(const camera& cam) const -> float
+auto deferred::get_foliage_ground_reach(const camera& culling_cam) const -> float
 {
-    const float focal = get_foliage_focal(cam);
+    const float focal = get_foliage_focal(culling_cam);
     float reach = 0.0f;
     for(size_t index = 0; index < foliage_draw_count_; ++index)
     {
@@ -1038,17 +1052,16 @@ void deferred::gather_foliage_shadow_casters(const run_context& run)
         return;
     }
     APP_SCOPE_PERF("Rendering/Foliage/Shadow Casters");
-    const math::vec3 camera_position = run.cam.get_position();
-    const float focal = get_foliage_focal(run.cam);
+    const foliage_select_view select_view = make_foliage_select_view(run.culling.cam, nullptr);
     // The shadows sway with the view's plants: the same wind, seen from the camera's cell (get_foliage_shadow_eye).
     const auto& foliage = engine::context().get_cached<foliage_system>();
-    const math::vec3 shadow_eye = get_foliage_shadow_eye(camera_position);
+    const math::vec3 shadow_eye = get_foliage_shadow_eye(select_view.eye);
     const auto wind = get_foliage_wind_field(registry, shadow_eye, foliage.get_shadow_wind_distance());
     const auto* bodies = get_foliage_scene_interaction(run.scn);
     for(const auto entity : view)
     {
         const auto& component = view.get<foliage_component>(entity);
-        if(!component.casts_shadows || !pipeline::is_on_rendered_layer(registry, entity, run.render_mask))
+        if(!component.casts_shadows || !pipeline::is_on_rendered_layer(registry, entity, run.culling.layers))
         {
             continue;
         }
@@ -1056,20 +1069,20 @@ void deferred::gather_foliage_shadow_casters(const run_context& run)
         for(const auto source : get_foliage_sources(run))
         {
             auto& draw = acquire_foliage_draw(foliage_shadow_draws_, foliage_shadow_caster_count_);
-            if(prepare_foliage_draw(registry, entity, source, {camera_position, focal, nullptr}, draw))
+            if(prepare_foliage_draw(registry, entity, source, select_view, draw))
             {
                 apply_foliage_shadow_interaction(draw, bent_by, shadow_eye, wind.shadow_distance);
                 apply_foliage_wind(draw, wind);
                 unbend_foliage_still_shadows(draw);
                 // The plants a type keeps far away grow wider in their shadows too.
-                apply_foliage_thinning(draw, focal);
-                add_foliage_shadow_caster(component, draw, camera_position, focal);
+                apply_foliage_thinning(draw, select_view.focal);
+                add_foliage_shadow_caster(component, draw, select_view);
             }
         }
     }
 }
 
-void deferred::add_foliage_shadow_caster(const foliage_component& component, foliage_view_draw& draw, const math::vec3& camera_position, float focal)
+void deferred::add_foliage_shadow_caster(const foliage_component& component, foliage_view_draw& draw, const foliage_select_view& select_view)
 {
     std::shared_ptr<material> shadow_material;
     bool casts = false;
@@ -1093,10 +1106,10 @@ void deferred::add_foliage_shadow_caster(const foliage_component& component, fol
     {
         return;
     }
-    const uint64_t key = make_foliage_shadow_key(component, draw, camera_position, focal, get_foliage_shadow_lod_bias());
+    const uint64_t key = make_foliage_shadow_key(component, draw, select_view.eye, select_view.focal, get_foliage_shadow_lod_bias());
     // The casters choose, fade and widen their plants from the camera's cell, as the shadows' shaders do (the wind's
     // eye) and as the key changes: a cached shadow and one drawn this frame agree.
-    const math::vec3 eye = get_foliage_shadow_eye(camera_position);
+    const math::vec3 eye = get_foliage_shadow_eye(select_view.eye);
     const auto add_caster = [&](foliage_shadow_band band, uint64_t caster_key, const math::bbox& caster_bounds) -> foliage_shadow_caster&
     {
         // A band casts other plants, or casts them otherwise: its maps are its own.
@@ -1112,7 +1125,7 @@ void deferred::add_foliage_shadow_caster(const foliage_component& component, fol
         caster.band = band;
         caster.selector = nullptr;
         caster.camera.eye = eye;
-        caster.camera.focal = focal;
+        caster.camera.focal = select_view.focal;
         caster.camera.frustum = nullptr;
         caster.shadow_material = shadow_material;
         caster.key = caster_key;

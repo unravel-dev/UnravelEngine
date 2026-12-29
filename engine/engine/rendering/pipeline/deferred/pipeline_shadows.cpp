@@ -119,12 +119,12 @@ auto is_past_draw_distance(const light& l, const math::vec3& position, const hpp
 }
 } // namespace
 
-auto deferred::gather_shadow_lights(scene& scn, const camera& camera, const feature_limits& limits)
-    -> shadow::casting_lights
+auto deferred::gather_shadow_lights(const run_context& run) -> shadow::casting_lights
 {
     shadow_lights_.clear();
     shadow::casting_lights casting;
-    const auto viewer = current_run_->get_light_viewer();
+    scene& scn = run.scn;
+    const auto viewer = run.get_light_viewer();
     scn.registry->view<transform_component, light_component>().each(
         [&](auto e, auto&& transform_comp, auto&& light_comp)
         {
@@ -144,31 +144,31 @@ auto deferred::gather_shadow_lights(scene& scn, const camera& camera, const feat
             casting.has_any = true;
             casting.has_soft = casting.has_soft || settings.shadow_params.type == sm_impl::vsm;
 
-            // What this camera does not need another view of the frame may still.
+            // What this view does not need another view of the frame may still.
             const auto frame = light_component::get_light_frame(transform_comp.get_transform_global());
             if(is_past_draw_distance(settings, frame.get_position(), viewer))
             {
                 return;
             }
             const auto reach = settings.compute_world_bounds_sphere(frame.get_position(), frame.z_unit_axis());
-            if(!camera.get_frustum().test_sphere(reach))
+            if(!run.sees(reach))
             {
                 return;
             }
             auto& generator = light_comp.acquire_shadowmap_generator(shadow_resources_);
-            shadow_lights_.push_back({&generator, limit_light(settings, limits), frame, reach});
+            shadow_lights_.push_back({&generator, limit_light(settings, run.params.limits), frame, reach});
         });
     return casting;
 }
 
-void deferred::reserve_shadow_atlas_tiles(const camera& camera)
+void deferred::reserve_shadow_atlas_tiles(const camera& render_cam)
 {
     shadow_atlas_requests_.clear();
     for(const auto& item : shadow_lights_)
     {
         if(shadow::shadowmap_generator::uses_shadow_atlas(item.settings))
         {
-            const float importance = get_shadow_importance(camera, item.reach);
+            const float importance = get_shadow_importance(render_cam, item.reach);
             shadow_atlas_requests_.push_back(item.generator->make_atlas_request(item.settings, importance));
         }
     }
@@ -176,34 +176,31 @@ void deferred::reserve_shadow_atlas_tiles(const camera& camera)
     shadow::shadow_atlas::get().reserve(shadow_atlas_requests_);
 }
 
-void deferred::build_shadows(scene& scn,
-                             const camera& camera,
-                             const feature_limits& limits,
-                             layer_mask render_mask)
+void deferred::build_shadows(const run_context& run)
 {
     APP_SCOPE_PERF("Rendering/Shadow Generation Pass");
 
     skipped_shadow_lights_ = 0;
-    shadow_resources_->begin_run(limits, gather_shadow_lights(scn, camera, limits));
+    shadow_resources_->begin_run(run.params.limits, gather_shadow_lights(run));
     // Before any light renders: reserving can grow the atlas or step lights down, which moves tiles.
-    reserve_shadow_atlas_tiles(camera);
+    reserve_shadow_atlas_tiles(run.render_cam);
 
-    const bool has_render_mask = render_mask.mask != layer_reserved::everything_layer;
+    const bool has_render_mask = run.culling.layers.mask != layer_reserved::everything_layer;
     // Null until a light needs the casters.
     model_render_records* records = nullptr;
     for(const auto& item : shadow_lights_)
     {
         // A local light's maps are the same for every view of the frame: the first one that resolves them serves the
-        // rest (shadowmap_generator::is_settled_this_frame). The cascades fit the view being rendered, and a render
+        // rest (shadowmap_generator::is_settled_this_frame). The cascades fit the view the run culls for, and a render
         // mask picks its casters, so those render for each.
         const bool is_view_dependent = item.settings.type == light_type::directional || has_render_mask;
         if(is_view_dependent || !item.generator->is_settled_this_frame())
         {
             if(records == nullptr)
             {
-                records = &refresh_shadow_casters(scn, render_mask);
+                records = &refresh_shadow_casters(run.scn, run.culling.layers);
             }
-            render_light_shadows(item, *records, camera);
+            render_light_shadows(run, item, *records);
             count_culled_casters(*item.generator);
         }
         skipped_shadow_lights_ += item.generator->is_out_of_passes() ? 1u : 0u;
@@ -211,13 +208,13 @@ void deferred::build_shadows(scene& scn,
     warn_of_skipped_shadows();
 }
 
-void deferred::render_light_shadows(const shadow_light& item, model_render_records& records, const camera& camera)
+void deferred::render_light_shadows(const run_context& run, const shadow_light& item, model_render_records& records)
 {
     APP_SCOPE_PERF("Rendering/Shadow Generation Pass Per Light");
 
     auto& generator = *item.generator;
-    generator.update(camera, item.settings, item.frame);
-    gather_light_casters(item);
+    generator.update(run.culling.cam, item.settings, item.frame);
+    gather_light_casters(run, item);
     // Nothing in reach: skip, unless the maps still show casters that have since left.
     if(shadow_light_casters_.empty() && !generator.needs_clear())
     {
@@ -226,7 +223,7 @@ void deferred::render_light_shadows(const shadow_light& item, model_render_recor
     }
 
     APP_SCOPE_PERF("Rendering/Shadow Generation Pass Per Light After Cull");
-    generator.generate_shadowmaps(shadow_light_casters_, records, camera, &stats_);
+    generator.generate_shadowmaps(shadow_light_casters_, records, run.culling.cam, &stats_);
 }
 
 void deferred::count_culled_casters(const shadow::shadowmap_generator& generator)
@@ -240,7 +237,7 @@ void deferred::count_culled_casters(const shadow::shadowmap_generator& generator
     stats_.culled_shadow_casters += caster_count - generator.count_held_casters(shadow_light_casters_);
 }
 
-void deferred::gather_light_casters(const shadow_light& item)
+void deferred::gather_light_casters(const run_context& run, const shadow_light& item)
 {
     if(item.settings.type != light_type::directional)
     {
@@ -257,7 +254,7 @@ void deferred::gather_light_casters(const shadow_light& item)
                                  shadow_dynamic_casters_.begin(),
                                  shadow_dynamic_casters_.end());
     // A probe's cascades are its own, and a capture does not keep one moment of the sources' motion.
-    if(current_run_->is_camera_run())
+    if(run.is_camera_run())
     {
         shadow_light_casters_.insert(shadow_light_casters_.end(),
                                      instance_source_casters_.begin(),
@@ -277,17 +274,18 @@ void deferred::warn_of_skipped_shadows()
                    skipped_shadow_lights_);
 }
 
-void deferred::gather_instance_sources(scene& scn, const camera& camera, layer_mask render_mask)
+void deferred::gather_instance_sources(scene& scn, const culling_view& culling)
 {
     instance_sources_.clear();
     instance_source_casters_.clear();
     APP_SCOPE_PERF("Rendering/Gather Instance Sources");
-    const math::vec3 eye = camera.get_position();
+    const camera& culling_cam = culling.cam;
+    const math::vec3 culling_eye = culling_cam.get_position();
     const ps_soa::particle_quality& quality = ps_soa::get_quality();
     scn.registry->view<transform_component, particle_emitter_component, active_component>().each(
         [&](auto entity, auto&& transform_comp, auto&& emitter, auto&& active)
         {
-            if(!emitter.is_enabled() || !emitter.is_mesh_render() || !is_on_rendered_layer(*scn.registry, entity, render_mask))
+            if(!emitter.is_enabled() || !emitter.is_mesh_render() || !is_on_rendered_layer(*scn.registry, entity, culling.layers))
             {
                 return;
             }
@@ -297,17 +295,17 @@ void deferred::gather_instance_sources(scene& scn, const camera& camera, layer_m
             // allows, the emitter is not drawn (and renderer-based culling freezes it).
             const float max_draw_distance = emitter.get_max_draw_distance();
             if(max_draw_distance > 0.0f &&
-               math::distance(eye, math::clamp(eye, emitter_bounds.min, emitter_bounds.max)) > max_draw_distance)
+               math::distance(culling_eye, math::clamp(culling_eye, emitter_bounds.min, emitter_bounds.max)) > max_draw_distance)
             {
                 return;
             }
-            if(quality.min_screen_size > 0.0f && get_particle_screen_size(camera, emitter_bounds, eye) < quality.min_screen_size)
+            if(quality.min_screen_size > 0.0f && get_particle_screen_size(culling_cam, emitter_bounds, culling_eye) < quality.min_screen_size)
             {
                 return;
             }
             const bool has_particles = bounds.is_populated() && !emitter.get_mesh_transforms().empty();
-            const bool is_visible = has_particles && camera.test_aabb(bounds);
-            if(is_visible || camera.test_aabb(emitter_bounds))
+            const bool is_visible = has_particles && culling_cam.test_aabb(bounds);
+            if(is_visible || culling_cam.test_aabb(emitter_bounds))
             {
                 emitter.set_last_render_frame(uint64_t(gfx::get_render_frame()));
             }
@@ -336,12 +334,12 @@ void deferred::gather_instance_sources(scene& scn, const camera& camera, layer_m
     }
     for(const auto& cluster : clusters)
     {
-        if((cluster.get_layer_mask() & render_mask.mask) == 0)
+        if((cluster.get_layer_mask() & culling.layers.mask) == 0)
         {
             continue;
         }
         const math::bbox& bounds = cluster.get_mesh_bounds();
-        if(camera.test_aabb(bounds))
+        if(culling_cam.test_aabb(bounds))
         {
             instance_sources_.push_back(&cluster);
         }

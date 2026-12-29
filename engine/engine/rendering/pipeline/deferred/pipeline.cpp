@@ -277,11 +277,11 @@ auto deferred::run_pipeline(scene& scn,
                             gfx::render_view& rview,
                             delta_t dt,
                             const run_params& params,
-                            layer_mask render_mask) -> gfx::frame_buffer::ptr
+                            const culling_view& culling) -> gfx::frame_buffer::ptr
 {
     const auto& obuffer = create_or_resize_o_buffer(rview, camera.get_viewport_size());
 
-    run_pipeline_impl(obuffer, scn, camera, rview, dt, params, render_mask);
+    run_pipeline_impl(obuffer, scn, camera, rview, dt, params, culling);
 
     return obuffer;
 }
@@ -292,7 +292,7 @@ void deferred::run_pipeline(const gfx::frame_buffer::ptr& output,
                             gfx::render_view& rview,
                             delta_t dt,
                             const run_params& params,
-                            layer_mask render_mask)
+                            const culling_view& culling)
 {
     // A scaled view upscales straight into the caller's target: going through OBUFFER would cost one more pass at
     // the output's size, on the devices the scale is for.
@@ -300,10 +300,10 @@ void deferred::run_pipeline(const gfx::frame_buffer::ptr& output,
     // A Scene Light run writes its float light into the caller's target itself: OBUFFER holds display values.
     if(get_run_render_size(viewport_size, params) != viewport_size || params.finishes_with_scene_light)
     {
-        run_pipeline_impl(output, scn, camera, rview, dt, params, render_mask);
+        run_pipeline_impl(output, scn, camera, rview, dt, params, culling);
         return;
     }
-    auto obuffer = run_pipeline(scn, camera, rview, dt, params, render_mask);
+    auto obuffer = run_pipeline(scn, camera, rview, dt, params, culling);
 
     blit_to_output(rview, obuffer, output);
 }
@@ -376,13 +376,13 @@ void deferred::run_pipeline_impl(const gfx::frame_buffer::ptr& output,
                                  gfx::render_view& rview,
                                  delta_t dt,
                                  const run_params& params,
-                                 layer_mask render_mask)
+                                 const culling_view& culling)
 {
     APP_SCOPE_PERF("Rendering/Run Pipeline");
     update_light_programs(params.limits);
     update_skinned_batch_programs(batch_collector::is_skinned_mesh_batching_enabled());
     const usize32_t render_size = get_run_render_size(camera.get_viewport_size(), params);
-    const run_context run{output, scn, camera, rview, dt, params, render_mask, render_size};
+    const run_context run{output, scn, camera, rview, dt, params, culling, render_size};
     const run_scope scope(*this, run);
     begin_camera_frame(run);
     capture_reflection_probes(run);
@@ -415,7 +415,7 @@ void deferred::begin_camera_frame(const run_context& run)
     update_terrain_sun_shadow(run);
     // Before the probe captures: they are the frame's first views of the local lights, whose shadow maps every later
     // view reuses, so they render them with the camera's instanced casters too.
-    gather_instance_sources(run.scn, run.cam, run.render_mask);
+    gather_instance_sources(run.scn, run.culling);
     gather_dynamic_shadow_casters(run);
     gather_terrain_shadow_casters(run);
     gather_foliage_shadow_casters(run);
@@ -430,40 +430,40 @@ void deferred::capture_reflection_probes(const run_context& run)
     // A run outside the frame's budget (an asset preview) bakes its probes whole in this render.
     probe_face_budget own_budget = probe_face_budget::unlimited();
     auto& budget = run.params.shares_probe_face_budget ? reflection_probe_system::get_face_budget() : own_budget;
-    build_reflections(run.scn, run.cam, run.dt, run.params.limits, budget, gi_reflections_replace_probes(run.params));
+    build_reflections(run, budget);
 }
 
 void deferred::prepare_passes(const run_context& run)
 {
     if(run.runs_shadow_step())
     {
-        build_shadows(run.scn, run.cam, run.params.limits, run.render_mask);
+        build_shadows(run);
     }
     // Before any pass writes or reads scene lighting (the nested probe captures rendered with their own unit
     // pre-exposure). Stored in the render view; the passes read it back.
     update_pre_exposure(run.rview, run.params);
     // The GI scene: instance residency and this view's global distance field (gating rationale at the definition).
-    run_gi_scene_passes(run.scn, run.cam, run.rview, run.params);
-    create_or_resize_render_targets(run.rview, run.cam.get_viewport_size(), run.render_size, run.params);
-    apply_pipeline_taa_jitter_to_camera(run.cam, run.render_size, run.params);
+    run_gi_scene_passes(run);
+    create_or_resize_render_targets(run.rview, run.render_cam.get_viewport_size(), run.render_size, run.params);
+    apply_pipeline_taa_jitter_to_camera(run.render_cam, run.render_size, run.params);
 }
 
 void deferred::render_geometry(const run_context& run)
 {
     begin_velocity_recording(run.params);
-    auto visibility_set = collect_visible_models(run.scn, run.cam, run.params, run.render_mask, run.dt);
+    auto visibility_set = collect_visible_models(run);
     collect_dynamic_geometry(run);
     collect_terrain(run);
     collect_foliage(run);
     update_foliage_gi_canopy(run);
     update_foliage_far_canopy(run);
     render_foliage_ground(run);
-    decal_pass_.collect(run.scn, run.cam, run.params.limits, run.render_mask);
+    decal_pass_.collect(run.scn, run.render_cam, run.culling, run.params.limits);
     const hpp::span<const visibility_data> visible(visibility_set.data(), visibility_set.size());
     auto& records = model_render_records::get_current(*run.scn.registry);
     if(!decal_pass_.has_decals())
     {
-        run_g_buffer_pass(visible, records, run.cam, run.rview, run.params.limits, run.dt);
+        run_g_buffer_pass(run, visible, records);
     }
     else
     {
@@ -471,8 +471,8 @@ void deferred::render_geometry(const run_context& run)
         const auto receiver_count = size_t(std::distance(visibility_set.begin(), split_decal_receivers(visibility_set)));
         const auto receivers = visible.first(receiver_count);
         const auto others = visible.subspan(receiver_count);
-        run_g_buffer_pass(receivers, records, run.cam, run.rview, run.params.limits, run.dt);
-        decal_pass_.run(run.rview, run.cam, run.params.limits, depth_copy_pass_, mask_pass_, receivers);
+        run_g_buffer_pass(run, receivers, records);
+        decal_pass_.run(run.rview, run.render_cam, run.culling, run.params.limits, depth_copy_pass_, mask_pass_, receivers);
         const auto& decal_stats = decal_pass_.get_stats();
         stats_.drawn_decals += decal_stats.decals;
         stats_.decal_draws += decal_stats.draws;
@@ -480,12 +480,12 @@ void deferred::render_geometry(const run_context& run)
         // Lines, trails and plants draw in this phase alone.
         if(!others.empty() || has_dynamic_opaque_geometry() || foliage_draw_count_ > 0)
         {
-            run_g_buffer_pass(others, records, run.cam, run.rview, run.params.limits, run.dt, g_buffer_phase::after_decals);
+            run_g_buffer_pass(run, others, records, g_buffer_phase::after_decals);
         }
     }
     finish_foliage_g_buffer(run);
-    run_velocity_pass(run.cam, run.rview, run.render_size);
-    run_screen_ao_pass(run.cam, run.rview, run.dt, run.params);
+    run_velocity_pass(run);
+    run_screen_ao_pass(run.render_cam, run.rview, run.dt, run.params);
     run_post_process_mask_pass(run, visible);
 }
 
@@ -507,7 +507,8 @@ void deferred::run_post_process_mask_pass(const run_context& run, hpp::span<cons
         return;
     }
     mask_pass_.run(run.rview,
-                   run.cam,
+                   run.render_cam,
+                   run.culling,
                    visible,
                    [](entt::handle entity) -> hpp::optional<math::vec4>
                    {
@@ -545,7 +546,8 @@ void deferred::run_post_process_materials(const run_context& run,
         params.custom_depth = custom->get_texture(1);
     }
     params.pre_exposure = location == material_post_process_location::after_tonemapping ? nullptr : &pre_exposure;
-    stats_.post_process_material_passes += post_material_pass_.run(run.rview, run.cam, run.params.post_process_materials, params, blit_pass_);
+    stats_.post_process_material_passes +=
+        post_material_pass_.run(run.rview, run.render_cam, run.params.post_process_materials, params, blit_pass_);
 }
 
 auto deferred::split_decal_receivers(visibility_set_models_t& visibility_set) -> visibility_set_models_t::iterator
@@ -575,7 +577,7 @@ void deferred::render_reflection_layers(const run_context& run)
 {
     begin_traced_reflections(run.rview, run.params);
     run_reflection_probe_pass(run.scn,
-                              run.cam,
+                              run.render_cam,
                               run.rview,
                               run.runs_probe_step(),
                               gi_reflections_own_view(run.params),
@@ -585,7 +587,7 @@ void deferred::render_reflection_layers(const run_context& run)
     // It must NOT sample the final OBUFFER: that image is tonemapped, sRGB-encoded and has
     // UI composited on it -- display-referred values injected into linear lighting, which
     // auto exposure then meters and re-amplifies (runaway brightening in dark scenes).
-    run_ssr_pass(run.cam, run.rview, run.params);
+    run_ssr_pass(run.render_cam, run.rview, run.params);
 }
 
 void deferred::begin_traced_reflections(gfx::render_view& rview, const run_params& params)
@@ -605,18 +607,18 @@ auto deferred::render_lighting(const run_context& run) -> gfx::frame_buffer::ptr
 {
     const feature_limits& limits = run.params.limits;
     // Cloud shadow map before any lighting: the directional light and the irradiance bake read it.
-    run_cloud_shadow_pass(run.scn, run.cam, run.rview, limits);
+    run_cloud_shadow_pass(run.scn, run.render_cam, run.rview, limits);
     // The sky's irradiance SH, before GI: the radiance cache, the screen probes and the card radiosity read this
     // frame's sky on their misses (a view's first frame included), and the indirect pass composites it.
     const irradiance_pass_result irradiance = run_irradiance_pass(run.scn, run.rview, limits);
     // Direct lighting starts the current frame LBUFFER after SSR has consumed its history source.
-    run_direct_lighting_pass(run.scn, run.cam, run.rview, run.runs_shadow_step(), limits, run.dt);
+    run_direct_lighting_pass(run);
     // GI: the surface cache, the screen probe gather and the reflections. Runs after direct lighting, so this
     // frame's light buffer is populated, and before the indirect pass, which composites the results.
-    const bool gi_active = run_gi_pass(run.cam, run.rview, run.params);
-    run_ssil_pass(run.cam, run.rview, run.params, gi_active);
+    const bool gi_active = run_gi_pass(run.render_cam, run.rview, run.params);
+    run_ssil_pass(run.render_cam, run.rview, run.params, gi_active);
     // Indirect lighting after SSIL so it can use the result.
-    return run_indirect_lighting_pass(run.cam, run.rview, irradiance, run.runs_probe_step(), limits, run.dt);
+    return run_indirect_lighting_pass(run.render_cam, run.rview, irradiance, run.runs_probe_step(), limits, run.dt);
 }
 
 auto deferred::render_sky_fog_and_particles(const run_context& run, const gfx::frame_buffer::ptr& color) -> lit_scene
@@ -626,21 +628,21 @@ auto deferred::render_sky_fog_and_particles(const run_context& run, const gfx::f
         // A camera's Background Color shows where nothing was drawn, in place of the sky.
         if(run.params.background_color && run.is_camera_run())
         {
-            run_background_color_pass(run.cam, run.rview, *run.params.background_color);
+            run_background_color_pass(run.render_cam, run.rview, *run.params.background_color);
         }
         else
         {
-            run_atmospherics_pass(color, run.scn, run.cam, run.rview, run.params.limits);
+            run_atmospherics_pass(color, run.scn, run.render_cam, run.rview, run.params.limits);
         }
     }
     // Over the sky and the clouds; the particles drawn next fog themselves with the same fog.
-    const fog_pass::shader_params fog = run_fog_pass(run.scn, run.cam, run.rview, color, run.params, run.runs_shadow_step());
+    const fog_pass::shader_params fog = run_fog_pass(run, color);
     // Under what is transparent, before TAA smooths it.
     run_post_process_materials(run, material_post_process_location::before_transparent, color);
     gfx::texture::ptr particle_reactive = render_particles(run, color, fog);
     if(run.is_camera_run())
     {
-        run_gi_visualize_scene_color(run.cam, run.rview, get_pre_exposure(run.rview));
+        run_gi_visualize_scene_color(run.render_cam, run.rview, get_pre_exposure(run.rview));
         release_gi_visualize_card_generation();
     }
     return {color, std::move(particle_reactive)};
@@ -672,7 +674,8 @@ auto deferred::render_particles(const run_context& run,
     forward_gi_max_roughness_ = gi_front_max_roughness_;
     forward_gi_roughness_fade_scale_ = 1.0f / gi::GI_ROUGHNESS_FADE_LENGTH;
     auto reactive = run_particle_pass(run.scn,
-                             run.cam,
+                             run.render_cam,
+                             run.culling,
                              run.rview,
                              target,
                              get_pre_exposure(run.rview),
@@ -682,7 +685,6 @@ auto deferred::render_particles(const run_context& run,
                              run.dt,
                              fog,
                              run.params.limits,
-                             run.render_mask,
                              has_meshes ? &meshes : nullptr,
                              run.runs_particle_step());
     forward_gi_cache_ = nullptr;
@@ -710,11 +712,11 @@ void deferred::finish_camera_image(const run_context& run, const lit_scene& lit)
 
 auto deferred::resolve_lit_image(const run_context& run, const lit_scene& lit) -> gfx::frame_buffer::ptr
 {
-    const gfx::frame_buffer::ptr taa_resolved = run_taa_pass(run.cam, run.rview, lit.color, run.params, lit.particle_reactive);
+    const gfx::frame_buffer::ptr taa_resolved = run_taa_pass(run.render_cam, run.rview, lit.color, run.params, lit.particle_reactive);
     // Scene-referred history for next frame's SSR trace and GI far-field. Taken after TAA
     // (temporally stable) and before bloom/tonemap/UI (still linear HDR, no display encode,
     // no interface pixels). Only kept while a consumer exists.
-    snapshot_prev_scene_color(run.rview, taa_resolved, run.cam, has_scene_history_reader(run.params));
+    snapshot_prev_scene_color(run.rview, taa_resolved, run.render_cam, has_scene_history_reader(run.params));
     return get_shown_lit_image(run, taa_resolved);
 }
 
@@ -722,7 +724,7 @@ void deferred::finish_display_image(const run_context& run, const gfx::frame_buf
 {
     const scene_output scene = acquire_scene_output(run.rview,
                                                     run.output,
-                                                    run.cam.get_viewport_size(),
+                                                    run.render_cam.get_viewport_size(),
                                                     run.render_size,
                                                     run.params.needs_output_depth);
     const bool is_upscaled = scene.color != run.output;
@@ -747,9 +749,9 @@ void deferred::run_coverage_alpha_pass(const run_context& run)
 {
     APP_SCOPE_PERF("Rendering/Coverage Alpha Pass");
     coverage_alpha_pass::run_params params{.depth = run.rview.tex_get("DEPTH"), .output = run.output};
-    if(run.cam.is_jittered())
+    if(run.render_cam.is_jittered())
     {
-        const auto& aa_data = run.cam.get_aa_data();
+        const auto& aa_data = run.render_cam.get_aa_data();
         params.jitter_ndc = math::vec2(aa_data.z, aa_data.w);
     }
     coverage_alpha_pass_.run(run.rview, params);
@@ -760,7 +762,7 @@ void deferred::render_post_processing(const run_context& run,
                                       const gfx::frame_buffer::ptr& output,
                                       bool is_upscaled)
 {
-    run_auto_exposure_pass(run.rview, run.cam, resolved, run.params, run.dt);
+    run_auto_exposure_pass(run.rview, run.render_cam, resolved, run.params, run.dt);
     // After the history the reflections read and the exposure meter, so neither feeds back; what they add blooms.
     run_post_process_materials(run, material_post_process_location::before_bloom, resolved);
     // The tonemapper adds the bloom on top of the scene the exposure pass metered, which local exposure measures.
@@ -776,7 +778,7 @@ auto deferred::get_shown_lit_image(const run_context& run, const gfx::frame_buff
     {
         return resolved;
     }
-    const lit_image lit{resolved, run.scn, run.cam, run.rview, run.render_mask, get_pre_exposure(run.rview), sky_radiance_};
+    const lit_image lit{resolved, run.scn, run.render_cam, run.rview, run.culling.layers, get_pre_exposure(run.rview), sky_radiance_};
     gfx::frame_buffer::ptr replaced = run.params.replace_lit_image(lit);
     return replaced ? replaced : resolved;
 }
@@ -785,14 +787,14 @@ void deferred::render_overlays(const run_context& run,
                                const gfx::frame_buffer::ptr& color,
                                const gfx::frame_buffer::ptr& color_depth)
 {
-    run_ui_pass(run.scn, run.cam, run.rview, color_depth, run.render_mask);
-    run_debug_passes(run.cam, run.rview, color, run.params);
+    run_ui_pass(run.scn, run.render_cam, run.culling, run.rview, color_depth);
+    run_debug_passes(run.render_cam, run.rview, color, run.params);
     // Whatever shaders printed this frame (nothing to draw unless one did).
     shader_print_.draw(color);
     // The temporal-stability instrument measures the finished image (the lit frame or the active
     // debug view, before a host draws its overlays) and must read LAST frame's depth, so it
     // runs before the depth snapshot.
-    run_temporal_probe_pass(run.cam, run.rview, color);
+    run_temporal_probe_pass(run.render_cam, run.rview, color);
 }
 
 void deferred::finish_run_batches()

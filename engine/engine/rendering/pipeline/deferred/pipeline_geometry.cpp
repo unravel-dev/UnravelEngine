@@ -184,23 +184,18 @@ auto is_offset_animated(const material* mat) -> bool
 }
 } // namespace
 
-auto deferred::collect_visible_models(scene& scn,
-                                      const camera& camera,
-                                      const run_params& rparams,
-                                      layer_mask render_mask,
-                                      delta_t dt) -> visibility_set_models_t
+auto deferred::collect_visible_models(const run_context& run) -> visibility_set_models_t
 {
     visibility_set_models_t visibility_set;
-    if(!runs_step(rparams, geometry_pass))
+    if(!runs_step(run.params, geometry_pass))
     {
         return visibility_set;
     }
-    const bool is_counting = current_run_->is_camera_run() && pipeline_stats::are_view_counts_requested();
-    gather_visible_models(scn,
-                          camera,
-                          rparams.vflags,
-                          render_mask,
-                          dt,
+    const bool is_counting = run.is_camera_run() && pipeline_stats::are_view_counts_requested();
+    gather_visible_models(run.scn,
+                          run.culling,
+                          run.params.vflags,
+                          run.dt,
                           [&](entt::handle entity, uint32_t slot, const lod_data& lod_data)
                           {
                               visibility_set.emplace_back(visibility_data{entity, slot, lod_data});
@@ -212,7 +207,7 @@ auto deferred::collect_visible_models(scene& scn,
 auto deferred::collect_model_batches(const visibility_data& element,
                                      const drawn_model& drawn,
                                      const model_draw_ways& ways,
-                                     const camera& camera) -> bool
+                                     const camera& culling_cam) -> bool
 {
     if(!ways.draws_batched())
     {
@@ -265,13 +260,13 @@ auto deferred::collect_model_batches(const visibility_data& element,
                 is_drawn = true;
             }
         };
-        drawn.for_each_drawn(model_lod, camera, collect);
+        drawn.for_each_drawn(model_lod, culling_cam, collect);
     };
     for_each_shown_lod(element.lod_data, collect_level);
     return is_drawn;
 }
 
-void deferred::draw_lone_model(gfx::render_pass& pass, const lone_model& lone, const camera& camera)
+void deferred::draw_lone_model(gfx::render_pass& pass, const lone_model& lone, const run_context& run)
 {
     const auto& entity = lone.element.entity;
     const auto& model_comp = entity.get<model_component>();
@@ -285,8 +280,9 @@ void deferred::draw_lone_model(gfx::render_pass& pass, const lone_model& lone, c
     auto extras = model_comp.get_submit_extras(false);
     extras.material_pass = model_material_pass::deferred;
 
-    const auto camera_pos = camera.get_position();
-    const auto clip_planes = pipeline::get_material_clip_planes(camera);
+    const auto camera_pos = run.render_cam.get_position();
+    const auto clip_planes = pipeline::get_material_clip_planes(run.render_cam);
+    const camera& culling_cam = run.culling.cam;
     math::vec3 lod_params{0.0f};
     model::submit_callbacks callbacks;
     callbacks.setup_begin = [&](const model::submit_callbacks::params& submit_params)
@@ -339,8 +335,8 @@ void deferred::draw_lone_model(gfx::render_pass& pass, const lone_model& lone, c
                      lone.ways.get_lone_skinning(model_comp),
                      model_lod,
                      callbacks,
-                     &camera.get_frustum(),
-                     &camera,
+                     &culling_cam.get_frustum(),
+                     &culling_cam,
                      extras);
     };
     terrain_blend_point_ = math::vec3(world_transform.get_position());
@@ -348,20 +344,18 @@ void deferred::draw_lone_model(gfx::render_pass& pass, const lone_model& lone, c
     terrain_blend_point_.reset();
 }
 
-void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set,
+void deferred::run_g_buffer_pass(const run_context& run,
+                                 hpp::span<const visibility_data> visibility_set,
                                  model_render_records& records,
-                                 const camera& camera,
-                                 gfx::render_view& rview,
-                                 const feature_limits& limits,
-                                 delta_t dt,
                                  g_buffer_phase phase)
 {
     APP_SCOPE_PERF("Rendering/G-Buffer Pass");
 
+    const camera& camera = run.render_cam;
     const auto& proj = camera.get_projection();
-    const auto& viewport_size = camera.get_viewport_size();
+    const bool has_subsurface = run.params.limits.subsurface;
 
-    const auto& gbuffer = rview.fbo_get(limits.subsurface ? "GBUFFER" : "GBUFFER_NO_SUBSURFACE");
+    const auto& gbuffer = run.rview.fbo_get(has_subsurface ? "GBUFFER" : "GBUFFER_NO_SUBSURFACE");
 
     const bool is_first_phase = phase == g_buffer_phase::first;
     gfx::render_pass pass(is_first_phase ? "G-Buffer/Pass" : "G-Buffer/After Decals");
@@ -386,7 +380,7 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
         lone_models_.clear();
         has_batched_movers_ = false;
         // The limits alone decide it: checking every drawn material would cost a scene with many of them on the CPU.
-        gbuffer_has_subsurface_ = limits.subsurface;
+        gbuffer_has_subsurface_ = has_subsurface;
         skinned_batching_run_ = is_skinned_batching_active();
         draws_animated_offsets_ = false;
         graph_material_programs_.release_unused();
@@ -417,7 +411,7 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
         const auto ways = drawn.pick_ways(is_batching, skinned_batching_run_);
         records.mark_rendered(element.slot, frame);
         // A model whose every submesh was culled draws nothing.
-        if(collect_model_batches(element, drawn, ways, camera))
+        if(collect_model_batches(element, drawn, ways, run.culling.cam))
         {
             (traits.is_skinned ? stats_.drawn_skinned_models : stats_.drawn_models)++;
             has_batched_movers_ = has_batched_movers_ || traits.is_moving;
@@ -425,7 +419,7 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
         if(ways.draws_alone())
         {
             const lone_model lone{element, ways};
-            draw_lone_model(pass, lone, camera);
+            draw_lone_model(pass, lone, run);
             if(velocity_run_active_)
             {
                 lone_models_.push_back(lone);
@@ -445,7 +439,7 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
     {
         has_source_instances_ = false;
     }
-    if(is_first_phase && current_run_->is_camera_run())
+    if(is_first_phase && run.is_camera_run())
     {
         for(const auto* source : instance_sources_)
         {
@@ -469,10 +463,10 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
     if(phase == g_buffer_phase::after_decals || !decal_pass_.has_decals())
     {
         submit_dynamic_geometry(pass, camera);
-        submit_foliage(pass, camera);
+        submit_foliage(pass, run);
         // The far canopy's shell stands for plants, and takes no decal either. It rises over the terrains, whichever
         // draws first.
-        submit_foliage_far_canopy(pass, camera);
+        submit_foliage_far_canopy(pass, run);
     }
     // Terrains take decals: they draw with the receivers, after the models, which hide much of them from the depth test.
     if(phase != g_buffer_phase::after_decals)
@@ -794,9 +788,7 @@ auto deferred::is_velocity_wanted(const run_params& params) const -> bool
     return has_temporal_effect || debug_pass_ == debug_pass_velocity || temporal_probe_pass_.is_busy();
 }
 
-void deferred::run_velocity_pass(const camera& camera,
-                                 gfx::render_view& rview,
-                                 const usize32_t& render_size)
+void deferred::run_velocity_pass(const run_context& run)
 {
     if(!velocity_run_active_)
     {
@@ -809,7 +801,9 @@ void deferred::run_velocity_pass(const camera& camera,
 
     APP_SCOPE_PERF("Rendering/Velocity Pass");
 
-    const auto& fbo = create_or_resize_v_buffer(rview, render_size);
+    const camera& camera = run.render_cam;
+    auto& rview = run.rview;
+    const auto& fbo = create_or_resize_v_buffer(rview, run.render_size);
     const auto& gbuffer = rview.fbo_get("GBUFFER");
 
     // Jittered, deliberately: the movers sub-pass must rasterize exactly like the G-buffer for
@@ -859,7 +853,9 @@ void deferred::run_velocity_pass(const camera& camera,
         pass.bind(fbo.get());
         camera.set_pass_view_proj(pass, proj);
 
-        const auto& view_frustum = camera.get_frustum();
+        // The submeshes the G-buffer drew: the same camera culls them.
+        const auto& culling_cam = run.culling.cam;
+        const auto& view_frustum = culling_cam.get_frustum();
         const auto camera_position = camera.get_position();
 
         // The batched movers are drawn by submit_batched_velocity and submit_batched_skinned_velocity.
@@ -941,7 +937,7 @@ void deferred::run_velocity_pass(const camera& camera,
                          lod_index,
                          callbacks,
                          &view_frustum,
-                         &camera,
+                         &culling_cam,
                          extras);
         }
 
@@ -1174,7 +1170,7 @@ auto deferred::collect_translucent_draws(const run_context& run) -> translucent_
     }
     APP_SCOPE_PERF("Rendering/Translucency/Collect");
     stats_.drawn_translucent_models += uint32_t(translucent_models_.size());
-    const math::vec3 eye = run.cam.get_position();
+    const math::vec3 eye = run.render_cam.get_position();
     // The models' keys, then the ones of the lines and trails: an index past the models names one of those.
     const size_t model_count = translucent_models_.size();
     std::vector<translucent_mesh_list::key> keys;
@@ -1294,7 +1290,7 @@ void deferred::draw_translucent_velocity(bgfx::ViewId view, const visibility_dat
     {
         return;
     }
-    const auto& camera = run.cam;
+    const auto& camera = run.render_cam;
     const auto camera_position = camera.get_position();
     // For offsets from the camera: the translucency velocity pass draws from it (camera::set_pass_view_proj).
     const math::transform prev_vp(camera.get_prev_view_projection_from_current_unjittered());
@@ -1338,14 +1334,14 @@ void deferred::draw_translucent_velocity(bgfx::ViewId view, const visibility_dat
         velocity_geom_program& prog = get_model_velocity_program(submit_params.skinned, draws_morph_motion);
         prog.program->end();
     };
-    const auto& view_frustum = camera.get_frustum();
+    const auto& culling_cam = run.culling.cam;
     model.submit(entity.get<transform_component>().get_transform_global(),
                  model_comp.get_submesh_transforms(),
                  model_comp.get_skinning_transforms(),
                  element.lod_data.current_lod_index,
                  callbacks,
-                 &view_frustum,
-                 &camera,
+                 &culling_cam.get_frustum(),
+                 &culling_cam,
                  extras);
 }
 
@@ -1394,11 +1390,7 @@ void deferred::collect_particle_gi_points(const math::vec3& eye)
 {
     if(current_run_->runs_particle_step())
     {
-        collect_particle_gi_emitters(current_run_->scn,
-                                     current_run_->cam,
-                                     current_run_->dt,
-                                     current_run_->render_mask,
-                                     particle_gi_candidates_);
+        collect_particle_gi_emitters(current_run_->scn, current_run_->culling, current_run_->dt, particle_gi_candidates_);
     }
     // The nearest emitters first, as the models: the ones past what the models left, or past the emitters' own share,
     // go without, whole.
@@ -1503,7 +1495,7 @@ auto deferred::draw_gi_reflection_layer_model(bgfx::ViewId view,
     {
         return false;
     }
-    const auto& camera = run.cam;
+    const auto& camera = run.render_cam;
     const auto& world_transform = entity.get<transform_component>().get_transform_global();
     const auto camera_pos = camera.get_position();
     const auto clip_planes = pipeline::get_material_clip_planes(camera);
@@ -1551,7 +1543,7 @@ auto deferred::draw_gi_reflection_layer_model(bgfx::ViewId view,
 
     const auto& submesh_transforms = model_comp.get_submesh_transforms();
     const auto& skinning_matrices = model_comp.get_skinning_transforms();
-    const auto& view_frustum = camera.get_frustum();
+    const auto& culling_cam = run.culling.cam;
     for_each_shown_lod(element.lod_data,
                        [&](uint32_t model_lod, float fade_param)
                        {
@@ -1561,8 +1553,8 @@ auto deferred::draw_gi_reflection_layer_model(bgfx::ViewId view,
                                         skinning_matrices,
                                         model_lod,
                                         callbacks,
-                                        &view_frustum,
-                                        &camera,
+                                        &culling_cam.get_frustum(),
+                                        &culling_cam,
                                         extras);
                        });
     return drew;
@@ -1649,7 +1641,7 @@ auto deferred::find_forward_probe(const run_context& run, const math::vec3& posi
     result.data[1] = math::vec4(float(cubemap->info.numMips), intensity, prefiltered, 0.0f);
     result.data[3] = math::vec4(probe_comp.get_captured_offset(), 0.0f);
     // The translucency pass draws around the camera (camera::set_pass_view_proj): the probe as offsets from it.
-    const math::vec3& camera_position = run.cam.get_position();
+    const math::vec3& camera_position = run.render_cam.get_position();
     const math::vec3 probe_offset = world.get_position() - camera_position;
     if(probe.type == probe_type::sphere)
     {
@@ -1784,7 +1776,7 @@ void deferred::draw_translucent_model(bgfx::ViewId view, size_t index, const run
     {
         return;
     }
-    const auto& camera = run.cam;
+    const auto& camera = run.render_cam;
     const auto& world_transform = entity.get<transform_component>().get_transform_global();
     const math::bbox bounds = model_comp.get_world_bounds();
     const forward_probe& probe = translucent_model_probes_[index];
@@ -1837,7 +1829,7 @@ void deferred::draw_translucent_model(bgfx::ViewId view, size_t index, const run
 
     const auto& submesh_transforms = model_comp.get_submesh_transforms();
     const auto& skinning_matrices = model_comp.get_skinning_transforms();
-    const auto& view_frustum = camera.get_frustum();
+    const auto& culling_cam = run.culling.cam;
     for_each_shown_lod(element.lod_data,
                        [&](uint32_t model_lod, float fade_param)
                        {
@@ -1847,8 +1839,8 @@ void deferred::draw_translucent_model(bgfx::ViewId view, size_t index, const run
                                         skinning_matrices,
                                         model_lod,
                                         callbacks,
-                                        &view_frustum,
-                                        &camera,
+                                        &culling_cam.get_frustum(),
+                                        &culling_cam,
                                         extras);
                        });
 }

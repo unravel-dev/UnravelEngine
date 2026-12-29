@@ -15,6 +15,8 @@ Sun shadow edges never move while the camera moves or turns (`shadow::place_casc
   one before it stops, as far as its size reaches, and the last crop holds the whole view.
 - Never place them over the bounding boxes of what the camera sees: a town built as one model, or a part whose box holds
   the camera, pulls the first cascade away from the nearest surfaces.
+- They are placed around the culling camera. A shader takes a receiver's depth for the shadow distance from
+  `u_csmDepthRow`, never from its own view matrix: another camera may draw the image.
 - A raised camera's inner cascades cover air: a game seen from above pushes Split 1 out.
 - The placement leaves the shaders' edge band to the next cascade (`cascade_edge_band`, the 0.01 / 0.99 tests in
   `fs_pbr_lighting.sh`, `mg_forward.sh` and `particle_lighting.sh`): widen one, widen both.

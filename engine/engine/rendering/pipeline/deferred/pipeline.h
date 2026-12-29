@@ -113,8 +113,12 @@ public:
     auto init(rtti::context& ctx) -> bool override;
     auto deinit(rtti::context& ctx) -> bool;
 
-    auto run_pipeline(scene& scn, const camera& camera, gfx::render_view& rview, delta_t dt, const run_params& params, layer_mask render_mask = layer_mask{layer_reserved::everything_layer})
-        -> gfx::frame_buffer::ptr override;
+    auto run_pipeline(scene& scn,
+                      const camera& camera,
+                      gfx::render_view& rview,
+                      delta_t dt,
+                      const run_params& params,
+                      const culling_view& culling) -> gfx::frame_buffer::ptr override;
 
     void run_pipeline(const gfx::frame_buffer::ptr& output,
                       scene& scn,
@@ -122,9 +126,10 @@ public:
                       gfx::render_view& rview,
                       delta_t dt,
                       const run_params& params,
-                      layer_mask render_mask = layer_mask{layer_reserved::everything_layer}) override;
+                      const culling_view& culling) override;
     void set_debug_pass(int pass) override;
     void set_debug_view_scale(float scale) override;
+    void hold_culling_depth(gfx::render_view& from, gfx::render_view& to) const override;
     auto get_pre_exposure(gfx::render_view& rview) const -> pre_exposure_state override;
 
     /// Bitmask for @c pipeline::run_params::pflags (deferred path only).
@@ -150,15 +155,7 @@ public:
                            gfx::render_view& rview,
                            delta_t dt,
                            const run_params& params,
-                           layer_mask render_mask = layer_mask{layer_reserved::everything_layer});
-
-    /// This run's visible models, which the G-buffer and velocity passes rasterize. Empty without the
-    /// geometry step, which both passes then render nothing for.
-    auto collect_visible_models(scene& scn,
-                                const camera& camera,
-                                const run_params& rparams,
-                                layer_mask render_mask,
-                                delta_t dt) -> visibility_set_models_t;
+                           const culling_view& culling);
 
     /// Copies @p input into @p output, the pipeline's hand-off to a caller-owned target.
     void blit_to_output(gfx::render_view& rview,
@@ -176,25 +173,6 @@ public:
         after_decals,
     };
 
-    /// Draws the visible models into the G-buffer; without subsurface in `limits` (feature_limits::subsurface), with
-    /// every subsurface color black.
-    /// @param records The records of the models' scene.
-    void run_g_buffer_pass(hpp::span<const visibility_data> visibility_set,
-                           model_render_records& records,
-                           const camera& camera,
-                           gfx::render_view& rview,
-                           const feature_limits& limits,
-                           delta_t dt,
-                           g_buffer_phase phase = g_buffer_phase::first);
-
-    /// Produces the per-pixel velocity (motion vector) buffer ("VELOCITY", RGBA16F, uv delta
-    /// uv_curr - uv_prev): a fullscreen camera-motion pass reconstructed from depth, then the
-    /// movers (has_motion models) drawn over it with true per-object motion, depth-tested
-    /// EQUAL against the shared G-buffer depth. Removes the buffer when inactive.
-    void run_velocity_pass(const camera& camera,
-                           gfx::render_view& rview,
-                           const usize32_t& render_size);
-
     /// Renders the VELOCITY buffer visualization (debug view @c debug_pass_velocity):
     /// hue = direction, brightness = magnitude, magenta = NaN.
     void run_velocity_debug_pass(const camera& camera,
@@ -211,14 +189,6 @@ public:
                         gfx::render_view& rview,
                         delta_t dt,
                         const run_params& rparams);
-
-    /// Lights the G-buffer with every enabled light as `limits` limit it (limit_light).
-    void run_direct_lighting_pass(scene& scn,
-                                  const camera& camera,
-                                  gfx::render_view& rview,
-                                  bool apply_shadows,
-                                  const feature_limits& limits,
-                                  delta_t dt);
 
     /// The sky's irradiance SH (run_irradiance_pass): its texture.
     struct irradiance_pass_result
@@ -283,20 +253,6 @@ public:
                                const camera& camera,
                                gfx::render_view& rview,
                                const feature_limits& limits);
-
-    /**
-     * @brief Renders the height fog (fog_pass) over the lit scene in @p target, the colour-only light buffer,
-     * after the sky and the clouds and before the particles: the froxels first when its volumetric layer is on.
-     * @param use_shadow_maps The run built this camera's shadow maps: the volumetric fog may read the sun's.
-     * @return The fog the scene was composited with, for the particles; fog off (default) when the run has no fog
-     *         or the camera is orthographic.
-     */
-    auto run_fog_pass(scene& scn,
-                      const camera& camera,
-                      gfx::render_view& rview,
-                      const gfx::frame_buffer::ptr& target,
-                      const run_params& rparams,
-                      bool use_shadow_maps) -> fog_pass::shader_params;
 
     /// The texture a pyramid of the farthest depth of a @p size depth is built into (@ref build_farthest_depth): R32F
     /// for the depth's precision, a full mip chain, compute-written and read texel by texel.
@@ -462,10 +418,6 @@ public:
     /// another scene than the one the frame's GI describes (surface_cache_system::is_world_scene).
     auto resolve_gi_settings(const run_params& rparams, gi_settings& gi) -> bool;
 
-    /// The GI scene for a camera run that asks for GI: instance residency (shared by every camera, refreshed once per
-    /// frame) and this view's global distance field, snapped around the camera and composed on the GPU.
-    void run_gi_scene_passes(scene& scn, const camera& camera, gfx::render_view& rview, const run_params& params);
-
     /// Whether the GI reflections own this view's reflection buffers: a camera run with the probe stack and
     /// float buffers and GI with its reflections enabled. SSR and the reflection probes then step aside (no
     /// other specular composites under the GI's).
@@ -552,15 +504,6 @@ public:
     auto make_gi_run_params(const camera& camera, gfx::render_view& rview, const gi_settings& gi)
         -> gi_run_params;
 
-    /// Captures the reflection probes the camera sees that are due and the view uses (only environment probes where
-    /// @p gi_reflections_own_view), within @p budget; the captures render every light as `limits` limit it.
-    void build_reflections(scene& scn,
-                           const camera& camera,
-                           delta_t dt,
-                           const feature_limits& limits,
-                           probe_face_budget& budget,
-                           bool gi_reflections_own_view);
-
     /// Renders face @p face (0-5) of @p candidate's cubemap: a nested run of the pipeline from the probe's position,
     /// into a face target borrowed for it, then copied into the probe's capture cube. False when the frame had no
     /// render passes left for the shadows of all its lights.
@@ -574,12 +517,6 @@ public:
     /// pool.
     void prefilter_reflection_probe(reflection_probe_component& probe_comp);
 
-    /// Renders the shadow maps the camera needs, every light as `limits` limit it (limit_light).
-    void build_shadows(scene& scn,
-                       const camera& camera,
-                       const feature_limits& limits,
-                       layer_mask render_mask = layer_mask{layer_reserved::everything_layer});
-
     /// A light whose shadows the view being rendered needs.
     struct shadow_light
     {
@@ -592,32 +529,23 @@ public:
         math::bsphere reach;
     };
 
-    /// Lists the lights whose shadows @p camera needs into shadow_lights_, with maps to render into, and frees the maps
-    /// of those that cast none any more. The one place that makes them.
-    auto gather_shadow_lights(scene& scn, const camera& camera, const feature_limits& limits) -> shadow::casting_lights;
-
-    /// Reserves the shadow atlas tiles of the lights of shadow_lights_, before any of them renders.
-    void reserve_shadow_atlas_tiles(const camera& camera);
-
-    /// Renders the maps of one of shadow_lights_, or keeps them when nothing they show changed.
-    void render_light_shadows(const shadow_light& item, model_render_records& records, const camera& camera);
+    /// Reserves the shadow atlas tiles of the lights of shadow_lights_, before any of them renders. The camera that shows
+    /// the shadows, @p render_cam, decides which need the resolution.
+    void reserve_shadow_atlas_tiles(const camera& render_cam);
 
     /// Counts for the statistics, while they ask, the models that cast shadows and that the maps of @p generator do not
     /// hold: its culling turned them down. Call right after render_light_shadows: it reads the casters that listed.
     void count_culled_casters(const shadow::shadowmap_generator& generator);
 
-    /// Lists the casters @p item's maps may show into shadow_light_casters_.
-    void gather_light_casters(const shadow_light& item);
-
     /// Says once that lights got no shadows from a run whose frame had no render passes left for them
     /// (skipped_shadow_lights_).
     void warn_of_skipped_shadows();
 
-    /// Lists a camera run's instanced sources, mesh particle emitters and scripted instance draws: the ones the G-buffer
+    /// Lists a camera run's instanced sources, mesh particle emitters and scripted instance draws: the ones @p culling
     /// draws and the ones casting shadows. The run's probe captures draw none (a capture would keep one moment of their
     /// motion), but render the local lights' shadow maps, which the camera reuses, with these casters. Keeps the
     /// emitters in view simulating (renderer-based culling).
-    void gather_instance_sources(scene& scn, const camera& camera, layer_mask render_mask);
+    void gather_instance_sources(scene& scn, const culling_view& culling);
 
     /// Builds HIZBUFFER for the passes that march it this frame, or drops it when none does.
     void run_hiz_pass(gfx::render_view& rview, const run_params& params, const usize32_t& viewport_size);
@@ -632,12 +560,53 @@ private:
 
     /// A camera run's stats and instanced sources, ahead of its probe captures.
     void begin_camera_frame(const run_context& run);
-    /// The reflection probes the camera sees that are due: each face is a run of its own, nested in this one.
+    /// The reflection probes the culling camera sees that are due: each face is a run of its own, nested in this one.
     void capture_reflection_probes(const run_context& run);
+    /// Captures the ones the view uses (only environment probes where the GI's reflections own it), within @p budget; the
+    /// captures render every light as the run's limits limit it.
+    void build_reflections(const run_context& run, probe_face_budget& budget);
     /// What the passes read: the shadow maps, the pre-exposure, the GI scene, the render targets and the camera's jitter.
     void prepare_passes(const run_context& run);
+    /// The GI scene for a camera run that asks for GI: instance residency (shared by every camera, refreshed once per
+    /// frame) and this view's global distance field, snapped around the camera and composed on the GPU.
+    void run_gi_scene_passes(const run_context& run);
     /// The visible models into the G-buffer and the velocity buffer, then the screen-space AO over them.
     void render_geometry(const run_context& run);
+    /// This run's visible models, which the G-buffer and velocity passes rasterize. Empty without the
+    /// geometry step, which both passes then render nothing for.
+    auto collect_visible_models(const run_context& run) -> visibility_set_models_t;
+    /// Draws the visible models into the G-buffer; without subsurface in the run's limits (feature_limits::subsurface),
+    /// with every subsurface color black.
+    /// @param records The records of the models' scene.
+    void run_g_buffer_pass(const run_context& run,
+                           hpp::span<const visibility_data> visibility_set,
+                           model_render_records& records,
+                           g_buffer_phase phase = g_buffer_phase::first);
+    /// Produces the per-pixel velocity (motion vector) buffer ("VELOCITY", RGBA16F, uv delta
+    /// uv_curr - uv_prev): a fullscreen camera-motion pass reconstructed from depth, then the
+    /// movers (has_motion models) drawn over it with true per-object motion, depth-tested
+    /// EQUAL against the shared G-buffer depth. Removes the buffer when inactive.
+    void run_velocity_pass(const run_context& run);
+    /// Renders the shadow maps the run needs, every light as its limits limit it (limit_light): for the lights its
+    /// culling view reaches, the cascades around that view's camera and with the casters that camera's shadows need.
+    void build_shadows(const run_context& run);
+    /// Lists the lights whose shadows the run needs into shadow_lights_, with maps to render into, and frees the maps
+    /// of those that cast none any more. The one place that makes them.
+    auto gather_shadow_lights(const run_context& run) -> shadow::casting_lights;
+    /// Renders the maps of one of shadow_lights_, or keeps them when nothing they show changed.
+    void render_light_shadows(const run_context& run, const shadow_light& item, model_render_records& records);
+    /// Lists the casters @p item's maps may show into shadow_light_casters_.
+    void gather_light_casters(const run_context& run, const shadow_light& item);
+    /// Lights the G-buffer with every enabled light as the run's limits limit it (limit_light).
+    void run_direct_lighting_pass(const run_context& run);
+    /**
+     * @brief Renders the height fog (fog_pass) over the lit scene in @p target, the colour-only light buffer,
+     * after the sky and the clouds and before the particles: the froxels first when its volumetric layer is on. The
+     * volumetric fog reads the sun's shadow maps where the run built them.
+     * @return The fog the scene was composited with, for the particles; fog off (default) when the run has no fog
+     *         or the camera is orthographic.
+     */
+    auto run_fog_pass(const run_context& run, const gfx::frame_buffer::ptr& target) -> fog_pass::shader_params;
     /// The run's post-process materials of @p location over @p color, which the last one writes back
     /// (post_material_pass). Camera runs only.
     void run_post_process_materials(const run_context& run, material_post_process_location location, const gfx::frame_buffer::ptr& color);
@@ -645,12 +614,12 @@ private:
     /// visible, while a post-process material of the run reads it. Camera runs only.
     void run_post_process_mask_pass(const run_context& run, hpp::span<const visibility_data> visible);
     /// Adds to the batches of the G-buffer what @p ways gives them of the visible model @p drawn, at each level of detail
-    /// it shows.
+    /// it shows: the submeshes @p culling_cam sees.
     /// @return Whether anything was added.
     auto collect_model_batches(const visibility_data& element,
                                const drawn_model& drawn,
                                const model_draw_ways& ways,
-                               const camera& camera) -> bool;
+                               const camera& culling_cam) -> bool;
     /// A visible model that has submeshes no batch takes: a pass draws those one by one from its component.
     struct lone_model
     {
@@ -658,7 +627,7 @@ private:
         model_draw_ways ways;
     };
     /// Draws @p lone into the G-buffer @p pass.
-    void draw_lone_model(gfx::render_pass& pass, const lone_model& lone, const camera& camera);
+    void draw_lone_model(gfx::render_pass& pass, const lone_model& lone, const run_context& run);
     /// Moves the models that receive decals to the front of @p visibility_set, keeping their order.
     /// @return The end of the receivers.
     static auto split_decal_receivers(visibility_set_models_t& visibility_set) -> visibility_set_models_t::iterator;
@@ -956,25 +925,27 @@ private:
     /// Draws foliage_draws_ into the G-buffer @p pass binds. A camera run's GPU cull tests occlusion against the
     /// pyramid the view's last frame left, and its draws' twins of the second pass go into the views made for it
     /// (foliage_occlusion_views_).
-    void submit_foliage(gfx::render_pass& pass, const camera& camera);
+    void submit_foliage(gfx::render_pass& pass, const run_context& run);
     /**
      * @brief After the G-buffer's phases: a camera run keeps the occlusion pyramid of the depth drawn, which next
      * frame's first pass tests against, and runs the second pass of the culls whose first tested occlusion, against
      * it; then the plants drawn are counted.
      */
     void finish_foliage_g_buffer(const run_context& run);
-    /// The pyramid the current camera run's last frame left, or null.
-    auto find_foliage_occlusion() const -> const foliage_occlusion*;
-    /// Whether the current run tests its plants' occlusion this frame: a camera run with plants culled on the GPU on a
+    /// The pyramid the last camera run into @p rview left, or null.
+    static auto find_foliage_occlusion(const gfx::render_view& rview) -> const foliage_occlusion*;
+    /// Whether @p run tests its plants' occlusion this frame: a camera run with plants culled on the GPU on a
     /// device that tests occlusion, with view ids left for foliage_occlusion_views_ before the frame's run out.
-    auto can_test_foliage_occlusion() const -> bool;
+    auto can_test_foliage_occlusion(const run_context& run) const -> bool;
     /**
-     * @brief Makes the views a camera run's occlusion test runs in after the G-buffer view @p camera draws foliage in,
-     * when it can test occlusion (can_test_foliage_occlusion): the pyramid's two, and when the last frame left a
-     * pyramid the second pass's cull and its draws, bound to the G-buffer.
-     * @return The pyramid the first pass tests against, or null.
+     * @brief Makes the views @p run's occlusion test runs in after the G-buffer view it draws foliage in, when it can
+     * test occlusion (can_test_foliage_occlusion): the pyramid's two, and when the last frame left a pyramid the
+     * second pass's cull and its draws, bound to the G-buffer. A run culled for another camera makes none: the depth
+     * it draws says nothing of what hides a plant from that one, so it draws what the first pass leaves.
+     * @return The pyramid the first pass tests against, the culling view's, or null. Another camera's is null too once
+     * that camera stopped rendering: no second pass would bring back what its old depth hides.
      */
-    auto make_foliage_occlusion_views(const camera& camera) -> const foliage_occlusion*;
+    auto make_foliage_occlusion_views(const run_context& run) -> const foliage_occlusion*;
     /**
      * @brief Builds the current camera run's pyramid from its G-buffer's depth in foliage_occlusion_views_ and keeps
      * it with how the depth was drawn. Without the views, or when it cannot be built, the run keeps none, so next
@@ -992,13 +963,14 @@ private:
     auto any_foliage_draw(bool (*predicate)(const foliage_view_draw&)) const -> bool;
     /**
      * @brief The ground a camera run's far plants take on (foliage_ground_): when a type it draws blends into the
-     * ground (foliage_type::ground_blend), the scene's terrains drawn from above with their materials around the camera,
-     * as far as such plants are drawn, then packed into one texture. Before the G-buffer pass, after collect_foliage.
+     * ground (foliage_type::ground_blend), the scene's terrains drawn from above around the culling camera, as far as such
+     * plants are drawn, with their materials as the run's own camera sees them, then packed into one texture. Before the
+     * G-buffer pass, after collect_foliage.
      */
     void render_foliage_ground(const run_context& run);
-    /// Metres from the camera to the farthest a plant of foliage_draws_ whose type blends into the ground is drawn; 0
-    /// when none does.
-    auto get_foliage_ground_reach(const camera& cam) const -> float;
+    /// Metres from the camera @p culling_cam to the farthest a plant of foliage_draws_ whose type blends into the ground
+    /// is drawn; 0 when none does.
+    auto get_foliage_ground_reach(const camera& culling_cam) const -> float;
     /// The camera frame's casting Foliage components, as one caster each in instance_source_casters_; after
     /// gather_instance_sources, which empties that list.
     void gather_foliage_shadow_casters(const run_context& run);
@@ -1009,8 +981,8 @@ private:
                               foliage_draw_source source,
                               const foliage_select_view& view,
                               foliage_view_draw& draw) -> bool;
-    /// The sources of a Foliage component @p run draws: a camera run grows the Around Camera plants around its camera,
-    /// and a capture (a reflection probe's faces) draws the store alone, so it never moves the camera's ring.
+    /// The sources of a Foliage component @p run draws: a camera run grows the Around Camera plants around its culling
+    /// camera, and a capture (a reflection probe's faces) draws the store alone, so it never moves the camera's ring.
     static auto get_foliage_sources(const run_context& run) -> hpp::span<const foliage_draw_source>;
     /// Chooses what @p draw draws for @p select_view: the plan of its GPU cull, or its CPU selection; counts it in
     /// foliage_draw_count_ when it draws anything.
@@ -1018,8 +990,8 @@ private:
     /// Draws the motion of this camera run's moving plants (the wind, a World Position Offset that animates) into the
     /// velocity buffer's @p pass, over the scene's depth; @p camera_position for the offset's shaders.
     void submit_foliage_velocity(gfx::render_pass& pass, const math::transform& prev_vp, const math::vec3& camera_position);
-    /// Adds @p draw of @p component as a shadow caster when any of its types casts shadows.
-    void add_foliage_shadow_caster(const foliage_component& component, foliage_view_draw& draw, const math::vec3& camera_position, float focal);
+    /// Adds @p draw of @p component, prepared for @p select_view, as a shadow caster when any of its types casts shadows.
+    void add_foliage_shadow_caster(const foliage_component& component, foliage_view_draw& draw, const foliage_select_view& select_view);
     /// A camera run's lit scene into its output: the light it shows (resolve_lit_image), then the display image of
     /// finish_display_image, or for a Scene Light run (run_params::finishes_with_scene_light) the light as it is,
     /// resampled to the output's size; and the depth next frame reads.
@@ -1512,16 +1484,14 @@ private:
     struct light_submit_context
     {
         bgfx::ViewId view = 0;
-        const camera* cam = nullptr;
+        const run_context* run = nullptr;
         gfx::frame_buffer::ptr gbuffer;
         usize32_t buffer_size{};
         pre_exposure_state pre_exposure{};
-        /// The camera's get_inverse_view_projection_relative, once for every light of the pass.
+        /// The render camera's get_inverse_view_projection_relative, once for every light of the pass.
         math::mat4 inv_view_proj_relative{1.0f};
         /// The terrains' sun shadow map the scene's sun reads (terrain_sun_shadow_), or null.
         const terrain_sun_shadow::map* terrain_shadow = nullptr;
-        /// Whether the run's cascades hold the terrains: a camera run's do, a probe capture's hold none.
-        bool cascades_hold_terrains = false;
     };
 
     /**
@@ -1541,7 +1511,7 @@ private:
                       const light_submit_context& context);
 
     /// Lights the brightest particles of the emitters that ask for it (emitter_render_desc::light_count) give off.
-    void submit_particle_lights(scene& scn, const light_submit_context& context);
+    void submit_particle_lights(const light_submit_context& context);
 
     /// Scratch of submit_particle_lights.
     std::vector<ps_soa::particle_light> particle_lights_;
@@ -1783,7 +1753,7 @@ private:
     gfx::program::uniform_ptr s_foliage_ground_color_;
     gfx::program::uniform_ptr s_foliage_ground_normal_;
     gfx::program::uniform_ptr s_foliage_ground_depth_;
-    /// The terrains the ground map draws, chosen around the camera.
+    /// The terrains the ground map draws, chosen around the culling camera.
     std::vector<terrain_draw> terrain_ground_draws_;
     size_t terrain_ground_draw_count_ = 0;
     /// The impostors' quad, uniforms and samplers, their G-buffer program and their shadow programs by [linear][vsm].
@@ -1833,8 +1803,9 @@ private:
     /// Brings the camera run's far canopy map up to date from its Foliage components, and drops it while the run wants
     /// none; after collect_foliage, before the G-buffer.
     void update_foliage_far_canopy(const run_context& run);
-    /// Draws the far canopy's shell over each terrain the G-buffer @p pass draws for @p camera, from the run's map.
-    void submit_foliage_far_canopy(gfx::render_pass& pass, const camera& camera);
+    /// Draws the far canopy's shell over each terrain the G-buffer @p pass of @p run draws, from the run's map: where
+    /// the culling camera's plants have faded out.
+    void submit_foliage_far_canopy(gfx::render_pass& pass, const run_context& run);
     /// Whether @p draw is culled on the GPU this frame: the culler is ready and nothing of it is hidden at run time.
     auto uses_gpu_foliage_cull(const foliage_view_draw& draw) const -> bool;
     /// Draws @p draw's CPU selection with @p how.
@@ -1933,7 +1904,8 @@ private:
     uint64_t shadow_casters_frame_{~0ULL};
     /// The casters of the light being rendered (gather_light_casters).
     shadow::shadow_map_models_t shadow_light_casters_;
-    /// The camera run's instanced sources the camera sees, and the ones casting shadows (gather_instance_sources).
+    /// The camera run's instanced sources the culling camera sees, and the ones casting shadows
+    /// (gather_instance_sources).
     std::vector<const instanced_mesh_source*> instance_sources_;
     shadow::shadow_map_models_t instance_source_casters_;
     /// The G-buffer collected source instances this run: the instanced submits run whatever the batching setting.

@@ -18,6 +18,7 @@ namespace unravel
 class camera;
 namespace rendering
 {
+struct culling_view;
 struct visibility_data;
 }
 
@@ -54,12 +55,13 @@ public:
     auto init(rtti::context& ctx) -> bool;
 
     /**
-     * @brief Draws the renderers of @p models (the camera's visible set, at the LODs it chose) that @p value_of gives a
-     * value into the mask of @p params, cleared first. @return The mask's frame buffer: the mask, then its depth for a
-     * mask with one.
+     * @brief Draws the renderers of @p models (the visible set of @p culling, at the LODs it chose) that @p value_of gives
+     * a value into the mask of @p params, cleared first: the parts of them the G-buffer holds. @return The mask's frame
+     * buffer: the mask, then its depth for a mask with one.
      */
     auto run(gfx::render_view& rview,
              const camera& cam,
+             const rendering::culling_view& culling,
              hpp::span<const rendering::visibility_data> models,
              const value_function& value_of,
              const run_params& params) -> gfx::frame_buffer::ptr;

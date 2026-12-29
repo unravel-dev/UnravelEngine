@@ -596,7 +596,7 @@ auto submit_foliage_gpu_draws(const foliage_view_draw& draw,
         return 0;
     }
     const auto& layout = buffers->layout;
-    const bool has_twins = layout.has_occlusion && revealed_view != UINT16_MAX;
+    const bool has_twins = layout.has_second_pass && revealed_view != UINT16_MAX;
     uint32_t submitted = 0;
     const uint32_t base = draw.gpu->get_instance_base();
     const bool is_world_mirrored = math::is_mirrored(draw.world);

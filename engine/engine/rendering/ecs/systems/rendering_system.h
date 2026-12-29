@@ -9,6 +9,7 @@
 #include <engine/rendering/debug_draw_renderer.h>
 #include <engine/rendering/instanced_draw_list.h>
 #include <engine/rendering/morph_deformer.h>
+#include <engine/rendering/pipeline/culling_view.h>
 #include <engine/rendering/pipeline/lit_image.h>
 #include <engine/rendering/render_texture.h>
 #include <graphics/frame_buffer.h>
@@ -76,6 +77,10 @@ struct view_render_params
     /// Replaces the lit scene the view's post-processing shows (pipeline::run_params::replace_lit_image): the
     /// reference path tracer. Empty: the lit scene is shown.
     std::function<gfx::frame_buffer::ptr(const rendering::lit_image& lit)> replace_lit_image;
+    /// What the view's cameras draw in place of what they see themselves: another camera's objects, to look at what that
+    /// one culls from anywhere else. It outlives the render. Null: each camera draws what it sees, as cameras with a
+    /// Target always do.
+    const rendering::culling_view* culling = nullptr;
     /// The view's cameras finish with the light they see (pipeline::apply_scene_light_finish): a camera whose Target
     /// holds Scene Light.
     bool finishes_with_scene_light = false;

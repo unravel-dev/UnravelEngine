@@ -17,6 +17,8 @@
 uniform mat4 u_viewCamera;
 /// xyz = the camera's velocity (m/s), for particles that stretch against it.
 uniform vec4 u_particle_camera_velocity;
+/// xyz = where Max Draw Distance is measured from: the camera the view is culled for.
+uniform vec4 u_particle_draw_distance_eye;
 /// x = the draw's first entry in the sorted list, y = its GPU batch, z = a CPU list's count (-1 on the GPU path),
 /// w = where the GPU path's list holds its first batch count (cs_particle_draw_args.eshader).
 uniform vec4 u_particle_draw;
@@ -45,9 +47,10 @@ vec3 particle_facing_normal(vec3 axis_x, vec3 axis_y, vec3 toward_camera)
 	return dot(normal, toward_camera) < 0.0 ? -normal : normal;
 }
 
-/// The share of a particle's opacity left at @p distance from the camera: the camera fade in and the fade out
-/// before the max draw distance.
-float particle_distance_fade(uint emitter, uint flags, float distance)
+/// The share of a particle's opacity left at @p distance from the camera: the camera fade in, and the fade out before the
+/// max draw distance, which counts from the camera the view is culled for. @p to_camera leads from the particle to the
+/// camera that draws it, and @p camera_offset is how far a camera offset moves it toward the one that looks at it.
+float particle_distance_fade(uint emitter, uint flags, float distance, vec3 to_camera, float camera_offset)
 {
 	float fade = 1.0;
 	if((flags & PARTICLE_FLAG_CAMERA_FADE) != 0u)
@@ -58,7 +61,10 @@ float particle_distance_fade(uint emitter, uint flags, float distance)
 	if((flags & PARTICLE_FLAG_DRAW_DISTANCE) != 0u)
 	{
 		vec2 draw_distance = particle_static(emitter, PARTICLE_STATIC_DISTANCE).xy;
-		fade *= clamp((draw_distance.x - distance) / max(draw_distance.y, 1e-4), 0.0, 1.0);
+		// The eye is an offset from the camera that draws: zero while the view is culled for that one.
+		float seen_from = max(length(to_camera + worldToViewOffset(u_particle_draw_distance_eye.xyz)), 1e-4);
+		seen_from -= min(camera_offset, seen_from * 0.5);
+		fade *= clamp((draw_distance.x - seen_from) / max(draw_distance.y, 1e-4), 0.0, 1.0);
 	}
 	return fade;
 }
@@ -329,8 +335,9 @@ void particle_ribbon_add(particle_record record,
 {
 	uint flags = particle_flags(record.emitter);
 	float own_width = particle_quad(record, state).x * particle_static(record.emitter, PARTICLE_STATIC_SIZE_AXES).x;
-	float distance = max(length(state.position - camera_position), 1e-4);
-	float own_fade = particle_distance_fade(record.emitter, flags, distance);
+	vec3 to_camera = camera_position - state.position;
+	float distance = max(length(to_camera), 1e-4);
+	float own_fade = particle_distance_fade(record.emitter, flags, distance, to_camera, 0.0);
 	float pixel_size = particle_pixel_size(distance);
 	if((flags & PARTICLE_FLAG_SUBPIXEL_FADE) != 0u && own_width > 0.0 && own_width < pixel_size)
 	{
@@ -564,7 +571,7 @@ particle_vertex particle_build_vertex(vec3 corner_position, vec2 corner_uv, uint
 		view_fade *= (quad.x * quad.y) / max(widened.x * widened.y, 1e-12);
 		quad = widened;
 	}
-	view_fade *= particle_distance_fade(emitter, flags, distance);
+	view_fade *= particle_distance_fade(emitter, flags, distance, to_camera, view_shaping.x);
 	color.a *= view_fade;
 	vec3 camera_right = mtxGetColumn(u_viewCamera, 0).xyz;
 	vec3 camera_up = mtxGetColumn(u_viewCamera, 1).xyz;

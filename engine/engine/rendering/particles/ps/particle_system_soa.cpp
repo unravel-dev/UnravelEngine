@@ -2748,6 +2748,7 @@ public:
         noise_ = bgfx::createUniform("s_particle_noise", bgfx::UniformType::Sampler);
         view_camera_ = bgfx::createUniform("u_viewCamera", bgfx::UniformType::Mat4);
         camera_velocity_ = bgfx::createUniform("u_particle_camera_velocity", bgfx::UniformType::Vec4);
+        draw_distance_eye_ = bgfx::createUniform("u_particle_draw_distance_eye", bgfx::UniformType::Vec4);
         scene_depth_ = bgfx::createUniform("s_sceneDepth", bgfx::UniformType::Sampler);
         particle_params_ = bgfx::createUniform("u_particleParams", bgfx::UniformType::Vec4);
         no_scene_depth_ = bgfx::createTexture2D(1,
@@ -2781,6 +2782,7 @@ public:
         destroy_uniform(noise_);
         destroy_uniform(view_camera_);
         destroy_uniform(camera_velocity_);
+        destroy_uniform(draw_distance_eye_);
         destroy_uniform(scene_depth_);
         destroy_uniform(particle_params_);
         if(bgfx::isValid(no_scene_depth_))
@@ -3005,6 +3007,7 @@ public:
                                                      tasks,
                                                      gpu_batches,
                                                      params.eye,
+                                                     params.draw_distance_eye,
                                                      params.forward,
                                                      math::length(params.camera_velocity),
                                                      params.frustum_planes);
@@ -3034,6 +3037,8 @@ public:
             bgfx::setUniform(view_camera_, view_camera(params.view_matrix).data());
             const math::vec4 camera_velocity(params.camera_velocity, 0.0f);
             bgfx::setUniform(camera_velocity_, &camera_velocity);
+            const math::vec4 draw_distance_eye(params.draw_distance_eye, 0.0f);
+            bgfx::setUniform(draw_distance_eye_, &draw_distance_eye);
             if(bgfx::isValid(params.pre_exposure_uniform))
             {
                 bgfx::setUniform(params.pre_exposure_uniform, &params.pre_exposure);
@@ -3204,7 +3209,7 @@ private:
                                          get_camera_stretch_reach(eval, math::length(params.camera_velocity), axis_y);
                     const bool is_ribbon = kind == gpu_sort_kind::ribbon;
                     if(!is_ribbon && (!is_inside(params.frustum_planes, state.position, radius) ||
-                                      !is_within_draw_distance(state.position, radius, params.eye, eval)))
+                                      !is_within_draw_distance(state.position, radius, params.draw_distance_eye, eval)))
                     {
                         return;
                     }
@@ -3275,6 +3280,7 @@ private:
     bgfx::UniformHandle noise_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle view_camera_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle camera_velocity_ = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle draw_distance_eye_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle scene_depth_ = BGFX_INVALID_HANDLE;
     /// Bound for s_sceneDepth where a draw has no scene depth (the fade off).
     bgfx::TextureHandle no_scene_depth_ = BGFX_INVALID_HANDLE;

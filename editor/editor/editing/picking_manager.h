@@ -54,8 +54,9 @@ public:
     /// Draws what the Line and the Trail of @p entity draw into the pick pass @p view in the colour of the entity's
     /// id, a thin strip widened to a few pixels of @p original_camera. False when none of it is in the pick's frustum.
     auto pick_dynamic_renderers(entt::handle entity, const camera& original_camera, const camera& pick_camera, bgfx::ViewId view) -> bool;
-    /// Draws the terrains of @p registry the pick camera sees with their ids; whether it drew any.
-    auto pick_terrains(entt::registry& registry, const camera& original_camera, const camera& pick_camera, bgfx::ViewId view) -> bool;
+    /// Draws the terrains of @p registry the pick camera sees with their ids, in the patches the view draws for
+    /// @p lod_camera; whether it drew any.
+    auto pick_terrains(entt::registry& registry, const camera& lod_camera, const camera& pick_camera, bgfx::ViewId view) -> bool;
 
     auto get_pick_texture() const -> const std::shared_ptr<gfx::texture>&;
 

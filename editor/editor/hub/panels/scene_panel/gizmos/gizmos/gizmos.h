@@ -19,6 +19,8 @@ struct gizmo_registry
 };
 
 void draw_gizmo_var(rtti::context& ctx, entt::meta_any& var, const camera& cam, gfx::dd_raii& dd, dd_2d_raii& dd_2d);
+/// The edges of what @p cam sees, in the color @p abgr.
+void draw_camera_view(const camera& cam, uint32_t abgr, gfx::dd_raii& dd);
 
 template<typename T>
 void draw_gizmo(rtti::context& ctx, T& obj, const camera& cam, gfx::dd_raii& dd, dd_2d_raii& dd_2d)

@@ -230,6 +230,8 @@ override paths (`unravel-prefabs`).
 - The viewports drive scenes: `scene_panel` updates its own scene (editor camera and
   editor-only entities) and the prefab scene while visible; `game_panel` updates the game
   scene every frame and renders it while visible or forced.
+- The Scene view can be culled for another camera (`view_culling`, the toolbar's Cull With). What asks for a model's level
+  of detail for the Scene view takes `scene_panel::get_culling_camera()`, never the view's own camera.
 - Picking (`picking_manager`): a click takes the entity seen most around the cursor (models,
   Lines and Trails, text and UI bounds, the icons of `billboard_components`). The first click on
   a nested entity selects its logical top-level entity, the next the entity itself

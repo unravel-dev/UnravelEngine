@@ -430,6 +430,8 @@ struct render_view_params
     std::function<void(bool)> bind_fog;
     const float* view_matrix = nullptr;
     math::vec3 eye{0.0f};
+    /// Where the emitters' Max Draw Distance is measured from: the camera the view is culled for.
+    math::vec3 draw_distance_eye{0.0f};
     /// The camera's velocity (m/s): stretched particles may stretch against it.
     math::vec3 camera_velocity{0.0f};
     math::vec3 forward{0.0f, 0.0f, 1.0f};

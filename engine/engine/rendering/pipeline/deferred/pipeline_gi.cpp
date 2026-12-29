@@ -93,18 +93,21 @@ void deferred::release_gi_visualize_card_generation()
     gi_visualize_pass_.release_card_generation(engine::context().get_cached<surface_cache_system>());
 }
 
-void deferred::run_gi_scene_passes(scene& scn, const camera& camera, gfx::render_view& rview, const run_params& params)
+void deferred::run_gi_scene_passes(const run_context& run)
 {
+    const run_params& params = run.params;
+    gfx::render_view& rview = run.rview;
     // The GI scene is world state shared by every camera, refreshed once per camera-driven frame; reflection probe
     // captures skip it. Gated on a gi_component asking for GI: the update rebuilds the instance list of every model and
     // composes clipmap levels, a cost a camera without GI must not pay.
-    if(!is_camera_run(params) || !is_gi_requested(params))
+    if(!run.is_camera_run() || !is_gi_requested(params))
     {
         return;
     }
     auto& surface_cache = engine::context().get_cached<surface_cache_system>();
-    // World half: identical for every camera, so it self-limits to once per frame.
-    surface_cache.update_world(scn, &rview, camera.get_position());
+    // World half: identical for every camera, so it self-limits to once per frame. Its lights fade away from the camera
+    // the view culls for, as the ones that light the view directly do.
+    surface_cache.update_world(run.scn, &rview, run.culling.cam.get_position());
     // After the update, which decides the frame's scene: a camera of another one renders without GI.
     gi_settings gi;
     if(!resolve_gi_settings(params, gi))
@@ -119,7 +122,7 @@ void deferred::run_gi_scene_passes(scene& scn, const camera& camera, gfx::render
         (surface_cache.get_experiment_flags() & ANONYMOUS::gi_experiment_freeze_clipmap_origin) != 0u;
     if(!freeze_origin || !has_frozen_clipmap_camera_)
     {
-        clipmap_camera_ = camera.get_position();
+        clipmap_camera_ = run.render_cam.get_position();
         has_frozen_clipmap_camera_ = freeze_origin;
     }
     view_cache.set_march_experiments(gi_pass::get_sdf_march_experiments(surface_cache.get_experiment_flags()));

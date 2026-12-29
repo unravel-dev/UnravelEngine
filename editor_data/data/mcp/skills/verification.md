@@ -26,6 +26,10 @@ order: 70
   viewport_set_overlays {"gizmos":false,"grid":false} hides them until set back
   (nothing is saved); viewport_capture_game shows the game camera's view
   without them, which is what the game will look like.
+- viewport_set_culling {"camera":"game"} culls the Scene view for the game camera
+  while the Scene camera looks from anywhere: what the game camera culls is
+  missing from viewport_capture_scene, and that camera's view is outlined in
+  orange. Set it back to "own" afterwards.
 - viewport_set_debug_view switches visualization ("full", "base_color",
   "normals", "depth", "velocity", ...). Always restore "full" afterwards.
   viewport_list_debug_views lists every mode grouped, with what it shows and

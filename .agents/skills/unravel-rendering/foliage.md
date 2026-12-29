@@ -71,6 +71,8 @@ Occlusion (`foliage/cs_foliage_occlusion.eshader`; `render_feature::foliage_occl
 - The second pass's draws are twins of the first's, submitted with them into a later view with `BGFX_DISCARD_NONE`
   (`foliage_indirect_call::revealed_view`): replaying the submit path costs the main thread a whole pass again. The
   statistics count the twins as draws.
+- A view culled for another camera tests that camera's own pyramid and has no second pass: its depth is not that camera's.
+  `culling_view::max_depth_age` says how old it may be; a frozen view keeps one (`pipeline::hold_culling_depth`).
 - The pyramid's, second cull's and twins' views are made when the first pass is submitted, so they run right after the
   G-buffer view and before any view made later.
 - `--gfx-disable feature:foliage_occlusion` turns occlusion alone off for A/B checks.

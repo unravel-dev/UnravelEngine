@@ -271,6 +271,18 @@ auto shadow_matrix_for_view_origin(const float* matrix, const math::vec3& matrix
 
 } // namespace
 
+auto view_depth_axis::of(const camera& cam) -> view_depth_axis
+{
+    const math::mat4 view = cam.get_view_relative().get_matrix();
+    return {{view[0][2], view[1][2], view[2][2]}, cam.get_position()};
+}
+
+auto view_depth_axis::make_row(const math::vec3& origin) const -> math::vec4
+{
+    const double move = glm::dot(glm::dvec3(direction), glm::dvec3(origin) - glm::dvec3(eye));
+    return {direction, float(move)};
+}
+
 void set_map_caching_enabled(bool enabled)
 {
     if(map_caching_enabled.exchange(enabled, std::memory_order_relaxed) != enabled)
@@ -419,6 +431,7 @@ void shadowmap_generator::submit_values(const math::vec3& view_origin) const
     if(has_cascades())
     {
         gfx::set_uniform(uniforms.u_csm_far_distances, values.csm_far_distances);
+        gfx::set_uniform(uniforms.u_csm_depth_row, values.csm_depth.make_row(view_origin));
         gfx::set_uniform(uniforms.u_csm_texel_world, values.csm_texel_world);
         for(uint8_t ii = 0; ii < ShadowMapRenderTargets::Count; ++ii)
         {
@@ -847,6 +860,7 @@ void shadowmap_generator::fit_cascades(const light& l, const camera& cam)
     }
 
     values_.cascade_fade_start = get_cascade_fade_start(settings_.far_plane, params.last_border);
+    values_.csm_depth = view_depth_axis::of(cam);
     // Fixed sizes placed around the view (place_cascades): edges hold still while the camera moves or turns.
     cascade_placement_input input;
     input.near_plane = l.shadow_params.near_plane;

@@ -42,6 +42,9 @@
 #include <graphics/graphics.h>
 #include <graphics/render_pass.h>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -439,6 +442,32 @@ void run_shadow_pass_cases()
     gfx::shutdown();
 }
 
+/// The Shadow Distance is measured along the view of the camera the cascades are placed around, in whichever camera's
+/// image the shadows are read.
+void test_depth_is_the_placing_cameras()
+{
+    std::printf("test_depth_is_the_placing_cameras\n");
+    camera placing;
+    placing.look_at(math::vec3(1200.0f, 30.0f, -840.0f), math::vec3(1190.0f, 22.0f, -790.0f));
+    const auto axis = shadow::view_depth_axis::of(placing);
+    const math::mat4 view = placing.get_view_relative().get_matrix();
+    check(axis.make_row(placing.get_position()) == math::vec4(view[0][2], view[1][2], view[2][2], 0.0f),
+          "in the placing camera's own image the depth is its view's, bit for bit");
+    // Another camera's image gives its receivers as offsets from where that camera stands.
+    const math::vec3 origin(1100.0f, 90.0f, -900.0f);
+    const math::vec4 row = axis.make_row(origin);
+    float worst = 0.0f;
+    const std::array offsets{math::vec3(0.0f), math::vec3(80.0f, -70.0f, 60.0f), math::vec3(-15.0f, 4.0f, 300.0f)};
+    for(const auto& offset : offsets)
+    {
+        const math::vec3 from_placing = origin + offset - placing.get_position();
+        const float expected = (view * math::vec4(from_placing, 1.0f)).z;
+        worst = std::max(worst, std::abs(math::dot(row, math::vec4(offset, 1.0f)) - expected));
+    }
+    check(worst < 1e-3f,
+          "in another camera's image it is still the placing camera's (worst " + std::to_string(worst) + " m)");
+}
+
 void run_shadow_caching_suite(rtti::context& ctx)
 {
     RUN_CASE(test_materials_revisions());
@@ -447,6 +476,7 @@ void run_shadow_caching_suite(rtti::context& ctx)
     RUN_CASE(test_material_reload_stamps());
     RUN_CASE(test_cached_maps_epoch());
     run_shadow_pass_cases();
+    RUN_CASE(test_depth_is_the_placing_cameras());
 }
 
 } // namespace

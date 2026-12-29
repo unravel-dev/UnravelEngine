@@ -271,7 +271,7 @@ auto deferred::begin_dynamic_draw(const run_context& run,
                                   const asset_handle<material>& fallback,
                                   const math::bbox& world_bounds) -> dynamic_draw*
 {
-    if(!world_bounds.is_populated() || !pipeline::is_on_rendered_layer(*run.scn.registry, entity, run.render_mask))
+    if(!world_bounds.is_populated() || !pipeline::is_on_rendered_layer(*run.scn.registry, entity, run.culling.layers))
     {
         return nullptr;
     }
@@ -282,7 +282,7 @@ auto deferred::begin_dynamic_draw(const run_context& run,
         return nullptr;
     }
     // A World Position Offset moves the vertices out of the box they are built in.
-    if(!run.cam.test_aabb(grow_dynamic_bounds(world_bounds, graph->get_max_world_position_offset())))
+    if(!run.culling.cam.test_aabb(grow_dynamic_bounds(world_bounds, graph->get_max_world_position_offset())))
     {
         return nullptr;
     }
@@ -329,7 +329,7 @@ void deferred::collect_dynamic_geometry(const run_context& run)
     APP_SCOPE_PERF("Rendering/Dynamic Geometry/Build");
     const auto& strip_material = dynamic_renderer::default_strip_material();
     // The geometry is placed relative to the camera, so its numbers stay small far from the world's origin.
-    const math::vec3 origin = run.cam.get_position();
+    const math::vec3 origin = run.render_cam.get_position();
     dynamic_origin_ = origin;
     registry.view<transform_component, line_component, active_component>().each(
         [&](auto entity, auto&& transform, auto&& line, auto&& /*active*/)
@@ -421,8 +421,8 @@ void deferred::draw_translucent_dynamic(bgfx::ViewId view, size_t index, const r
         return;
     }
     geom_program& prog = geom_program_;
-    gfx::set_uniform(prog.u_camera_wpos, run.cam.get_position());
-    gfx::set_uniform(prog.u_camera_clip_planes, pipeline::get_material_clip_planes(run.cam));
+    gfx::set_uniform(prog.u_camera_wpos, run.render_cam.get_position());
+    gfx::set_uniform(prog.u_camera_clip_planes, pipeline::get_material_clip_planes(run.render_cam));
     gfx::set_uniform(prog.u_lod_params, math::vec3{0.0f, -1.0f, 1.0f});
     const math::mat4 world = get_dynamic_geometry_world(dynamic_origin_);
     gfx::set_world_transform(math::value_ptr(world));
@@ -476,7 +476,7 @@ auto deferred::begin_dynamic_shadow_caster(const run_context& run,
                                            const math::bbox& world_bounds) -> dynamic_shadow_caster*
 {
     if(!renderer.casts_shadow || !world_bounds.is_populated() ||
-       !pipeline::is_on_rendered_layer(*run.scn.registry, entity, run.render_mask))
+       !pipeline::is_on_rendered_layer(*run.scn.registry, entity, run.culling.layers))
     {
         return nullptr;
     }
@@ -504,17 +504,18 @@ void deferred::gather_dynamic_shadow_casters(const run_context& run)
     {
         return;
     }
-    const math::vec3 camera_position = run.cam.get_position();
+    // The strips cast as the camera the maps are drawn for sees them: every view that culls with it shares the maps.
+    const math::vec3 culling_eye = run.culling.cam.get_position();
     // Keeps its memory between frames.
     thread_local dynamic_shadow_reach reach;
-    find_dynamic_shadow_reach(registry, run.cam, run.get_light_viewer(), reach);
+    find_dynamic_shadow_reach(registry, run.culling.cam, run.get_light_viewer(), reach);
     if(reach.is_empty())
     {
         return;
     }
     APP_SCOPE_PERF("Rendering/Dynamic Geometry/Shadow Build");
     const auto& strip_material = dynamic_renderer::default_strip_material();
-    const math::vec3 origin = get_dynamic_shadow_origin(camera_position);
+    const math::vec3 origin = get_dynamic_shadow_origin(culling_eye);
     // The caster a renderer within @p bounds builds into: none for one that casts nothing or stands where no light
     // draws a shadow from.
     const auto begin_caster = [&](entt::entity entity, dynamic_renderer& renderer, const math::bbox& bounds) -> dynamic_shadow_caster*
@@ -528,7 +529,7 @@ void deferred::gather_dynamic_shadow_casters(const run_context& run)
             const auto& world = transform.get_transform_global();
             if(auto* caster = begin_caster(entity, line, line.get_world_bounds(world)))
             {
-                line.build(world, camera_position, origin, caster->geometry);
+                line.build(world, culling_eye, origin, caster->geometry);
             }
         });
     registry.view<transform_component, trail_component, active_component>().each(
@@ -537,7 +538,7 @@ void deferred::gather_dynamic_shadow_casters(const run_context& run)
             const auto& world = transform.get_transform_global();
             if(auto* caster = begin_caster(entity, trail, trail.get_world_bounds(world)))
             {
-                trail.build(world, camera_position, origin, caster->geometry);
+                trail.build(world, culling_eye, origin, caster->geometry);
             }
         });
     for(size_t i = 0; i < dynamic_shadow_caster_count_; ++i)

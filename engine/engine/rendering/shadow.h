@@ -92,6 +92,19 @@ struct ShadowMapRenderTargets
     };
 };
 
+/// How deep a point lies in the view of one camera, for shaders that draw another camera's image.
+struct view_depth_axis
+{
+    /// The way the camera looks, and where it stands.
+    math::vec3 direction{0.0f, 0.0f, 1.0f};
+    math::vec3 eye{0.0f, 0.0f, 0.0f};
+
+    static auto of(const camera& cam) -> view_depth_axis;
+    /// The row whose product with (offset, 1) is the depth of the point at @p offset from @p origin: the z row of the
+    /// camera's own relative view, bit for bit, when @p origin is where it stands.
+    auto make_row(const math::vec3& origin) const -> math::vec4;
+};
+
 /// What a light sets the shared uniforms (shadow_uniforms) to, beside its matrices.
 struct shadow_uniform_values
 {
@@ -113,8 +126,10 @@ struct shadow_uniform_values
     /// Share of the Shadow Distance where a directional light's last cascade starts to fade out
     /// (get_cascade_fade_start, the light's Fade Distance).
     float cascade_fade_start = 0.0f;
-    /// View depth where each cascade ends.
+    /// Where each cascade ends, as a depth along csm_depth.
     float csm_far_distances[4] = {};
+    /// The depth in the view of the camera the cascades are placed around.
+    view_depth_axis csm_depth;
     /// World size of one shadow-map texel per cascade (directional lights).
     float csm_texel_world[4] = {};
     /// x = slope-scaled bias (texels per unit slope), y = d(stored depth)/d(world depth) for
@@ -266,6 +281,12 @@ public:
     /// pass keeps sampling whatever the maps held last.
     auto needs_clear() const -> bool;
 
+    /**
+     * @brief Renders the maps whose casters or settings changed, and keeps the others.
+     *
+     * @p cam is the camera the last @ref update placed them for: the casters whose shadows it cannot see are left out,
+     * and the others cast at the level of detail it picks, with materials that read its position.
+     */
     void generate_shadowmaps(const shadow_map_models_t& models,
                              model_render_records& records,
                              const camera& cam,

@@ -25,6 +25,7 @@ void shadow_uniforms::cache_uniforms()
     cache(u_params2, "u_params2", bgfx::UniformType::Vec4);
     cache(u_sm_sampling_params, "u_smSamplingParams", bgfx::UniformType::Vec4);
     cache(u_csm_far_distances, "u_csmFarDistances", bgfx::UniformType::Vec4);
+    cache(u_csm_depth_row, "u_csmDepthRow", bgfx::UniformType::Vec4);
     cache(u_shadow_bias_params, "u_shadowBiasParams", bgfx::UniformType::Vec4);
     cache(u_csm_texel_world, "u_csmTexelWorld", bgfx::UniformType::Vec4);
     cache(u_persp_texel_params, "u_perspTexelParams", bgfx::UniformType::Vec4);

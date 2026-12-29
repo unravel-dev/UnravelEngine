@@ -50,6 +50,7 @@
 #include "passes/upscale_pass.h"
 #include "passes/coverage_alpha_pass.h"
 #include "passes/taa_pass.h"
+#include "culling_view.h"
 #include "lit_image.h"
 #include "pre_exposure.h"
 #include "volume_resolver.h"
@@ -443,11 +444,10 @@ public:
     static void apply_transparent_background(run_params& params);
 
     /**
-     * @brief Finds the scene's models that draw in a camera's view, with the level of detail each draws there.
+     * @brief Finds the scene's models that draw in a view, with the level of detail each draws there.
      * @param scn The scene to gather models from.
-     * @param cam The camera of the view.
+     * @param culling The view to look for them in.
      * @param query Which models to look for.
-     * @param render_mask The layers to look on.
      * @param dt The time the levels' fades advance by.
      * @param on_visible Called for each model of the view, in an order that holds from frame to frame, with its slot in
      *        the scene's model_render_records.
@@ -455,9 +455,8 @@ public:
      *        and the ones after it), which costs another walk over the models; null counts nothing.
      */
     void gather_visible_models(scene& scn,
-                               const camera& cam,
+                               const culling_view& culling,
                                visibility_flags query,
-                               const layer_mask& render_mask,
                                delta_t dt,
                                const std::function<void(entt::handle entity, uint32_t slot, const lod_data& lod_data)>& on_visible,
                                pipeline_stats* counts = nullptr);
@@ -484,10 +483,10 @@ public:
      * @brief Renders the entire scene from the camera's perspective.
      * @param scn The scene to render.
      * @param camera The camera to render from.
-     * @param storage The camera storage.
-     * @param render_view The render view.
+     * @param rview The render view.
      * @param dt The delta time.
-     * @param query The visibility query flags.
+     * @param params What the run renders and with which effects.
+     * @param culling What the run draws: @p camera's own view, or another one's.
      * @return A shared pointer to the frame buffer containing the rendered scene.
      */
     virtual auto run_pipeline(scene& scn,
@@ -495,18 +494,17 @@ public:
                               gfx::render_view& rview,
                               delta_t dt,
                               const run_params& params,
-                              layer_mask render_mask = layer_mask{
-                                  layer_reserved::everything_layer}) -> gfx::frame_buffer::ptr = 0;
+                              const culling_view& culling) -> gfx::frame_buffer::ptr = 0;
 
     /**
      * @brief Renders the entire scene from the camera's perspective to the specified output.
      * @param output The output frame buffer.
      * @param scn The scene to render.
      * @param camera The camera to render from.
-     * @param storage The camera storage.
-     * @param render_view The render view.
+     * @param rview The render view.
      * @param dt The delta time.
-     * @param query The visibility query flags.
+     * @param params What the run renders and with which effects.
+     * @param culling What the run draws: @p camera's own view, or another one's.
      */
     virtual void run_pipeline(const gfx::frame_buffer::ptr& output,
                               scene& scn,
@@ -514,7 +512,7 @@ public:
                               gfx::render_view& rview,
                               delta_t dt,
                               const run_params& params,
-                              layer_mask render_mask = layer_mask{layer_reserved::everything_layer}) = 0;
+                              const culling_view& culling) = 0;
 
     virtual void set_debug_pass(int pass) = 0;
 
@@ -531,6 +529,16 @@ public:
     virtual void set_debug_view_scale(float scale)
     {
         (void)scale;
+    }
+
+    /**
+     * @brief Moves the depth a camera's culling reads (culling_view::rview) from its view @p from to @p to, where it stays
+     * as it is: for a view culled for a camera that no longer moves. The camera of @p from draws a new one.
+     */
+    virtual void hold_culling_depth(gfx::render_view& from, gfx::render_view& to) const
+    {
+        (void)from;
+        (void)to;
     }
 
     /// The pre-exposure @p rview rendered its last frame with (1 when the pipeline has none).
@@ -565,16 +573,17 @@ public:
      * @brief Draws the world-space UI documents and texts over the finished scene.
      * @param output The finished scene's color with its depth attached: the elements are drawn into the
      *        color and depth tested against the scene.
-     * @param render_mask The layers the view draws.
+     * @param culling What the view draws of them.
      */
     virtual void run_ui_pass(scene& scn,
                              const camera& camera,
+                             const culling_view& culling,
                              gfx::render_view& rview,
-                             const gfx::frame_buffer::ptr& output,
-                             const layer_mask& render_mask);
+                             const gfx::frame_buffer::ptr& output);
 
     /**
      * @brief Draws the particles over the lit scene.
+     * @param culling What the view draws of them, and where the lights they read fade away from.
      * @param hiz_depth This frame's Hi-Z buffer when the pipeline built one: soft particles read its
      *        first mip. Without it they read a copy of the depth buffer made for them.
      * @param use_shadow_maps The run built this camera's shadow maps: lit particles may read the sun's.
@@ -589,6 +598,7 @@ public:
      */
     virtual auto run_particle_pass(scene& scn,
                                    const camera& camera,
+                                   const culling_view& culling,
                                    gfx::render_view& rview,
                                    const gfx::frame_buffer::ptr& output,
                                    const pre_exposure_state& pre_exposure,
@@ -598,7 +608,6 @@ public:
                                    delta_t dt,
                                    const fog_pass::shader_params& fog,
                                    const feature_limits& limits,
-                                   layer_mask render_mask,
                                    const translucent_mesh_list* meshes = nullptr,
                                    bool include_particles = true) -> gfx::texture::ptr;
 
@@ -703,13 +712,12 @@ public:
     /// Ambient Light asks for it, the scene lights its material, the material leaves the radiance cache its two
     /// stages (fits_material_graph_particle_gi) and the particles' data is in buffers, as the cache's is.
     static auto can_light_particles_with_gi(const particle_emitter_component& emitter) -> bool;
-    /// The emitters @p camera draws this frame of @p dt that can (can_light_particles_with_gi): the pipeline that
+    /// The emitters @p culling draws this frame of @p dt that can (can_light_particles_with_gi): the pipeline that
     /// runs the GI marks the radiance cache's probes around them and names the ones that fit
     /// (set_particle_gi_emitters).
     static void collect_particle_gi_emitters(scene& scn,
-                                             const camera& camera,
+                                             const culling_view& culling,
                                              delta_t dt,
-                                             const layer_mask& render_mask,
                                              std::vector<particle_gi_emitter>& emitters);
     /// Names the emitters whose particles read the radiance cache in this run (get_forward_gi_cache): the ones it
     /// keeps probes around. None before the run's GI has marked any.
@@ -936,9 +944,8 @@ protected:
 
     /// Counts what gather_visible_models, which filled cull_lods_, kept and turned down of @p records.
     void count_culled_models(const model_render_records& records,
-                             const camera& cam,
+                             const culling_view& culling,
                              visibility_flags query,
-                             const layer_mask& render_mask,
                              pipeline_stats& counts) const;
 
     /// gather_visible_models scratch, reused across calls: per slot of the scene's model_render_records, the level the

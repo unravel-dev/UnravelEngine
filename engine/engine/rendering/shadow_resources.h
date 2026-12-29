@@ -46,6 +46,8 @@ struct shadow_uniforms : uniforms_cache
     /// z and w: the filter's or the blur's reach across the map and down it.
     gfx::program::uniform_ptr u_sm_sampling_params;
     gfx::program::uniform_ptr u_csm_far_distances;
+    /// The depth those distances are measured in (view_depth_axis::make_row).
+    gfx::program::uniform_ptr u_csm_depth_row;
     gfx::program::uniform_ptr u_shadow_bias_params;
     gfx::program::uniform_ptr u_csm_texel_world;
     gfx::program::uniform_ptr u_persp_texel_params;

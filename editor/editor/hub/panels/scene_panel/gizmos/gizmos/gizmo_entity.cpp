@@ -4,6 +4,9 @@
 #include "glm/ext.hpp"
 #include "imgui/imgui_internal.h"
 
+#include <editor/hub/hub.h>
+#include <editor/hub/panels/panel.h>
+#include <editor/hub/panels/scene_panel/scene_panel.h>
 #include <editor/hub/panels/viewport_image.h>
 #include <engine/meta/ecs/components/all_components.h>
 
@@ -363,11 +366,12 @@ void draw_nav_link(rtti::context& ctx, entt::handle e, gfx::dd_raii& dd)
     }
 }
 
-/// The world bounds of a model, and of its submeshes when asked for, colored by LOD. An early return leaves only
-/// this part, so that the gizmos of the entity's other components still draw.
+/// The world bounds of a model, and of its submeshes when asked for, colored by the LOD it has for @p culling_camera. An
+/// early return leaves only this part, so that the gizmos of the entity's other components still draw.
 void draw_model_bounds(model_component& model_comp,
                        const gizmos_data& settings,
                        const camera& cam,
+                       const camera& culling_camera,
                        gfx::dd_raii& dd,
                        dd_2d_raii& dd_2d)
 {
@@ -382,7 +386,7 @@ void draw_model_bounds(model_component& model_comp,
 
     // world bounds
 
-    auto& current_lod_data = model_comp.get_lod_data_for_camera(cam, gfx::get_render_frame());
+    auto& current_lod_data = model_comp.get_lod_data_for_camera(culling_camera, gfx::get_render_frame());
 
     current_lod_data.calculate_screen_rect(cam);
 
@@ -527,28 +531,7 @@ void gizmo_entity::draw(rtti::context& ctx, entt::meta_any& var, const camera& c
     gfx::dd_raii dd(dd1.view);
     if(e.all_of<camera_component>() && em.gizmos.show_camera)
     {
-        auto& selected_camera_comp = e.get<camera_component>();
-        auto& selected_camera = selected_camera_comp.get_camera();
-        const auto view_proj = selected_camera.get_view_projection();
-        const auto bounds = selected_camera.get_local_bounding_box();
-        DebugDrawEncoderScopePush scope(dd.encoder);
-        dd.encoder.setColor(0xffffffff);
-        dd.encoder.setWireframe(true);
-        if(selected_camera.get_projection_mode() == projection_mode::perspective)
-        {
-            dd.encoder.drawFrustum(&view_proj);
-            
-        }
-        else
-        {
-            bx::Aabb aabb;
-            aabb.min = vec3_to_bx(bounds.min);
-            aabb.max = vec3_to_bx(bounds.max);
-            dd.encoder.pushTransform((const float*)world_transform);
-            dd.encoder.draw(aabb);
-            dd.encoder.popTransform();
-            
-        }
+        draw_camera_view(e.get<camera_component>().get_camera(), 0xffffffff, dd);
     }
 
     if(e.all_of<light_component>() && em.gizmos.show_light)
@@ -794,7 +777,8 @@ void gizmo_entity::draw(rtti::context& ctx, entt::meta_any& var, const camera& c
 
     if(e.all_of<model_component>() && em.gizmos.show_model_bounds)
     {
-        draw_model_bounds(e.get<model_component>(), em.gizmos, cam, dd, dd_2d);
+        const auto* culling_camera = ctx.get_cached<hub>().get_panels().get_scene_panel().get_culling_camera();
+        draw_model_bounds(e.get<model_component>(), em.gizmos, cam, *culling_camera, dd, dd_2d);
     }
 
     if(e.all_of<text_component>() && em.gizmos.show_text)

@@ -6,12 +6,31 @@
 #include "gizmo_joint_ragdoll_components.h"
 #include "gizmo_destructible_component.h"
 #include "reflection/reflection.h"
+#include <engine/physics/gizmos/gizmos.h>
 #include <engine/rendering/camera.h>
 #include "../gizmos_renderer.h"
 
 
 namespace unravel
 {
+
+void draw_camera_view(const camera& cam, uint32_t abgr, gfx::dd_raii& dd)
+{
+    DebugDrawEncoderScopePush scope(dd.encoder);
+    dd.encoder.setColor(abgr);
+    dd.encoder.setWireframe(true);
+    if(cam.get_projection_mode() == projection_mode::perspective)
+    {
+        const auto view_proj = cam.get_view_projection();
+        dd.encoder.drawFrustum(&view_proj);
+        return;
+    }
+    const auto bounds = cam.get_local_bounding_box();
+    const auto world = cam.get_view_inverse();
+    dd.encoder.pushTransform((const float*)world);
+    dd.encoder.draw(bx::Aabb{to_bx(bounds.min), to_bx(bounds.max)});
+    dd.encoder.popTransform();
+}
 
 gizmo_registry::gizmo_registry()
 {

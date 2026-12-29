@@ -178,11 +178,13 @@ struct deferred::run_context
 {
     const gfx::frame_buffer::ptr& output;
     scene& scn;
-    const camera& cam;
+    /// The camera the image is drawn from. What the run draws is @ref culling's choice.
+    const camera& render_cam;
     gfx::render_view& rview;
     delta_t dt;
     const run_params& params;
-    layer_mask render_mask;
+    /// What the run draws, and at which level of detail.
+    const culling_view& culling;
     /// The size the scene renders at. The camera's viewport keeps the output's size, which the screen helpers, the UI
     /// and the picking work in.
     usize32_t render_size;
@@ -191,11 +193,22 @@ struct deferred::run_context
     {
         return deferred_detail::is_camera_run(params);
     }
-    /// Where the viewer stands that the lights fade away from (light::compute_draw_fade). None in a probe capture:
-    /// its image is seen from anywhere.
+    /// Whether the run draws what its own camera sees. Its depth then decides what hides a plant this frame
+    /// (deferred::make_foliage_occlusion_views); another camera's cull has that camera's depth alone.
+    auto culls_for_render_camera() const -> bool
+    {
+        return &culling.cam == &render_cam;
+    }
+    /// Where the culling camera stands: the lights fade away from it (light::compute_draw_fade). None in a probe
+    /// capture: its image is seen from anywhere.
     auto get_light_viewer() const -> hpp::optional<math::vec3>
     {
-        return is_camera_run() ? hpp::optional<math::vec3>(cam.get_position()) : hpp::nullopt;
+        return is_camera_run() ? hpp::optional<math::vec3>(culling.cam.get_position()) : hpp::nullopt;
+    }
+    /// Whether the culling camera sees anything within @p reach, as what a light lights: the run leaves the rest out.
+    auto sees(const math::bsphere& reach) const -> bool
+    {
+        return culling.cam.get_frustum().test_sphere(reach);
     }
     auto runs_shadow_step() const -> bool
     {

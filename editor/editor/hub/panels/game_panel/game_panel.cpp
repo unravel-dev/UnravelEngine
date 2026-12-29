@@ -261,13 +261,32 @@ void game_panel::apply_view_size(rtti::context& ctx, scene& scn) const
         // The panel's area is not known yet: the view keeps its size, or takes one, so a capture or play start on a
         // tab never drawn still renders the screen. The scene's cameras take it too, a scene opened since included.
         rendering.set_game_view_device(hpp::nullopt);
-        const usize32_t current = rendering.get_game_view_size();
-        const bool has_size = current.width > 0 && current.height > 0;
-        rendering.apply_game_view_size(scn, has_size ? current : UNDRAWN_VIEW_SIZE);
+        size_cameras(ctx, scn);
         return;
     }
     rendering.apply_game_view_size(scn, view_size);
     rendering.set_game_view_device(make_game_view_device(ctx, view_size));
+}
+
+auto game_panel::find_view_size(rtti::context& ctx) const -> usize32_t
+{
+    if(forced_render_width_ > 0 && forced_render_height_ > 0)
+    {
+        return {forced_render_width_, forced_render_height_};
+    }
+    const auto resolution = get_current_resolution(ctx);
+    const usize32_t size = resolution ? get_view_pixels(*resolution, view_area_size_) : usize32_t{};
+    if(size.width > 0 && size.height > 0)
+    {
+        return size;
+    }
+    const usize32_t current = ctx.get_cached<rendering_system>().get_game_view_size();
+    return current.width > 0 && current.height > 0 ? current : UNDRAWN_VIEW_SIZE;
+}
+
+void game_panel::size_cameras(rtti::context& ctx, scene& scn) const
+{
+    ctx.get_cached<rendering_system>().apply_game_view_size(scn, find_view_size(ctx));
 }
 
 auto game_panel::get_output() const -> gfx::frame_buffer::ptr

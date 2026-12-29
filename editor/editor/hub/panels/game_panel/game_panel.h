@@ -56,6 +56,8 @@ public:
      * pixels either way.
      */
     void set_forced_render_size(uint32_t width, uint32_t height);
+    /// Gives every camera of @p scn the size the game view draws it at, also while the panel is hidden or was never drawn.
+    void size_cameras(rtti::context& ctx, scene& scn) const;
     auto get_forced_render_size() const -> std::pair<uint32_t, uint32_t>;
 
 private:
@@ -67,6 +69,9 @@ private:
      * panel has been drawn; until then a free-aspect preset leaves the sizes as they are.
      */
     void apply_view_size(rtti::context& ctx, scene& scn) const;
+    /// The size the game view renders at: the forced one, the one its preset gives in the panel's area, or, while that
+    /// area is not known, the one the view has or a stand-in.
+    auto find_view_size(rtti::context& ctx) const -> usize32_t;
     /// Draws the screen and points the input at it, and each camera's GI visualization and labels at its rect of it.
     void draw_screen_image(rtti::context& ctx, const gfx::frame_buffer::ptr& screen, const ImVec2& area_size);
     /// Points the GI visualization of each camera that draws to the screen, and its debug view's labels, at its rect

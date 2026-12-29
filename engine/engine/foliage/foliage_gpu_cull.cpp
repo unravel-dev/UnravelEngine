@@ -401,7 +401,7 @@ void foliage_gpu_culler::dispatch_draw_args(uint16_t view_id, const buffers& set
 {
     const auto& layout = set.layout;
     // The first of two passes writes the second's dispatch too.
-    const bool writes_reveal = layout.has_occlusion && draw_base == 0;
+    const bool writes_reveal = layout.has_second_pass && draw_base == 0;
     auto& program = writes_reveal ? programs_.draw_args_reveal : programs_.draw_args;
     bgfx::setBuffer(ARGS_DRAWS_STAGE, set.draws, bgfx::Access::Read);
     // Read for the runs' counts, written for the total.
@@ -444,20 +444,21 @@ auto foliage_gpu_culler::dispatch(uint16_t view_id,
         return nullptr;
     }
     auto& set = acquire();
-    set.layout = {uint32_t(plan.runs.size()), plan.record_count, uint32_t(draws.size()), false};
+    set.layout = {uint32_t(plan.runs.size()), plan.record_count, uint32_t(draws.size())};
     set.layout.has_occlusion = has_occlusion_input(view) && can_test_occlusion();
+    set.layout.has_second_pass = set.layout.has_occlusion && view.has_second_pass;
     fill_buffers(set, plan, draws);
     // The counters start over, then the cull appends, then the arguments read the counts.
     clear_.dispatch(view_id, set.counters, 0, set.layout.get_counter_count());
     dispatch_cull(view_id, set, draw, plan, view);
     dispatch_draw_args(view_id, set, 0, 0);
-    // A count of two passes is read after the second.
     const bool can_count = begin_program(programs_.draw_total) && gfx::get_device_caps().can_write_image(bgfx::TextureFormat::RGBA8);
     if(view.counts_drawn && can_count && !bgfx::isValid(set.drawn))
     {
         set.drawn = bgfx::createTexture2D(2, 1, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_POINT);
     }
-    if(view.counts_drawn && can_count && !set.layout.has_occlusion)
+    // A count of two passes is read after the second.
+    if(view.counts_drawn && can_count && !set.layout.has_second_pass)
     {
         dispatch_drawn_count(view_id, set);
     }
@@ -473,7 +474,7 @@ void foliage_gpu_culler::dispatch_revealed(uint16_t view_id,
 {
     const auto& layout = set.layout;
     // Decided with the first pass (dispatch), which emptied the twins this fills: no other test may skip it.
-    if(!layout.has_occlusion || !begin_program(programs_.cull_revealed) || !begin_program(programs_.draw_args))
+    if(!layout.has_second_pass || !begin_program(programs_.cull_revealed) || !begin_program(programs_.draw_args))
     {
         return;
     }

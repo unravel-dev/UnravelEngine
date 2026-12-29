@@ -33,18 +33,17 @@ auto is_in_scene_view(rtti::context& ctx, entt::const_handle entity) -> bool
     return entity && shown != nullptr && entity.registry() == shown->registry.get();
 }
 
-/// The share of the Scene view's height @p data covers, as its LODs are chosen; empty for a model the view does not
-/// show or whose bounds are not known.
+/// The share of the height @p data covers in the view of the camera the Scene view picks its LODs for; empty for a
+/// model the view does not show or whose bounds are not known.
 auto find_scene_view_size(rtti::context& ctx, const model_component& data) -> hpp::optional<float>
 {
-    const auto view = ctx.get_cached<hub>().get_panels().get_scene_panel().get_camera();
-    const auto* view_camera = view ? view.try_get<camera_component>() : nullptr;
+    const auto* lod_camera = ctx.get_cached<hub>().get_panels().get_scene_panel().get_culling_camera();
     const auto& bounds = data.get_world_bounds();
-    if(view_camera == nullptr || !bounds.is_populated() || !is_in_scene_view(ctx, data.get_owner()))
+    if(lod_camera == nullptr || !bounds.is_populated() || !is_in_scene_view(ctx, data.get_owner()))
     {
         return hpp::nullopt;
     }
-    return 2.0f * std::sqrt(compute_bounds_screen_radius_squared(bounds, view_camera->get_camera()));
+    return 2.0f * std::sqrt(compute_bounds_screen_radius_squared(bounds, *lod_camera));
 }
 
 /// The levels of detail of @p shown and the size below which it is hidden; empty until its mesh is loaded.

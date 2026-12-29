@@ -525,7 +525,7 @@ public:
      *
      * @return The local bounding box.
      */
-    auto get_local_bounding_box() -> math::bbox;
+    auto get_local_bounding_box() const -> math::bbox;
 
     /**
      * @brief Marks the camera as modified.

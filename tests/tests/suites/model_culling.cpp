@@ -12,7 +12,8 @@
  *   - a model edited, added, removed or put to sleep after the frame's walk is seen as it is now;
  *   - the shadow casters are the enabled models that cast, with the bounds, the last change and the level of detail
  *     their model gives;
- *   - a model that comes into a view takes its level of detail at once, one that stays in it fades to another;
+ *   - a model that comes into a view takes its level of detail at once, one that stays in it fades to another, by one
+ *     step a frame however often the frame culls for the camera;
  *   - the statistics count every model with something to draw once, as visible or as culled.
  *
  * Headless safe: the meshes keep their vertices in system memory, and the pipeline that culls is never initialized.
@@ -65,7 +66,7 @@ public:
                       gfx::render_view& /*render_view*/,
                       delta_t /*dt*/,
                       const run_params& /*params*/,
-                      layer_mask /*render_mask*/) -> gfx::frame_buffer::ptr override
+                      const rendering::culling_view& /*culling*/) -> gfx::frame_buffer::ptr override
     {
         return {};
     }
@@ -76,7 +77,7 @@ public:
                       gfx::render_view& /*render_view*/,
                       delta_t /*dt*/,
                       const run_params& /*params*/,
-                      layer_mask /*render_mask*/) override
+                      const rendering::culling_view& /*culling*/) override
     {
     }
 
@@ -160,10 +161,10 @@ auto find_visible(culling_pipeline& pipeline,
                   rendering::pipeline_stats* counts = nullptr) -> std::vector<entt::entity>
 {
     std::vector<entt::entity> visible;
+    const gfx::render_view rview;
     pipeline.gather_visible_models(scn,
-                                   cam,
+                                   {cam, mask, rview},
                                    query,
-                                   mask,
                                    delta_t(0.016f),
                                    [&](entt::handle entity, uint32_t /*slot*/, const lod_data& /*lod*/)
                                    {
@@ -471,6 +472,11 @@ void test_levels_fade_only_while_in_view()
     const auto* fades = model_comp.update_view_lod(cam, 101, dt);
     check(fades->current_lod_index == far_level && fades->target_lod_index == near_level && fades->current_time > 0.0f,
           "a model in the view fades to it");
+    // Two views of a frame may cull for one camera: a scene view that shows what the game's camera culls, and the game's.
+    const float faded = fades->current_time;
+    const auto* again = model_comp.update_view_lod(cam, 101, dt);
+    check(again->target_lod_index == near_level && again->current_time == faded, "a second cull of the frame fades it no further");
+    check(model_comp.update_view_lod(cam, 102, dt)->current_time > faded, "the next frame does");
     const auto* skipped = model_comp.update_view_lod(cam, 105, dt);
     check(skipped->current_lod_index == far_level && skipped->target_lod_index == near_level,
           "a view that skipped a few frames goes on fading");

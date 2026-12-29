@@ -10,6 +10,7 @@
 #include "../viewport_stats_overlay.h"
 #include "../panel_toolbar.h"
 #include "terrain_tool.h"
+#include "view_culling.h"
 #include "foliage_tool.h"
 #include "path_probe_tool.h"
 #include "../view_render_scale.h"
@@ -58,6 +59,10 @@ public:
 
     auto get_camera() -> entt::handle;
     auto get_center() -> entt::handle;
+    /// Which camera the view is culled for: its own, or another one's.
+    auto get_view_culling() -> view_culling&;
+    /// The camera the view was culled for last, whose levels of detail it draws; null before the view has a camera.
+    auto get_culling_camera() -> const camera*;
     /// What the camera of the panel rendered last, null before its first render.
     auto get_output() -> gfx::frame_buffer::ptr;
 
@@ -116,6 +121,7 @@ public:
 
     /// Shows the scene as the project's user left it: the camera and the tools the project keeps.
     void on_project_opened(rtti::context& ctx);
+    void on_close_project(rtti::context& ctx);
 
     /// Keeps the camera and the tools in the open project's settings, which are saved as it closes.
     void keep_view_setup(rtti::context& ctx);
@@ -220,6 +226,7 @@ private:
 
     dd_2d_raii dd_2d_{};
     gizmos_renderer gizmos_{};
+    view_culling view_culling_{};
     /// Where the view's image is in the window this frame: every point between the window (the mouse, ImGui drawing)
     /// and the camera goes through it.
     viewport_image view_image_{};

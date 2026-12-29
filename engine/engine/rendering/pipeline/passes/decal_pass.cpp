@@ -159,7 +159,7 @@ void decal_pass::deinit()
     items_.clear();
 }
 
-void decal_pass::collect(scene& scn, const camera& cam, const feature_limits& limits, layer_mask render_mask)
+void decal_pass::collect(scene& scn, const camera& cam, const rendering::culling_view& culling, const feature_limits& limits)
 {
     items_.clear();
     wants_full_path_ = false;
@@ -169,10 +169,12 @@ void decal_pass::collect(scene& scn, const camera& cam, const feature_limits& li
     {
         return;
     }
-    const auto& frustum = cam.get_frustum();
+    // Whether a decal shows, and how faded, is the culling camera's; where it lies on the screen, the drawing one's.
+    const auto& frustum = culling.cam.get_frustum();
+    const math::vec3 culling_eye = culling.cam.get_position();
+    const bool is_perspective = culling.cam.get_projection_mode() == projection_mode::perspective;
+    const float projection_scale = culling.cam.get_projection().get_matrix()[1][1];
     const math::vec3 camera_position = cam.get_position();
-    const bool is_perspective = cam.get_projection_mode() == projection_mode::perspective;
-    const float projection_scale = cam.get_projection().get_matrix()[1][1];
     const float near_clip = cam.get_near_clip();
     const auto view_proj = cam.get_view_projection().get_matrix();
     math::vec2 rect_min(1.0f);
@@ -181,8 +183,7 @@ void decal_pass::collect(scene& scn, const camera& cam, const feature_limits& li
     scn.registry->view<transform_component, decal_component, active_component>().each(
         [&](entt::entity entity, transform_component& transform_comp, decal_component& decal, active_component&)
         {
-            const auto* layer = scn.registry->try_get<layer_component>(entity);
-            if(layer != nullptr && (layer->layers.mask & render_mask.mask) == 0)
+            if(!rendering::pipeline::is_on_rendered_layer(*scn.registry, entity, culling.layers))
             {
                 return;
             }
@@ -228,7 +229,7 @@ void decal_pass::collect(scene& scn, const camera& cam, const feature_limits& li
             const math::vec3 axis_y = math::vec3(box_to_world[1]);
             const math::vec3 axis_z = math::vec3(box_to_world[2]);
             const float radius = 0.5f * std::sqrt(math::dot(axis_x, axis_x) + math::dot(axis_y, axis_y) + math::dot(axis_z, axis_z));
-            const float distance = math::length(center - camera_position);
+            const float distance = math::length(center - culling_eye);
             float fade = std::clamp(decal.opacity, 0.0f, 1.0f) * decal.get_play_fade();
             fade *= decal.get_distance_fade(distance);
             fade *= get_decal_screen_fade(get_decal_screen_share(radius, distance, projection_scale, is_perspective), decal.fade_screen_size);
@@ -319,6 +320,7 @@ auto decal_pass::get_stats() const -> const stats&
 
 void decal_pass::run(gfx::render_view& rview,
                      const camera& cam,
+                     const rendering::culling_view& culling,
                      const feature_limits& limits,
                      depth_copy_pass& depth_copy,
                      mask_pass& masks,
@@ -342,7 +344,7 @@ void decal_pass::run(gfx::render_view& rview,
     {
         return;
     }
-    const auto layers = draw_layers(rview, cam, masks, receivers, depth_copy_texture);
+    const auto layers = draw_layers(rview, cam, culling, masks, receivers, depth_copy_texture);
     const bool is_full_path = wants_full_path_ && limits.decal_surface_channels;
     stats_.is_full_path = is_full_path;
     if(!is_full_path)
@@ -369,6 +371,7 @@ void decal_pass::run(gfx::render_view& rview,
 
 auto decal_pass::draw_layers(gfx::render_view& rview,
                              const camera& cam,
+                             const rendering::culling_view& culling,
                              mask_pass& masks,
                              hpp::span<const rendering::visibility_data> receivers,
                              const gfx::texture::ptr& depth) -> gfx::texture::ptr
@@ -381,6 +384,7 @@ auto decal_pass::draw_layers(gfx::render_view& rview,
     // takes every layer, mg_decal_receives_layers). A pixel no drawn receiver shows holds no layer.
     const auto fbo = masks.run(rview,
                                cam,
+                               culling,
                                receivers,
                                [this](entt::handle entity) -> hpp::optional<math::vec4>
                                {

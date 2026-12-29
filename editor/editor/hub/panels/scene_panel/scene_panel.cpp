@@ -1764,13 +1764,13 @@ void scene_panel::init(rtti::context& ctx)
     // create center entity
     panel_scene_.create_entity();
 
-    ctx.get_cached<ui_events>().on_close_project.connect(sentinel_, this, &scene_panel::keep_view_setup);
+    ctx.get_cached<ui_events>().on_close_project.connect(sentinel_, this, &scene_panel::on_close_project);
 }
 
 void scene_panel::deinit(rtti::context& ctx)
 {
     // As the editor closes, the project closes after the panels are gone.
-    keep_view_setup(ctx);
+    on_close_project(ctx);
     sentinel_.reset();
     path_tracer_.reset();
     gizmos_.deinit(ctx);
@@ -1945,8 +1945,9 @@ void scene_panel::draw_scene(rtti::context& ctx, const frame_times& times)
         // The scene's monitors show what their cameras see: cameras with a Target render first, once a frame
         // whichever view renders the scene.
         path.render_target_cameras(*target_scene, times, view);
+        view.culling = view_culling_.update(ctx, *target_scene, handle);
         path.render_scene(handle, camera_comp, *target_scene, times, view);
-        gizmos_.on_frame_render(ctx, *target_scene, handle, dd_2d_);
+        gizmos_.on_frame_render(ctx, *target_scene, handle, *get_culling_camera(), dd_2d_);
     }
 }
 
@@ -2004,6 +2005,13 @@ void scene_panel::on_project_opened(rtti::context& ctx)
     transform.set_rotation_global(kept.camera.rotation);
 }
 
+void scene_panel::on_close_project(rtti::context& ctx)
+{
+    keep_view_setup(ctx);
+    // A frozen view shows a place of the scene that closes.
+    view_culling_.set_source(view_culling::source::own);
+}
+
 void scene_panel::keep_view_setup(rtti::context& ctx)
 {
     auto& pm = ctx.get_cached<project_manager>();
@@ -2032,6 +2040,21 @@ auto scene_panel::get_window_flags() const -> ImGuiWindowFlags
                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus;
     }
     return flags;
+}
+
+auto scene_panel::get_view_culling() -> view_culling&
+{
+    return view_culling_;
+}
+
+auto scene_panel::get_culling_camera() -> const camera*
+{
+    if(const auto* other = view_culling_.get_camera())
+    {
+        return other;
+    }
+    const auto own = get_camera();
+    return own ? &own.get<camera_component>().get_camera() : nullptr;
 }
 
 auto scene_panel::get_output() -> gfx::frame_buffer::ptr
@@ -2147,6 +2170,10 @@ void scene_panel::draw_view_bar(rtti::context& ctx, editing_manager& em, const I
         visualization_menu::draw_toolbar_dropdown(visualize_passes_, visualization_menu_state_);
         draw_inverse_kinematics_dropdown(em);
         draw_camera_dropdown(ctx);
+        if(auto* scn = em.get_active_scene(ctx); scn != nullptr && !em.is_prefab_mode())
+        {
+            view_culling_.draw_toolbar_dropdown(*scn, toolbar_popup_max_height_);
+        }
         draw_path_tracer_toggle(ctx);
         panel_toolbar::separator();
         viewport_stats_overlay::draw_toolbar_toggle(stats_overlay_state_);

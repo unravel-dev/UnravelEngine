@@ -189,17 +189,12 @@ auto deferred::get_light_program_no_shadows(const light& l) const -> const color
     return ANONYMOUS::pick_light_variant(l, gbuffer_has_subsurface_, color_lighting_no_shadow_[uint8_t(l.type)]);
 }
 
-void deferred::build_reflections(scene& scn,
-                                 const camera& camera,
-                                 delta_t dt,
-                                 const feature_limits& limits,
-                                 probe_face_budget& budget,
-                                 bool gi_reflections_own_view)
+void deferred::build_reflections(const run_context& run, probe_face_budget& budget)
 {
     APP_SCOPE_PERF("Rendering/Reflection Generation Pass");
 
     hpp::small_vector<probe_bake_candidate, 16> candidates;
-    scn.registry->view<transform_component, reflection_probe_component, active_component>().each(
+    run.scn.registry->view<transform_component, reflection_probe_component, active_component>().each(
         [&](auto e, auto&& transform_comp, auto&& probe_comp, auto&& active)
         {
             candidates.push_back({e, &probe_comp});
@@ -212,16 +207,16 @@ void deferred::build_reflections(scene& scn,
     probe_bake_steps steps;
     steps.sees = [&](const probe_bake_candidate& candidate)
     {
-        const auto& world_transform = scn.registry->get<transform_component>(candidate.entity).get_transform_global();
+        const auto& world_transform = run.scn.registry->get<transform_component>(candidate.entity).get_transform_global();
         const auto& probe = candidate.probe->get_probe();
         if(probe.type == probe_type::sphere)
         {
             // The sphere it lights: its range times the largest scale, round whatever the scale.
             math::bbox lit;
             lit.from_sphere(world_transform.get_position(), probe.get_sphere_radius(world_transform.get_scale()));
-            return camera.get_frustum().test_aabb(lit);
+            return run.culling.cam.get_frustum().test_aabb(lit);
         }
-        return camera.test_obb(candidate.probe->get_bounds(), world_transform);
+        return run.culling.cam.test_obb(candidate.probe->get_bounds(), world_transform);
     };
     steps.has_room_for_face = &has_room_for_probe_face;
     steps.begin_probe = [](const probe_bake_candidate& /*candidate*/)
@@ -230,7 +225,7 @@ void deferred::build_reflections(scene& scn,
     };
     steps.render_face = [&](const probe_bake_candidate& candidate, std::uint32_t face)
     {
-        return render_reflection_probe_face(scn, candidate, face, dt, limits);
+        return render_reflection_probe_face(run.scn, candidate, face, run.dt, run.params.limits);
     };
     steps.end_probe = [&](const probe_bake_candidate& candidate, bool is_complete)
     {
@@ -241,7 +236,7 @@ void deferred::build_reflections(scene& scn,
         }
         gfx::render_pass::pop_scope();
     };
-    reflection_probe_system::bake_due_probes(candidates, budget, gi_reflections_own_view, gfx::get_render_frame(), steps);
+    reflection_probe_system::bake_due_probes(candidates, budget, gi_reflections_replace_probes(run.params), gfx::get_render_frame(), steps);
 }
 
 auto deferred::render_reflection_probe_face(scene& scn,
@@ -299,7 +294,8 @@ auto deferred::render_reflection_probe_face(scene& scn,
     clear_reflection_probe_face(face_target);
 
     skipped_shadow_lights_ = 0;
-    run_pipeline_impl(face_target, scn, face_camera, rview, dt, params);
+    const culling_view culling{face_camera, layer_mask{layer_reserved::everything_layer}, rview};
+    run_pipeline_impl(face_target, scn, face_camera, rview, dt, params, culling);
 
     // The capture cube first: in Debug its borrow records clears, which must come before the copy's pass.
     const auto& capture_cube = probe_comp.acquire_capture_cube();
@@ -636,20 +632,16 @@ auto deferred::run_irradiance_pass(scene& scn, gfx::render_view& rview, const fe
     return result;
 }
 
-void deferred::run_direct_lighting_pass(scene& scn,
-                                        const camera& camera,
-                                        gfx::render_view& rview,
-                                        bool apply_shadows,
-                                        const feature_limits& limits,
-                                        delta_t dt)
+void deferred::run_direct_lighting_pass(const run_context& run)
 {
     APP_SCOPE_PERF("Rendering/Direct Lighting Pass");
 
+    const camera& camera = run.render_cam;
+    const feature_limits& limits = run.params.limits;
     const auto& proj = camera.get_projection();
-    const auto& camera_pos = camera.get_position();
 
-    const auto& gbuffer = rview.fbo_get("GBUFFER");
-    const auto& lbuffer = rview.fbo_get("LBUFFER");
+    const auto& gbuffer = run.rview.fbo_get("GBUFFER");
+    const auto& lbuffer = run.rview.fbo_get("LBUFFER");
 
     const auto buffer_size = lbuffer->get_size();
 
@@ -661,17 +653,16 @@ void deferred::run_direct_lighting_pass(scene& scn,
 
     light_submit_context context;
     context.view = pass.id;
-    context.cam = &camera;
+    context.run = &run;
     context.gbuffer = gbuffer;
     context.buffer_size = buffer_size;
-    context.pre_exposure = get_pre_exposure(rview);
+    context.pre_exposure = get_pre_exposure(run.rview);
     context.inv_view_proj_relative = camera.get_inverse_view_projection_relative();
     context.terrain_shadow = get_lit_terrain_sun_shadow();
-    // A camera's cascades hold the terrains (gather_terrain_shadow_casters); a probe capture's hold none.
-    context.cascades_hold_terrains = current_run_ != nullptr && current_run_->is_camera_run();
-    const auto sun = context.terrain_shadow != nullptr ? pipeline::find_scene_sun(scn, limits) : hpp::nullopt;
-    const auto viewer = current_run_->get_light_viewer();
-    scn.registry->view<transform_component, light_component, active_component>().each(
+    const auto sun = context.terrain_shadow != nullptr ? pipeline::find_scene_sun(run.scn, limits) : hpp::nullopt;
+    const auto viewer = run.get_light_viewer();
+    const bool apply_shadows = run.runs_shadow_step();
+    run.scn.registry->view<transform_component, light_component, active_component>().each(
         [&](auto e, auto&& transform_comp_ref, auto&& light_comp_ref, auto&& active)
         {
             if(!light_comp_ref.is_enabled())
@@ -698,7 +689,7 @@ void deferred::run_direct_lighting_pass(scene& scn,
                          is_sun,
                          context);
         });
-    submit_particle_lights(scn, context);
+    submit_particle_lights(context);
 
     bgfx::discard();
 }
@@ -710,18 +701,24 @@ void deferred::submit_light(const light& light,
                             bool is_sun,
                             const light_submit_context& context)
 {
-    const camera& camera = *context.cam;
+    const run_context& run = *context.run;
+    const camera& camera = run.render_cam;
     const auto& camera_pos = camera.get_position();
     const auto& light_position = world_transform.get_position();
     const auto& light_direction = world_transform.z_unit_axis();
     const math::bsphere reach = light.compute_world_bounds_sphere(light_position, light_direction);
     const bool is_directional = light.type == light_type::directional;
-    const auto rect = ANONYMOUS::is_light_needed(light, linear_color)
-                          ? ANONYMOUS::find_light_rect(camera, reach, is_directional, context.buffer_size)
-                          : hpp::nullopt;
-    if(!rect)
+    if(!ANONYMOUS::is_light_needed(light, linear_color) || !run.sees(reach))
     {
         stats_.culled_lights++;
+        return;
+    }
+    const auto rect = ANONYMOUS::find_light_rect(camera, reach, is_directional, context.buffer_size);
+    if(!rect)
+    {
+        // Nothing of it is in the image. The statistics count for the culling camera, which draws it when it is another.
+        auto& count = run.culls_for_render_camera() ? stats_.culled_lights : stats_.drawn_lights;
+        count++;
         return;
     }
 
@@ -751,8 +748,9 @@ void deferred::submit_light(const light& light,
 
     if(light.type == light_type::directional)
     {
-        // x: whether the light's cascades hold the terrains (fs_pbr_lighting.sh u_sun_cascades_hold_terrains).
-        float light_data[4] = {context.cascades_hold_terrains ? 1.0f : 0.0f, 0.0f, 0.0f, contact_shadow_distance};
+        // x: whether the light's cascades hold the terrains (fs_pbr_lighting.sh u_sun_cascades_hold_terrains): a camera
+        // run's do (gather_terrain_shadow_casters), a probe capture's hold none.
+        float light_data[4] = {run.is_camera_run() ? 1.0f : 0.0f, 0.0f, 0.0f, contact_shadow_distance};
 
         gfx::set_uniform(lprogram.u_light_direction, light_direction);
         gfx::set_uniform(lprogram.u_light_data, light_data);
@@ -838,26 +836,27 @@ void deferred::submit_light(const light& light,
     lprogram.program->end();
 }
 
-void deferred::submit_particle_lights(scene& scn, const light_submit_context& context)
+void deferred::submit_particle_lights(const light_submit_context& context)
 {
+    const run_context& run = *context.run;
     particle_lights_.clear();
     // Probes and captures leave particle lights out, as they do the particles: a passing flash is not baked.
-    if(!current_run_->is_camera_run() || context.cam == nullptr)
+    if(!run.is_camera_run())
     {
         return;
     }
     // Only emitters the views draw (billboards are marked by last frame's particle pass) light the scene.
-    scn.registry->view<particle_emitter_component, active_component>().each(
+    run.scn.registry->view<particle_emitter_component, active_component>().each(
         [&](auto e, auto&& emitter, auto&& active)
         {
             if(emitter.is_enabled() && emitter.get_light_count() > 0 && ps_soa::is_valid(emitter.get_emitter_handle()) &&
-               emitter.was_used_last_frame() && is_on_rendered_layer(*scn.registry, e, current_run_->render_mask))
+               emitter.was_used_last_frame() && is_on_rendered_layer(*run.scn.registry, e, run.culling.layers))
             {
                 ps_soa::collect_particle_lights(emitter.get_emitter_handle(), particle_lights_);
             }
         });
     // Lights that add nothing or reach nothing in view do not take a place in the budget.
-    const camera& view_camera = *context.cam;
+    const camera& culling_cam = run.culling.cam;
     std::erase_if(particle_lights_,
                   [&](const ps_soa::particle_light& particle)
                   {
@@ -867,7 +866,7 @@ void deferred::submit_particle_lights(scene& scn, const light_submit_context& co
                       }
                       const math::vec3 reach(particle.range);
                       const bool is_culled =
-                          !view_camera.test_aabb(math::bbox(particle.position - reach, particle.position + reach));
+                          !culling_cam.test_aabb(math::bbox(particle.position - reach, particle.position + reach));
                       stats_.culled_lights += is_culled ? 1 : 0;
                       return is_culled;
                   });
@@ -1519,8 +1518,8 @@ auto find_fog_sun(scene& scn,
     return sun;
 }
 
-/// The enabled fog volumes @p camera sees.
-auto gather_fog_volumes(scene& scn, const camera& camera) -> std::vector<fog_pass::fog_volume>
+/// The enabled fog volumes @p culling_cam sees.
+auto gather_fog_volumes(scene& scn, const camera& culling_cam) -> std::vector<fog_pass::fog_volume>
 {
     std::vector<fog_pass::fog_volume> volumes;
     scn.registry->view<transform_component, fog_volume_component, active_component>().each(
@@ -1532,7 +1531,7 @@ auto gather_fog_volumes(scene& scn, const camera& camera) -> std::vector<fog_pas
             }
             const auto& world = transform_comp.get_transform_global();
             const math::vec3& extents = volume_comp.settings.extents;
-            if(!camera.test_obb(math::bbox(-extents, extents), world))
+            if(!culling_cam.test_obb(math::bbox(-extents, extents), world))
             {
                 return;
             }
@@ -1541,8 +1540,9 @@ auto gather_fog_volumes(scene& scn, const camera& camera) -> std::vector<fog_pas
     return volumes;
 }
 
-/// The enabled point and spot lights that scatter in the fog @p eye looks through (volumetric intensity above 0).
-auto gather_fog_local_lights(scene& scn, const math::vec3& eye, bool use_shadow_maps)
+/// The enabled point and spot lights that scatter in the fog (volumetric intensity above 0), faded by their distance from
+/// @p viewer. With @p seen_in, only those that reach into it.
+auto gather_fog_local_lights(scene& scn, const math::vec3& viewer, const math::frustum* seen_in, bool use_shadow_maps)
     -> std::vector<fog_pass::local_light>
 {
     std::vector<fog_pass::local_light> lights;
@@ -1556,8 +1556,12 @@ auto gather_fog_local_lights(scene& scn, const math::vec3& eye, bool use_shadow_
                 return;
             }
             const auto world = light_component::get_light_frame(transform_comp.get_transform_global());
-            const float fade = light.compute_draw_fade(world.get_position(), eye);
+            const float fade = light.compute_draw_fade(world.get_position(), viewer);
             if(fade <= 0.0f)
+            {
+                return;
+            }
+            if(seen_in != nullptr && !seen_in->test_sphere(light.compute_world_bounds_sphere(world.get_position(), world.z_unit_axis())))
             {
                 return;
             }
@@ -1581,13 +1585,12 @@ auto gather_fog_local_lights(scene& scn, const math::vec3& eye, bool use_shadow_
 }
 } // namespace
 
-auto deferred::run_fog_pass(scene& scn,
-                            const camera& camera,
-                            gfx::render_view& rview,
-                            const gfx::frame_buffer::ptr& target,
-                            const run_params& rparams,
-                            bool use_shadow_maps) -> fog_pass::shader_params
+auto deferred::run_fog_pass(const run_context& run, const gfx::frame_buffer::ptr& target) -> fog_pass::shader_params
 {
+    const camera& camera = run.render_cam;
+    auto& rview = run.rview;
+    const run_params& rparams = run.params;
+    const bool use_shadow_maps = run.runs_shadow_step();
     // The fog integrates along rays from the camera's position, which an orthographic view does not have.
     if(!rparams.fill_fog_params || camera.get_projection_mode() != projection_mode::perspective)
     {
@@ -1602,19 +1605,21 @@ auto deferred::run_fog_pass(scene& scn,
     params.environment = rview.tex_find("IRRADIANCE_SH");
     params.pre_exposure = get_pre_exposure(rview);
     // The run's terrain map is of the same sun (pipeline::find_scene_sun under the same limits).
-    params.sun = find_fog_sun(scn, use_shadow_maps, rparams.limits, get_lit_terrain_sun_shadow());
+    params.sun = find_fog_sun(run.scn, use_shadow_maps, rparams.limits, get_lit_terrain_sun_shadow());
     // The same cloud shadow the directional light applies.
     const auto cloud_shadow = ANONYMOUS::make_cloud_shadow_uniforms(cloud_shadow_);
     params.clouds.map = cloud_shadow.is_applied ? cloud_shadow_.map : gfx::texture::ptr{};
     params.clouds.placement = cloud_shadow.placement;
     params.clouds.layer = cloud_shadow.layer;
     params.allows_volumetric = rparams.limits.volumetric_fog;
-    params.volumes = gather_fog_volumes(scn, camera);
+    params.volumes = gather_fog_volumes(run.scn, run.culling.cam);
     params.is_camera_cut = has_camera_cut(camera);
     params.gi = fog_gi_;
     if(params.config.volumetric && params.allows_volumetric)
     {
-        params.local_lights = gather_fog_local_lights(scn, camera.get_position(), use_shadow_maps);
+        // A light out of the image's own view reaches none of the froxels, which fill that view alone.
+        const auto* seen_in = run.culls_for_render_camera() ? nullptr : &run.culling.cam.get_frustum();
+        params.local_lights = gather_fog_local_lights(run.scn, run.culling.cam.get_position(), seen_in, use_shadow_maps);
         // The depth pyramid's views are made whenever the volumetric layer may run, so the views after them keep
         // their places whether or not the GI fog volume builds a pyramid this frame.
         const gfx::render_pass pyramid_generate("Fog/Hi-Z Farthest Generate");
@@ -1655,7 +1660,7 @@ auto deferred::find_farthest_depth(gfx::render_view& rview,
 {
     // The plants drawn after their pyramid only bring the depth nearer, so a cell behind its farthest depth is
     // behind the final depth too.
-    if(const auto* occlusion = find_foliage_occlusion())
+    if(const auto* occlusion = find_foliage_occlusion(rview))
     {
         return occlusion->pyramid;
     }

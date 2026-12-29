@@ -20,6 +20,8 @@ requirements, its debug view and its stats.
    `pipeline.cpp`).
 2. Decide which runs it: camera runs only (`run_context::is_camera_run()`), or reflection probe captures too
    (each captured face is a nested run with `pflags` built from 0 and no post stack).
+   A pass that leaves things out of the view asks the culling camera, one that draws them the render camera
+   ([SKILL.md](SKILL.md), "A run has two cameras").
 3. Enable it by presence, as the others: a `fill_<pass>_params` callback in `pipeline::run_params`
    (`engine/engine/rendering/pipeline/pipeline.h`) filled by `pipeline::create_run_params`. A new
    `deferred::pipeline_steps` bit only for a step callers switch per run, with a `run_context` accessor beside

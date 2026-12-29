@@ -214,6 +214,7 @@ void particle_gpu::init(rtti::context& ctx)
     u_view0_ = bgfx::createUniform("u_particle_view0", bgfx::UniformType::Vec4);
     u_view1_ = bgfx::createUniform("u_particle_view1", bgfx::UniformType::Vec4);
     u_view2_ = bgfx::createUniform("u_particle_view2", bgfx::UniformType::Vec4);
+    u_draw_distance_eye_ = bgfx::createUniform("u_particle_draw_distance_eye", bgfx::UniformType::Vec4);
     u_frustum_ = bgfx::createUniform("u_particle_frustum", bgfx::UniformType::Vec4, 6);
     u_sort_ = bgfx::createUniform("u_particle_sort", bgfx::UniformType::Vec4);
     u_args_ = bgfx::createUniform("u_particle_args", bgfx::UniformType::Vec4);
@@ -332,6 +333,7 @@ void particle_gpu::shutdown()
     destroy_handle(u_view0_);
     destroy_handle(u_view1_);
     destroy_handle(u_view2_);
+    destroy_handle(u_draw_distance_eye_);
     destroy_handle(u_frustum_);
     destroy_handle(u_sort_);
     destroy_handle(u_args_);
@@ -1018,6 +1020,7 @@ auto particle_gpu::dispatch_view(bgfx::ViewId view,
                                  const std::vector<view_task>& tasks,
                                  std::vector<view_batch>& batches,
                                  const math::vec3& eye,
+                                 const math::vec3& draw_distance_eye,
                                  const math::vec3& forward,
                                  float camera_speed,
                                  const std::array<math::vec4, 6>& frustum_planes) -> view_dispatch_stats
@@ -1133,6 +1136,8 @@ auto particle_gpu::dispatch_view(bgfx::ViewId view,
         bgfx::setUniform(u_view0_, view0);
         bgfx::setUniform(u_view1_, view1);
         bgfx::setUniform(u_view2_, view2);
+        const math::vec4 distance_eye(draw_distance_eye, 0.0f);
+        bgfx::setUniform(u_draw_distance_eye_, &distance_eye);
         bgfx::setUniform(u_frustum_, frustum_planes.data(), 6);
         records_.bind_compute(0, bgfx::Access::Read);
         static_table_.bind_compute(1, bgfx::Access::Read);

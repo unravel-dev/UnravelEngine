@@ -31,6 +31,8 @@ uniform vec4 u_particle_view1;
 /// x = first padding slot (the sorted region's size), y = padding slots, z = bits the sort key keeps for
 /// the distance (32 - batch bits), w = the camera's speed (m/s; stretched particles stretch against it).
 uniform vec4 u_particle_view2;
+/// xyz = where Max Draw Distance is measured from: the camera the view is culled for.
+uniform vec4 u_particle_draw_distance_eye;
 /// The view frustum's planes (outward normals): a point is outside where dot(plane.xyz, p) + plane.w > 0.
 uniform vec4 u_particle_frustum[6];
 
@@ -122,7 +124,7 @@ void main()
 	{
 		float radius = particle_cull_radius(record, state) + particle_camera_stretch_reach(record, state, u_particle_view2.w);
 		is_visible = is_inside_frustum(state.position, radius) &&
-		             particle_is_within_draw_distance(record, state, radius, u_particle_view0.xyz);
+		             particle_is_within_draw_distance(record, state, radius, u_particle_draw_distance_eye.xyz);
 	}
 	if(sort_kind == PARTICLE_SORT_KIND_APPEND)
 	{

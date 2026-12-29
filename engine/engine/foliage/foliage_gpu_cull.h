@@ -37,19 +37,23 @@ struct foliage_gpu_drawn
 };
 
 /**
- * @brief Where a GPU cull's counters, records and draw arguments lie in its buffers: the first pass's, then, with
- * occlusion, the second pass's after them (cs_foliage_occlusion.eshader's revealed variant).
+ * @brief Where a GPU cull's counters, records and draw arguments lie in its buffers: the first pass's, then the second
+ * pass's after them (cs_foliage_occlusion.eshader's revealed variant).
  *
  * Counters: one a key, the plants drawn and the triangles they make, then with occlusion one a key of the second pass and
- * the plants the first put aside. Records: the runs' (foliage_gpu_cull_plan::record_count), then as many for the second pass, whose runs lie as
- * the first's do. Arguments: one a draw, then one a draw of the second pass and the second pass's dispatch.
+ * the plants the first put aside. Records: the runs' (foliage_gpu_cull_plan::record_count), then as many for the second
+ * pass, whose runs lie as the first's do. Arguments: one a draw, then one a draw of the second pass and the second pass's
+ * dispatch.
  */
 struct foliage_gpu_cull_layout
 {
     uint32_t key_count = 0;
     uint32_t record_count = 0;
     uint32_t draw_count = 0;
+    /// Whether the first pass puts the plants aside that the depth of the last frame hides.
     bool has_occlusion = false;
+    /// Whether those wait for a second pass (foliage_gpu_culler::dispatch_revealed). Without it they stay hidden.
+    bool has_second_pass = false;
 
     /// The counter the plants drawn by both passes add up in; the triangles they make add up in the next
     /// (cs_foliage_draw_args.eshader).
@@ -78,7 +82,7 @@ struct foliage_gpu_cull_layout
     }
     constexpr auto get_record_capacity() const -> uint32_t
     {
-        return has_occlusion ? 2 * record_count : record_count;
+        return has_second_pass ? 2 * record_count : record_count;
     }
     /// The argument of the second pass's first draw.
     constexpr auto get_revealed_draw_base() const -> uint32_t
@@ -92,7 +96,7 @@ struct foliage_gpu_cull_layout
     }
     constexpr auto get_args_capacity() const -> uint32_t
     {
-        return has_occlusion ? 2 * draw_count + 1 : draw_count;
+        return has_second_pass ? 2 * draw_count + 1 : draw_count;
     }
 };
 
@@ -104,6 +108,8 @@ struct foliage_occlusion
     /// The view-projection of offsets from @ref eye the depth was drawn with.
     math::mat4 view_proj{1.0f};
     math::vec3 eye{0.0f};
+    /// The render frame it was drawn in.
+    uint64_t frame = 0;
 };
 
 /**
@@ -117,9 +123,10 @@ struct foliage_occlusion
  * would both read the last.
  *
  * A camera's cull can test occlusion (render_feature::foliage_occlusion): the first pass tests against the pyramid of
- * the view's last frame and puts the plants it hides aside; once the view's opaque surfaces are drawn, dispatch_revealed
- * tests those against the pyramid of this frame's depth and turns the ones it does not hide into the arguments of the
- * second pass's draws, the twins the first pass's draws submitted into a later view (foliage_indirect_call).
+ * the view's last frame and puts the plants it hides aside. Where a second pass follows, dispatch_revealed tests those,
+ * once the view's opaque surfaces are drawn, against the pyramid of this frame's depth and turns the ones it does not
+ * hide into the arguments of the second pass's draws, the twins the first pass's draws submitted into a later view
+ * (foliage_indirect_call).
  */
 class ENGINE_EXPORT foliage_gpu_culler
 {
@@ -168,6 +175,8 @@ public:
         bool counts_drawn = false;
         /// The pyramid of the view's last frame a camera's first pass tests against, or null for none.
         const foliage_occlusion* occlusion = nullptr;
+        /// Whether a second pass (dispatch_revealed) can follow a first that tests occlusion.
+        bool has_second_pass = false;
     };
 
     foliage_gpu_culler();
@@ -188,7 +197,8 @@ public:
     /**
      * @brief Takes a set of buffers for one use this frame, fills it with @p plan and @p draws (make_foliage_gpu_draws)
      * and dispatches the clear, cull and draw-argument kernels into view @p view_id for @p draw seen from @p view. With
-     * @p view's occlusion (and can_test_occlusion), the cull is the first of two passes (dispatch_revealed).
+     * @p view's occlusion (and can_test_occlusion), the cull puts the plants it hides aside, for a second pass where one
+     * follows (foliage_gpu_cull_layout::has_second_pass).
      * @return The buffers the draws bind, or null when nothing was dispatched (no record or no draw).
      */
     auto dispatch(uint16_t view_id,
@@ -198,10 +208,10 @@ public:
                   const cull_view& view) -> const buffers*;
 
     /**
-     * @brief The second pass of a cull @p set dispatched with occlusion: tests the plants its first pass put aside
-     * against @p occlusion, this frame's pyramid (null: none was built, and every plant put aside is drawn), and writes
-     * the arguments of the second pass's draws, into view @p view_id, which must run after the pyramid is built and
-     * before those draws. @p draw, @p plan and @p view are what @p set was dispatched with. Until it runs, the second
+     * @brief The second pass of a cull whose layout has one: tests the plants its first pass put aside against
+     * @p occlusion, this frame's pyramid (null: none was built, and every plant put aside is drawn), and writes the
+     * arguments of the second pass's draws, into view @p view_id, which must run after the pyramid is built and before
+     * those draws. @p draw, @p plan and @p view are what @p set was dispatched with. Until it runs, the second
      * pass's draws draw nothing, so it must run for every such set in the frame of its first pass.
      */
     void dispatch_revealed(uint16_t view_id,

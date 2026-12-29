@@ -253,19 +253,23 @@ void deferred::collect_terrain(const run_context& run)
     terrain_renderer_.set_wanted(true);
     terrain_seen_frame_ = frame;
     APP_SCOPE_PERF("Rendering/Terrain/Select");
+    const camera& culling_cam = run.culling.cam;
     registry.view<terrain_component, active_component>().each(
         [&](auto entity, auto&& terrain, auto&& /*active*/)
         {
-            if(!terrain.get_data() || !pipeline::is_on_rendered_layer(registry, entity, run.render_mask))
+            if(!terrain.get_data() || !pipeline::is_on_rendered_layer(registry, entity, run.culling.layers))
             {
                 return;
             }
-            if(!run.cam.test_aabb(terrain.get_world_bounds()))
+            if(!culling_cam.test_aabb(terrain.get_world_bounds()))
             {
                 return;
             }
             auto& draw = acquire_terrain_draw(terrain_draws_, terrain_draw_count_, terrain);
-            terrain_renderer_.select(draw, run.cam.get_position(), &run.cam.get_frustum(), terrain_renderer::get_project_error_allowance(run.cam));
+            terrain_renderer_.select(draw,
+                                     culling_cam.get_position(),
+                                     &culling_cam.get_frustum(),
+                                     terrain_renderer::get_project_error_allowance(culling_cam));
             // Only a material with Terrain Layers reads the layers: no other makes their arrays.
             const auto* graph = draw.surface ? get_terrain_graph(*draw.surface) : nullptr;
             if(graph != nullptr && graph->uses_terrain_layers())
@@ -319,17 +323,18 @@ void deferred::render_foliage_ground(const run_context& run)
     {
         return;
     }
-    const float reach = get_foliage_ground_reach(run.cam);
+    const float reach = get_foliage_ground_reach(run.culling.cam);
     if(!(reach > 0.0f))
     {
         return;
     }
     APP_SCOPE_PERF("Rendering/Foliage/Ground Map");
-    // Centred on the camera, on whole texels, so the map does not crawl under the plants as the camera moves.
+    // Centred on the camera the plants are culled for, on whole texels, so the map does not crawl under the plants as the
+    // camera moves.
     const float size = get_foliage_ground_size(reach);
     const float texel = size / float(FOLIAGE_GROUND_TEXELS);
-    const math::vec3 camera_position = run.cam.get_position();
-    const math::vec2 centre(std::round(camera_position.x / texel) * texel, std::round(camera_position.z / texel) * texel);
+    const math::vec3 culling_eye = run.culling.cam.get_position();
+    const math::vec2 centre(std::round(culling_eye.x / texel) * texel, std::round(culling_eye.z / texel) * texel);
     const math::vec2 low = centre - math::vec2(size * 0.5f);
     const math::vec2 high = centre + math::vec2(size * 0.5f);
 
@@ -340,7 +345,7 @@ void deferred::render_foliage_ground(const run_context& run)
     registry.view<terrain_component, active_component>().each(
         [&](auto entity, auto&& terrain, auto&& /*active*/)
         {
-            if(!terrain.get_data() || !pipeline::is_on_rendered_layer(registry, entity, run.render_mask))
+            if(!terrain.get_data() || !pipeline::is_on_rendered_layer(registry, entity, run.culling.layers))
             {
                 return;
             }
@@ -372,8 +377,11 @@ void deferred::render_foliage_ground(const run_context& run)
     {
         const auto& terrain = registry.get<terrain_component>(entity);
         auto& draw = acquire_terrain_draw(terrain_ground_draws_, terrain_ground_draw_count_, terrain);
-        // The camera's levels of detail, so the map shows the ground the view draws.
-        terrain_renderer_.select(draw, camera_position, &ground_camera.get_frustum(), terrain_renderer::get_project_error_allowance(run.cam));
+        // The view's levels of detail, so the map shows the ground it draws.
+        terrain_renderer_.select(draw,
+                                 culling_eye,
+                                 &ground_camera.get_frustum(),
+                                 terrain_renderer::get_project_error_allowance(run.culling.cam));
         const auto* graph = draw.surface ? get_terrain_graph(*draw.surface) : nullptr;
         if(graph != nullptr && graph->uses_terrain_layers())
         {
@@ -388,7 +396,8 @@ void deferred::render_foliage_ground(const run_context& run)
     capture_pass.clear(BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x00000000, gfx::camera_far_depth, 0);
     ground_camera.set_pass_view_proj(capture_pass, ground_camera.get_projection());
     geom_program& prog = geom_program_;
-    const auto clip_planes = pipeline::get_material_clip_planes(run.cam);
+    const math::vec3 camera_position = run.render_cam.get_position();
+    const auto clip_planes = pipeline::get_material_clip_planes(run.render_cam);
     const auto lod_params = math::vec3{0.0f, -1.0f, 1.0f};
     const auto set_values = [&](const graph_material* graph)
     {
@@ -481,7 +490,7 @@ void deferred::bind_terrain_blend()
     auto& registry = *current_run_->scn.registry;
     const uint32_t frame = gfx::get_render_frame();
     // The terrain under the mesh being drawn, else under the camera.
-    const math::vec3 at = terrain_blend_point_ ? *terrain_blend_point_ : current_run_->cam.get_position();
+    const math::vec3 at = terrain_blend_point_ ? *terrain_blend_point_ : current_run_->render_cam.get_position();
     const terrain_component* chosen = terrain_system::find_terrain_near(registry, at);
     const bool is_stale = terrain_blend_registry_ != &registry || terrain_blend_frame_ != frame || terrain_blend_terrain_ != chosen;
     if(is_stale)
@@ -558,7 +567,7 @@ void deferred::update_terrain_sun_shadow(const run_context& run)
     // The run's lighting reads the map when it draws shadows and every terrain that casts into it: a view that leaves
     // one out takes its shadow from the cascades alone, which leave it out too. Its GI cards and the debug view read the
     // map whatever it draws.
-    const bool is_lit = run.runs_shadow_step() && are_casters_rendered(*run.scn.registry, run.render_mask);
+    const bool is_lit = run.runs_shadow_step() && are_casters_rendered(*run.scn.registry, run.culling.layers);
     if(!has_terrain_sun_shadow_reader(run, is_lit))
     {
         return;
@@ -600,18 +609,18 @@ void deferred::gather_terrain_shadow_casters(const run_context& run)
         return;
     }
     APP_SCOPE_PERF("Rendering/Terrain/Shadow Select");
-    const math::vec3 camera_position = run.cam.get_position();
+    const camera& culling_cam = run.culling.cam;
     // Every draw first, then the casters that point into the list: it does not grow while they hold it.
     registry.view<terrain_component, active_component>().each(
         [&](auto entity, auto&& terrain, auto&& /*active*/)
         {
-            if(!terrain.casts_shadows || !terrain.get_data() || !pipeline::is_on_rendered_layer(registry, entity, run.render_mask))
+            if(!terrain.casts_shadows || !terrain.get_data() || !pipeline::is_on_rendered_layer(registry, entity, run.culling.layers))
             {
                 return;
             }
             auto& draw = acquire_terrain_draw(terrain_shadow_draws_, terrain_shadow_draw_count_, terrain);
             // The camera's patches, wherever the light looks from: the shadow matches the ground the camera sees.
-            terrain_renderer_.select(draw, camera_position, nullptr, terrain_renderer::get_project_error_allowance(run.cam));
+            terrain_renderer_.select(draw, culling_cam.get_position(), nullptr, terrain_renderer::get_project_error_allowance(culling_cam));
         });
     for(size_t index = 0; index < terrain_shadow_draw_count_; ++index)
     {

@@ -52,6 +52,12 @@ Orbit, Radial and Converge To Point warp the particle's own closed-form path (`a
 - Kill ends a particle at its contact without cutting its life earlier: a life that changes mid-flight moves every
   curve that reads it.
 
+## Culling and Max Draw Distance
+
+- Emitters, particles and the Max Draw Distance fade are culled from `render_view_params::draw_distance_eye` (the culling
+  camera), and sorted and turned to `eye` (the drawing camera). In `particle_vertex.sh` positions are offsets from the
+  drawing camera: take the other eye through `worldToViewOffset`.
+
 ## Collisions with Scene Surfaces
 
 - They are rewritten on the GPU alone (`cs_particle_collide.eshader`, one dispatch per camera view from

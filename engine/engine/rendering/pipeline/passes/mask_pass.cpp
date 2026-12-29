@@ -51,6 +51,7 @@ auto mask_pass::get_program(bool is_skinned, bool is_visible_only) -> mask_progr
 
 auto mask_pass::run(gfx::render_view& rview,
                     const camera& cam,
+                    const rendering::culling_view& culling,
                     hpp::span<const rendering::visibility_data> models,
                     const value_function& value_of,
                     const run_params& params) -> gfx::frame_buffer::ptr
@@ -130,8 +131,8 @@ auto mask_pass::run(gfx::render_view& rview,
                    model_comp->get_skinning_transforms(),
                    element.lod_data.current_lod_index,
                    callbacks,
-                   nullptr,
-                   nullptr,
+                   &culling.cam.get_frustum(),
+                   &culling.cam,
                    model_comp->get_submit_extras());
     }
     bgfx::discard();

@@ -2046,7 +2046,9 @@ auto model_component::update_view_lod(const camera& cam, uint64_t frame, float d
     constexpr uint64_t MAX_FRAMES_OUT_OF_VIEW = 8;
     auto& state = get_view_lod_state(cam, frame);
     const bool was_in_view = state.last_drawn_frame && frame - *state.last_drawn_frame <= MAX_FRAMES_OUT_OF_VIEW;
-    if(!get_drawn_model().calculate_lod_data(state.data, world_bounds_, cam, dt, was_in_view))
+    // Another run of the frame may have culled for the camera already, which took the fade as far as this frame does.
+    const float fade_dt = state.last_drawn_frame == frame ? 0.0f : dt;
+    if(!get_drawn_model().calculate_lod_data(state.data, world_bounds_, cam, fade_dt, was_in_view))
     {
         return nullptr;
     }

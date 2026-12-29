@@ -178,13 +178,16 @@ void create_particle_light_fallbacks(std::shared_ptr<gfx::texture>& no_sky, std:
 }
 
 /// The sky, the strongest directional light (with its shadow when @p use_shadow_maps) and every point / spot
-/// light, as lit particles read them: each light as @p limits render it, so the maps and their reader agree. The
-/// passes that read them draw around @p origin.
+/// light, as lit particles read them: each light as @p limits render it, so the maps and their reader agree, faded
+/// by its distance from @p viewer. With @p seen_in, only the local lights that reach into it. The passes that read them
+/// draw around @p origin.
 auto gather_particle_lighting(scene& scn,
                               gfx::render_view& rview,
                               float pre_exposure,
                               bool use_shadow_maps,
                               const feature_limits& limits,
+                              const math::vec3& viewer,
+                              const math::frustum* seen_in,
                               const math::vec3& origin) -> particle_scene_lighting
 {
     particle_scene_lighting lighting;
@@ -217,8 +220,12 @@ auto gather_particle_lighting(scene& scn,
                 return;
             }
             const auto world = light_component::get_light_frame(transform_comp.get_transform_global());
-            light.fade_for_camera(world.get_position(), origin);
+            light.fade_for_camera(world.get_position(), viewer);
             if(light.intensity <= 0.0f)
+            {
+                return;
+            }
+            if(seen_in != nullptr && !seen_in->test_sphere(light.compute_world_bounds_sphere(world.get_position(), world.z_unit_axis())))
             {
                 return;
             }
@@ -659,7 +666,7 @@ void reset_particle_stats(pipeline_stats& stats)
     stats.gi_lit_particle_emitters = 0;
 }
 
-/// What a view makes of an emitter's sprites, trails and ribbons, before the view's particle budget.
+/// What a culling view makes of an emitter's sprites, trails and ribbons, before the view's particle budget.
 struct particle_emitter_view
 {
     /// Its bounds, with its particles' stretch against the camera, are in the frustum.
@@ -700,26 +707,27 @@ auto view_particle_emitter(const particle_emitter_component& emitter,
 }
 
 /**
- * @brief The quad emitters the view draws, by the draw key: enabled, on a rendered layer, in the frustum (their
- * stretch against the camera included), within their max draw distance, large enough on screen and within the budget.
+ * @brief The quad emitters @p culling draws, by the draw key, sorted by their distance from @p eye: enabled, on a
+ * rendered layer, in the frustum (their stretch against the camera, over the frame of @p dt, included), within their
+ * max draw distance, large enough on screen and within the budget.
  * Mesh emitters only count (the scene's geometry draws them). Every drawn or in-view emitter is marked rendered
  * (renderer-based culling keeps it running).
  */
 auto gather_particle_emitters(scene& scn,
-                              const camera& camera,
-                              float camera_speed,
-                              const layer_mask& render_mask,
+                              const math::vec3& eye,
+                              const culling_view& culling,
+                              delta_t dt,
                               pipeline_stats& stats) -> particle_draw_keys
 {
     APP_SCOPE_PERF("Rendering/Particle Pass/Cull Emitters");
-    const auto eye = camera.get_position();
+    const float camera_speed = math::length(get_camera_velocity(culling.cam, dt));
     const ps_soa::particle_quality& quality = ps_soa::get_quality();
     const auto frame = uint64_t(gfx::get_render_frame());
     particle_draw_keys emitters;
     scn.registry->view<transform_component, particle_emitter_component, active_component>().each(
         [&](auto e, auto&& /*transform_comp*/, auto&& emitter, auto&& /*active*/)
         {
-            if(!emitter.is_enabled() || !pipeline::is_on_rendered_layer(*scn.registry, e, render_mask))
+            if(!emitter.is_enabled() || !pipeline::is_on_rendered_layer(*scn.registry, e, culling.layers))
             {
                 return;
             }
@@ -728,14 +736,14 @@ auto gather_particle_emitters(scene& scn,
             if(emitter.get_render_mode() == ps_soa::render_mode::mesh)
             {
                 // Mesh particles are drawn with the scene's geometry (the deferred pipeline).
-                if(emitter.is_mesh_render() && camera.test_aabb(emitter.get_mesh_bounds()))
+                if(emitter.is_mesh_render() && culling.cam.test_aabb(emitter.get_mesh_bounds()))
                 {
                     stats.drawn_particle_emitters++;
                     stats.drawn_particles += particle_count;
                 }
                 return;
             }
-            const particle_emitter_view view = view_particle_emitter(emitter, camera, camera_speed, quality);
+            const particle_emitter_view view = view_particle_emitter(emitter, culling.cam, camera_speed, quality);
             if(!view.is_in_view)
             {
                 return;
@@ -1030,9 +1038,8 @@ auto is_model_in_view(const model_cull_record& record, const camera& cam) -> boo
 } // namespace
 
 void pipeline::gather_visible_models(scene& scn,
-                                     const camera& cam,
+                                     const culling_view& culling,
                                      visibility_flags query,
-                                     const layer_mask& render_mask,
                                      delta_t dt,
                                      const std::function<void(entt::handle entity, uint32_t slot, const lod_data& lod_data)>& on_visible,
                                      pipeline_stats* counts)
@@ -1041,6 +1048,7 @@ void pipeline::gather_visible_models(scene& scn,
     static const std::string thread_name = "Rendering/Cull Models Thread";
     const auto& records = model_render_records::get_current(*scn.registry);
     const uint32_t slot_count = records.get_slot_count();
+    const camera& cam = culling.cam;
     // Resolves what the camera caches at its first use (the projection with it), which the tasks may not do.
     cam.get_frustum();
     const uint64_t frame = gfx::get_render_frame();
@@ -1054,7 +1062,7 @@ void pipeline::gather_visible_models(scene& scn,
                              [&](uint32_t slot)
                              {
                                  const auto* record = records.find(slot);
-                                 if(record == nullptr || !is_queried_model(*record, query, render_mask) ||
+                                 if(record == nullptr || !is_queried_model(*record, query, culling.layers) ||
                                     !is_model_in_view(*record, cam))
                                  {
                                      return;
@@ -1075,14 +1083,13 @@ void pipeline::gather_visible_models(scene& scn,
     }
     if(counts != nullptr)
     {
-        count_culled_models(records, cam, query, render_mask, *counts);
+        count_culled_models(records, culling, query, *counts);
     }
 }
 
 void pipeline::count_culled_models(const model_render_records& records,
-                                   const camera& cam,
+                                   const culling_view& culling,
                                    visibility_flags query,
-                                   const layer_mask& render_mask,
                                    pipeline_stats& counts) const
 {
     APP_SCOPE_PERF("Rendering/Count Culled Models");
@@ -1096,9 +1103,9 @@ void pipeline::count_culled_models(const model_render_records& records,
         submesh_counts submeshes;
         if(const auto* lods = cull_lods_[slot]; lods != nullptr)
         {
-            submeshes = records.count_submeshes(slot, lods->current_lod_index, &cam);
+            submeshes = records.count_submeshes(slot, lods->current_lod_index, &culling.cam);
         }
-        else if(const auto* record = records.find(slot); record != nullptr && is_queried_model(*record, query, render_mask))
+        else if(const auto* record = records.find(slot); record != nullptr && is_queried_model(*record, query, culling.layers))
         {
             submeshes = records.count_submeshes(slot, 0, nullptr);
         }
@@ -1483,9 +1490,9 @@ void pipeline::apply_transparent_background(run_params& params)
 
 void pipeline::run_ui_pass(scene& scn,
                            const camera& camera,
+                           const culling_view& culling,
                            gfx::render_view& rview,
-                           const gfx::frame_buffer::ptr& output,
-                           const layer_mask& render_mask)
+                           const gfx::frame_buffer::ptr& output)
 {
     APP_SCOPE_PERF("Rendering/3D Text Pass");
 
@@ -1552,14 +1559,14 @@ void pipeline::run_ui_pass(scene& scn,
                 {
                     return;
                 }
-                if(!is_on_rendered_layer(*scn.registry, e, render_mask))
+                if(!is_on_rendered_layer(*scn.registry, e, culling.layers))
                 {
                     return;
                 }
 
                 const auto& world_transform = transform_comp.get_transform_global();
                 auto bbox = ui_comp.get_bounds();
-                if(!camera.test_obb(bbox, world_transform))
+                if(!culling.cam.test_obb(bbox, world_transform))
                 {
                     return;
                 }
@@ -1626,14 +1633,14 @@ void pipeline::run_ui_pass(scene& scn,
     scn.registry->view<transform_component, text_component, active_component>().each(
         [&](auto e, auto&& transform_comp, auto&& text_comp, auto&& active)
         {
-            if(!is_on_rendered_layer(*scn.registry, e, render_mask))
+            if(!is_on_rendered_layer(*scn.registry, e, culling.layers))
             {
                 return;
             }
             const auto& world_transform = transform_comp.get_transform_global();
             auto bbox = text_comp.get_bounds();
 
-            if(!camera.test_obb(bbox, world_transform))
+            if(!culling.cam.test_obb(bbox, world_transform))
             {
                 return;
             }
@@ -1705,6 +1712,7 @@ auto pipeline::get_particle_screen_size(const camera& camera, const math::bbox& 
 
 auto pipeline::run_particle_pass(scene& scn,
                                  const camera& camera,
+                                 const culling_view& culling,
                                  gfx::render_view& rview,
                                  const gfx::frame_buffer::ptr& output,
                                  const pre_exposure_state& pre_exposure,
@@ -1714,7 +1722,6 @@ auto pipeline::run_particle_pass(scene& scn,
                                  delta_t dt,
                                  const fog_pass::shader_params& fog,
                                  const feature_limits& limits,
-                                 layer_mask render_mask,
                                  const translucent_mesh_list* meshes,
                                  bool include_particles) -> gfx::texture::ptr
 {
@@ -1728,7 +1735,6 @@ auto pipeline::run_particle_pass(scene& scn,
                                      ? acquire_particle_overdraw_target(rview, lbuffer_depth)
                                      : gfx::frame_buffer::ptr{};
     const math::vec3 camera_velocity = get_camera_velocity(camera, dt);
-    const float camera_speed = math::length(camera_velocity);
 
     // Particles and see-through meshes draw with their own materials. Before the pass is set up there is neither.
     const bool is_set_up = particle_overdraw_program_ != nullptr;
@@ -1738,7 +1744,7 @@ auto pipeline::run_particle_pass(scene& scn,
         particle_material_programs_.release_unused();
         const auto cam_pos = camera.get_position();
         particle_draw_keys particle_emitters = include_particles
-                                                   ? gather_particle_emitters(scn, camera, camera_speed, render_mask, stats_)
+                                                   ? gather_particle_emitters(scn, cam_pos, culling, dt, stats_)
                                                    : particle_draw_keys{};
         {
             APP_SCOPE_PERF("Rendering/Particle Pass/Sort Emitters");
@@ -1771,9 +1777,10 @@ auto pipeline::run_particle_pass(scene& scn,
                 forward_has_reactive_target_ = has_reactive_target;
                 params.view_matrix = &camera.get_view()[0][0];
                 params.eye = cam_pos;
+                params.draw_distance_eye = culling.cam.get_position();
                 params.camera_velocity = camera_velocity;
                 params.forward = camera.get_view_inverse().z_unit_axis();
-                const auto& planes = camera.get_frustum().planes;
+                const auto& planes = culling.cam.get_frustum().planes;
                 for(size_t i = 0; i < planes.size(); ++i)
                 {
                     params.frustum_planes[i] = planes[i].data;
@@ -1804,8 +1811,17 @@ auto pipeline::run_particle_pass(scene& scn,
                 const bool has_lit_particles = has_lit_batches;
                 if(has_lit_particles || has_meshes)
                 {
+                    // What the run's own camera sees no light reaches that this camera does not see.
+                    const auto* seen_in = &culling.cam == &camera ? nullptr : &culling.cam.get_frustum();
                     forward_lighting_ = std::make_shared<particle_scene_lighting>(
-                        gather_particle_lighting(scn, rview, pre_exposure_values[0], use_shadow_maps, limits, camera.get_position()));
+                        gather_particle_lighting(scn,
+                                                 rview,
+                                                 pre_exposure_values[0],
+                                                 use_shadow_maps,
+                                                 limits,
+                                                 culling.cam.get_position(),
+                                                 seen_in,
+                                                 camera.get_position()));
                     forward_fog_ = &fog;
                     forward_pre_exposure_ = params.pre_exposure;
                     forward_environment_ = pre_exposure.gpu_texture;
@@ -2330,18 +2346,17 @@ auto pipeline::can_light_particles_with_gi(const particle_emitter_component& emi
 }
 
 void pipeline::collect_particle_gi_emitters(scene& scn,
-                                            const camera& camera,
+                                            const culling_view& culling,
                                             delta_t dt,
-                                            const layer_mask& render_mask,
                                             std::vector<particle_gi_emitter>& emitters)
 {
     emitters.clear();
-    const float camera_speed = math::length(get_camera_velocity(camera, dt));
+    const float camera_speed = math::length(get_camera_velocity(culling.cam, dt));
     const ps_soa::particle_quality& quality = ps_soa::get_quality();
     scn.registry->view<transform_component, particle_emitter_component, active_component>().each(
         [&](auto e, auto&& /*transform_comp*/, auto&& emitter, auto&& /*active*/)
         {
-            if(!emitter.is_enabled() || !is_on_rendered_layer(*scn.registry, e, render_mask) || !can_light_particles_with_gi(emitter))
+            if(!emitter.is_enabled() || !is_on_rendered_layer(*scn.registry, e, culling.layers) || !can_light_particles_with_gi(emitter))
             {
                 return;
             }
@@ -2352,7 +2367,7 @@ void pipeline::collect_particle_gi_emitters(scene& scn,
             }
             // The emitters the particle pass draws (gather_particle_emitters), before its particle budget: one the
             // budget leaves out this frame keeps its probes for the frame it fits again.
-            if(!view_particle_emitter(emitter, camera, camera_speed, quality).is_drawn)
+            if(!view_particle_emitter(emitter, culling.cam, camera_speed, quality).is_drawn)
             {
                 return;
             }

@@ -148,11 +148,13 @@ public:
     /**
      * @brief Culls and sorts @p tasks into this view's list (GPU path): fills @p batches' first entries
      * and writes their draw arguments. Sorted batches come first in @p batches' list order.
+     * @p eye sorts the particles, and Max Draw Distance is measured from @p draw_distance_eye.
      */
     auto dispatch_view(bgfx::ViewId view,
                        const std::vector<view_task>& tasks,
                        std::vector<view_batch>& batches,
                        const math::vec3& eye,
+                       const math::vec3& draw_distance_eye,
                        const math::vec3& forward,
                        float camera_speed,
                        const std::array<math::vec4, 6>& frustum_planes) -> view_dispatch_stats;
@@ -331,6 +333,7 @@ private:
     bgfx::UniformHandle u_view0_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_view1_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_view2_ = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle u_draw_distance_eye_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_frustum_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_sort_ = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_args_ = BGFX_INVALID_HANDLE;

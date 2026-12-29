@@ -1,5 +1,8 @@
 #include "picking_manager.h"
 #include "thumbnail_manager.h"
+#include <editor/hub/hub.h>
+#include <editor/hub/panels/panel.h>
+#include <editor/hub/panels/scene_panel/scene_panel.h>
 
 #include <graphics/debugdraw.h>
 #include <graphics/render_pass.h>
@@ -530,6 +533,8 @@ void picking_manager::on_frame_pick(rtti::context& ctx, delta_t dt)
     {
         const auto& pick_camera = *pick_camera_;
         const auto& original_camera = *original_camera_;
+        // The pick draws the levels of detail the view shows: those of the camera it is culled for.
+        const auto& lod_camera = *ctx.get_cached<hub>().get_panels().get_scene_panel().get_culling_camera();
 
         const auto& pick_view = pick_camera.get_view();
         const auto& pick_proj = pick_camera.get_projection();
@@ -557,7 +562,7 @@ void picking_manager::on_frame_pick(rtti::context& ctx, delta_t dt)
 
                 const auto& world_transform = transform_comp.get_transform_global();
 
-                auto& current_lod_data = model_comp.get_lod_data_for_camera(original_camera, gfx::get_render_frame());
+                auto& current_lod_data = model_comp.get_lod_data_for_camera(lod_camera, gfx::get_render_frame());
 
                 // Test against the pose-aware world AABB (tracks node/bone animation),
                 // never the bind-pose mesh bounds.
@@ -631,7 +636,7 @@ void picking_manager::on_frame_pick(rtti::context& ctx, delta_t dt)
                 anything_picked |= pick_dynamic_renderers(target_scene->create_handle(e), original_camera, pick_camera, pass.id);
             });
         // Terrains are picked by what they draw.
-        anything_picked |= pick_terrains(*target_scene->registry, original_camera, pick_camera, pass.id);
+        anything_picked |= pick_terrains(*target_scene->registry, lod_camera, pick_camera, pass.id);
 
         bgfx::discard();
 
@@ -845,7 +850,7 @@ void picking_manager::on_frame_pick(rtti::context& ctx, delta_t dt)
     }
 }
 
-auto picking_manager::pick_terrains(entt::registry& registry, const camera& original_camera, const camera& pick_camera, bgfx::ViewId view)
+auto picking_manager::pick_terrains(entt::registry& registry, const camera& lod_camera, const camera& pick_camera, bgfx::ViewId view)
     -> bool
 {
     if(registry.storage<terrain_component>().empty())
@@ -868,9 +873,9 @@ auto picking_manager::pick_terrains(entt::registry& registry, const camera& orig
             draw.settings = terrain.get_draw_settings();
             // The patches the view draws, in the pick camera's narrow frustum.
             terrain_picking_.select(draw,
-                                    original_camera.get_position(),
+                                    lod_camera.get_position(),
                                     &pick_camera.get_frustum(),
-                                    terrain_renderer::get_project_error_allowance(original_camera));
+                                    terrain_renderer::get_project_error_allowance(lod_camera));
             const math::vec4 color_id = get_pick_id_color(e);
             const uint64_t state =
                 BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | gfx::depth_test_nearer | BGFX_STATE_CULL_CCW;

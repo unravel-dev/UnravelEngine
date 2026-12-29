@@ -137,6 +137,10 @@ Pipeline, targets and draws:
   shadow toward 1 by `shadow_params.strength`; cloud shadows are not the light's own and stay whole. What every view of
   a frame shares (a point light's shadow map, the GI's light list, a probe capture) never drops a light for one camera's
   distance: a pipeline step fades from `run_context::get_light_viewer`, which a probe capture has none of.
+- A run has two cameras (`culling_view.h`): `run_context::culling` decides what is drawn (frustum, layers, levels of
+  detail, draw distances, plant occlusion, the sun's cascades and everything inside a shadow map), `render_cam` draws it.
+  They are one object unless a view culls for another camera (the Scene view's Cull With). A new step asks
+  `run.sees(sphere)` or `run.culling.cam` for anything it leaves out, and `render_cam` for anything it shades or projects.
 - Shadow biases are in texels (`light.h`).
 - A light has a `shadowmap_generator` only once a view draws its shadow. `deferred::gather_shadow_lights` alone makes
   them and frees those of a light that casts none; `light_component::set_light` frees those the new settings do not fit,

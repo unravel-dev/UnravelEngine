@@ -138,7 +138,7 @@ void camera::set_far_clip(float distance)
     }
 }
 
-auto camera::get_local_bounding_box() -> math::bbox
+auto camera::get_local_bounding_box() const -> math::bbox
 {
     if(projection_mode_ == projection_mode::perspective)
     {

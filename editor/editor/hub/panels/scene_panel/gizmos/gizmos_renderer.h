@@ -19,7 +19,13 @@ public:
     auto init(rtti::context& ctx) -> bool;
     auto deinit(rtti::context& ctx) -> bool;
 
-    void on_frame_render(rtti::context& ctx, scene& scn, entt::handle camera_entity, dd_2d_raii& dd_2d);
+    /// Draws the gizmos over the image of @p camera_entity, which was culled for @p culling_camera: its levels of detail are
+    /// the ones the image shows, and its view is outlined when it is another camera.
+    void on_frame_render(rtti::context& ctx,
+                         scene& scn,
+                         entt::handle camera_entity,
+                         const camera& culling_camera,
+                         dd_2d_raii& dd_2d);
 
 private:
     void draw_grid(const camera& cam,
@@ -28,12 +34,18 @@ private:
                    const view_grid& grid);
     void draw_selection_gizmos(rtti::context& ctx, const camera& camera, gfx::dd_raii& dd, dd_2d_raii& dd_2d);
     void draw_icon_gizmos(rtti::context& ctx, scene& scn, const camera& camera, gfx::dd_raii& dd);
-    auto draw_selection_mask_pass(rtti::context& ctx, const camera& camera, const gfx::frame_buffer::ptr& selection_mask) -> bool;
+    auto draw_selection_mask_pass(rtti::context& ctx,
+                                  const camera& cam,
+                                  const camera& culling_camera,
+                                  const gfx::frame_buffer::ptr& selection_mask) -> bool;
     /// Draws what the Line and the Trail of @p entity draw into the selection mask in @p view. False when it has
     /// neither in view.
     auto draw_dynamic_renderer_mask(entt::handle entity, const camera& camera, bgfx::ViewId view) -> bool;
     void draw_outline_pass(const gfx::frame_buffer::ptr& selection_mask, const gfx::frame_buffer::ptr& obuffer, gfx::dd_raii& dd);
-    void draw_selection_wireframe_pass(rtti::context& ctx, const camera& camera, const gfx::frame_buffer::ptr& obuffer);
+    void draw_selection_wireframe_pass(rtti::context& ctx,
+                                       const camera& cam,
+                                       const camera& culling_camera,
+                                       const gfx::frame_buffer::ptr& obuffer);
     ///
     struct wireframe_program : uniforms_cache
     {

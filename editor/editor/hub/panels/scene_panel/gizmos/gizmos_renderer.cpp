@@ -34,6 +34,12 @@
 
 namespace unravel
 {
+namespace
+{
+/// The outline of the camera the Scene view is culled for (orange, ABGR).
+constexpr uint32_t CULLING_CAMERA_COLOR = 0xff00a5ff;
+} // namespace
+
 
 void gizmos_renderer::draw_grid(const camera& cam,
                                 const gfx::frame_buffer::ptr& output,
@@ -73,7 +79,11 @@ void gizmos_renderer::draw_grid(const camera& cam,
     grid_program_.program->end();
 }
 
-void gizmos_renderer::on_frame_render(rtti::context& ctx, scene& scn, entt::handle camera_entity, dd_2d_raii& dd_2d)
+void gizmos_renderer::on_frame_render(rtti::context& ctx,
+                                      scene& scn,
+                                      entt::handle camera_entity,
+                                      const camera& culling_camera,
+                                      dd_2d_raii& dd_2d)
 {
     if(!camera_entity)
         return;
@@ -95,7 +105,17 @@ void gizmos_renderer::on_frame_render(rtti::context& ctx, scene& scn, entt::hand
         draw_grid(camera, rview.fbo_get("OBUFFER"), obuffer->get_texture(1), em.grid_data);
     }
 
-    // The grid has a toggle of its own; everything after it goes with the master switch.
+    if(&culling_camera != &camera)
+    {
+        // Always outlined: without it, what the camera does not see looks missing from the scene.
+        gfx::render_pass pass("Gizmos/Culling Camera");
+        pass.bind(obuffer.get());
+        pass.set_view_proj(view, proj);
+        gfx::dd_raii dd(pass.id);
+        draw_camera_view(culling_camera, CULLING_CAMERA_COLOR, dd);
+    }
+
+    // Those two have toggles of their own; everything after them goes with the master switch.
     if(!em.show_gizmos)
     {
         return;
@@ -107,7 +127,7 @@ void gizmos_renderer::on_frame_render(rtti::context& ctx, scene& scn, entt::hand
     {
         // Pass 1: Selection mask
         resize_selection_mask_rt(size.width, size.height);
-        selection_mask_drawn = draw_selection_mask_pass(ctx, camera, selection_mask_);
+        selection_mask_drawn = draw_selection_mask_pass(ctx, camera, culling_camera, selection_mask_);
     }
 
     {
@@ -147,7 +167,7 @@ void gizmos_renderer::on_frame_render(rtti::context& ctx, scene& scn, entt::hand
     {
         // Pass 3: Vertex-pulling wireframe overlay for selected entities.
         // Runs after gizmos so it renders on top of them.
-        draw_selection_wireframe_pass(ctx, camera, obuffer);
+        draw_selection_wireframe_pass(ctx, camera, culling_camera, obuffer);
     }
     
 }
@@ -244,6 +264,7 @@ auto gizmos_renderer::draw_dynamic_renderer_mask(entt::handle entity, const came
 
 auto gizmos_renderer::draw_selection_mask_pass(rtti::context& ctx,
                                                const camera& camera,
+                                               const unravel::camera& culling_camera,
                                                const gfx::frame_buffer::ptr& selection_mask) -> bool
 {
     auto& em = ctx.get_cached<editing_manager>();
@@ -288,7 +309,7 @@ auto gizmos_renderer::draw_selection_mask_pass(rtti::context& ctx,
                     continue;
                 }
 
-                auto& current_lod_data = model_comp->get_lod_data_for_camera(camera, gfx::get_render_frame());
+                auto& current_lod_data = model_comp->get_lod_data_for_camera(culling_camera, gfx::get_render_frame());
 
                 auto lod = model.get_lod(current_lod_data.current_lod_index);
                 if(!lod)
@@ -358,6 +379,7 @@ auto gizmos_renderer::draw_selection_mask_pass(rtti::context& ctx,
 
 void gizmos_renderer::draw_selection_wireframe_pass(rtti::context& ctx,
                                                     const camera& camera,
+                                                    const unravel::camera& culling_camera,
                                                     const gfx::frame_buffer::ptr& obuffer)
 {
     const bool non_skinned_ready = wireframe_program_.program && wireframe_program_.program->is_valid();
@@ -410,7 +432,7 @@ void gizmos_renderer::draw_selection_wireframe_pass(rtti::context& ctx,
             continue;
         }
 
-        auto& lod_data = model_comp->get_lod_data_for_camera(camera, gfx::get_render_frame());
+        auto& lod_data = model_comp->get_lod_data_for_camera(culling_camera, gfx::get_render_frame());
         auto lod = mdl.get_lod(lod_data.current_lod_index);
         if(!lod)
         {

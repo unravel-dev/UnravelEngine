@@ -479,12 +479,14 @@ auto rendering_system::run_camera_pipeline(const gfx::frame_buffer::ptr& output,
     }
     auto params = pipeline->create_run_params(camera_ent, &scn, &camera);
     apply_view_params(ctx, params, view, camera_comp);
+    const rendering::culling_view own_culling{camera, camera_comp.get_render_mask(), rview};
+    const auto& culling = view.culling != nullptr ? *view.culling : own_culling;
     if(output)
     {
-        pipeline->run_pipeline(output, scn, camera, rview, times.scaled, params, camera_comp.get_render_mask());
+        pipeline->run_pipeline(output, scn, camera, rview, times.scaled, params, culling);
         return output;
     }
-    return pipeline->run_pipeline(scn, camera, rview, times.scaled, params, camera_comp.get_render_mask());
+    return pipeline->run_pipeline(scn, camera, rview, times.scaled, params, culling);
 }
 
 void rendering_system::draw_over_camera_image(entt::handle camera_ent,

@@ -712,6 +712,60 @@ void register_viewport_tools(mcp_tool_registry& registry)
          .mutates_scene = false});
 
     registry.add(
+        {.name = "viewport_set_culling",
+         .description =
+             "Cull the Scene view for another camera than its own, to look at what that camera culls from anywhere else "
+             "(the Scene toolbar's Cull With): it then draws only what that camera draws, with its levels of detail, "
+             "layers and sun shadow cascades, and outlines that camera's view in orange. camera: own (the Scene "
+             "camera, the default), game (whichever camera fills the Game view), entity (the Camera of entity_id) or "
+             "frozen (the Scene camera where it is now; pass it again to freeze the view anew). Takes effect with the "
+             "next frame, which stats_get then counts for that camera. It stays own while a prefab is edited. "
+             "Not saved.",
+         .input_schema_json =
+             R"json({"type":"object","properties":{"camera":{"type":"string","enum":["own","game","entity","frozen"]},"entity_id":{"type":"string"}},"required":["camera"]})json",
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             std::string pick;
+             std::string id;
+             read_string(args, "camera", pick);
+             const bool has_id = read_string(args, "entity_id", id);
+             if(has_id != (pick == "entity"))
+             {
+                 return {.text = "Pass entity_id with camera \"entity\", and only with it", .is_error = true};
+             }
+             auto& culling = resolve_scene_panel(ctx).get_view_culling();
+             if(has_id)
+             {
+                 scene* scn = nullptr;
+                 std::string error;
+                 if(!require_active_scene(ctx, scn, error))
+                 {
+                     return {.text = error, .is_error = true};
+                 }
+                 const auto entity = resolve_entity(*scn, id, error);
+                 if(!entity)
+                 {
+                     return {.text = error, .is_error = true};
+                 }
+                 if(!entity.all_of<camera_component>())
+                 {
+                     return {.text = "The entity has no Camera component: " + id, .is_error = true};
+                 }
+                 culling.set_scene_camera(entity.get<id_component>().id);
+             }
+             else
+             {
+                 culling.set_source(pick == "game"     ? view_culling::source::game_camera
+                                    : pick == "frozen" ? view_culling::source::frozen
+                                                       : view_culling::source::own);
+             }
+             return {.text = fmt::format(R"({{"camera":"{}"}})", pick)};
+         },
+         .mutates_scene = false,
+         .idempotent = true});
+
+    registry.add(
         {.name = "viewport_focus",
          .description =
              "Frame the Scene panel camera on entities (entity_ids), a sphere (center + radius) or a box "

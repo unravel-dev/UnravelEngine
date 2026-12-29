@@ -579,7 +579,8 @@ public:
      * @brief Picks the level of detail the model draws in @p cam's view, which its bounds are in this frame.
      *
      * Asked only for the models in a view: one that comes into it takes its level at once, since nobody saw the one it
-     * had, and only a model that was there lately fades to another (model::get_lod_transition_time).
+     * had, and only a model that was there lately fades to another (model::get_lod_transition_time). The fade advances
+     * by @p dt once a frame, however many runs of the frame cull for the camera.
      * @return The view's LOD data, or null when the model does not draw there (model::calculate_lod_data).
      */
     auto update_view_lod(const camera& cam, uint64_t frame, float dt) -> const lod_data*;

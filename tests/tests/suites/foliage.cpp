@@ -1863,13 +1863,17 @@ void test_gpu_cull_constants_mirror()
 void test_gpu_cull_two_pass_layout()
 {
     // One pass: the counters, records and arguments the plan and its draws need, nothing after them.
-    foliage_gpu_cull_layout layout{12, 500, 7, false};
+    foliage_gpu_cull_layout layout{12, 500, 7};
     check(layout.get_counter_count() == 14 && layout.get_record_capacity() == 500 && layout.get_args_capacity() == 7 &&
               layout.get_drawn_counter() == 12,
           "one pass holds a counter a key, the plants drawn and their triangles, the plan's records and an argument a draw");
+    // One pass that puts plants aside: a counter for them, and still no record or argument past the first pass's.
+    layout.has_occlusion = true;
+    check(layout.get_hidden_counter() < layout.get_counter_count() && layout.get_record_capacity() == 500 && layout.get_args_capacity() == 7,
+          "a pass that hides plants with no second one after it draws from the plan's records and an argument a draw");
     // Two passes: the second's counters, records and arguments after the first's, the dispatch after every draw, and no
     // two of them share a slot.
-    layout.has_occlusion = true;
+    layout.has_second_pass = true;
     std::set<uint32_t> counters;
     for(uint32_t key = 0; key < layout.key_count; ++key)
     {

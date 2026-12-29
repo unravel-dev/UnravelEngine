@@ -184,6 +184,10 @@ uniform vec4 u_params1;
 
 uniform vec4 u_smSamplingParams;
 uniform vec4 u_csmFarDistances;
+/// The product with (a receiver's offset from the view origin, 1) is the receiver's depth in the view of the camera the
+/// cascades are placed around, which u_csmFarDistances is measured in. It is this view's own camera unless the view is
+/// culled for another one.
+uniform vec4 u_csmDepthRow;
 /// x = slope-scaled bias in texels per unit slope, y = d(stored depth)/d(world depth) for ortho
 /// and linear maps, z = the same numerator for perspective 1/z maps (divided by w^2 here),
 /// w = z for the vertical tetrahedron faces of a stencil-packed point light.
@@ -538,7 +542,7 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
     // a near cascade's crop also answers for ground far from the camera at low sun - with the
     // nearest map's full resolution; what that receiver needs is a bias for its own position
     // precision (ShadowReceiver.positionError), not a coarser cascade.
-    float viewDepth = mul(u_view, wpos).z;
+    float viewDepth = dot(u_csmDepthRow, wpos);
 #if SM_LINEAR
     const float zBase = 0.5;
 #else
