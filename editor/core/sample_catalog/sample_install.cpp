@@ -19,8 +19,6 @@ constexpr const char* INSTALL_ARCHIVE_FILE_NAME = "sample.zip";
 constexpr const char* INSTALL_PROJECT_DIR_NAME = "project";
 /// The folder for samples in the user's documents.
 constexpr const char* INSTALL_DEFAULT_LOCATION_NAME = "Unravel Projects";
-/// The dialogs are given a folder in quotes, on a command line outside Windows.
-constexpr const char* INSTALL_DIALOG_FORBIDDEN_CHARACTERS = "'\"`$";
 /// How much of a random id the name of a work folder carries.
 constexpr std::size_t INSTALL_WORK_ID_SIZE = 8;
 /// How long the move of a project is tried, and the wait between two tries.
@@ -122,22 +120,16 @@ auto download_and_unpack(const std::string& url, const fs::path& folder, install
     return unpack_sample(archive_path, work_dir.get_path(), folder, state);
 }
 
-auto can_dialog_start_in(const fs::path& folder) -> bool
-{
-    return !folder.empty() &&
-           fs::to_utf8_string(folder).find_first_of(INSTALL_DIALOG_FORBIDDEN_CHARACTERS) == std::string::npos;
-}
-
 } // namespace
 
 auto get_default_install_location(const fs::path& last_location, const fs::path& documents_dir) -> fs::path
 {
     fs::error_code error;
-    if(can_dialog_start_in(last_location) && fs::is_directory(last_location, error))
+    if(fs::is_directory(last_location, error))
     {
         return last_location;
     }
-    return can_dialog_start_in(documents_dir) ? documents_dir / INSTALL_DEFAULT_LOCATION_NAME : fs::path{};
+    return documents_dir.empty() ? fs::path{} : documents_dir / INSTALL_DEFAULT_LOCATION_NAME;
 }
 
 auto get_install_folder_name(hpp::string_view repository, std::uint32_t version, bool has_older_copy) -> std::string

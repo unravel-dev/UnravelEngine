@@ -1,8 +1,9 @@
 #pragma once
 #include <string>
 #include <vector>
-#include <cstdint>
 
+/// The system's dialogs and message boxes. They block until the user answered. A file dialog returns false when it was
+/// closed or could not be shown.
 namespace native
 {
 
@@ -28,8 +29,6 @@ bool save_file_dialog(std::string& out_path,
                       const std::string& filter_desc = "",      //"image files"
                       const std::string& title = "",            //""
                       const std::string& default_path = "");    //""
-
-std::string color_picker(uint8_t result_rgb[3], const std::string& title = "");
 
 enum class dialog_type
 {
@@ -58,13 +57,6 @@ action_type message_box(const std::string& message,
                  dialog_type d_type,
                  icon_type i_type,
                  const std::string& title = "");
-
-
-void notify_popup(const std::string& message,
-                  icon_type i_type,
-                  const std::string& title = "");
-
-void beep();
 
 }
 

@@ -566,15 +566,12 @@ void test_install_folders()
              "a copy beside an older one carries the version");
     const fs::path documents = temp_path("sample_catalog_documents");
     const fs::path projects = documents / "Unravel Projects";
-    const fs::path quoted = documents / "Kim's projects";
     fs::error_code error;
-    fs::create_directories(quoted, error);
+    fs::create_directories(documents, error);
     check(get_default_install_location(documents, "/elsewhere") == documents, "the dialog starts at the last location");
     check(get_default_install_location({}, documents) == projects, "the first time in a folder of the user's documents");
     check(get_default_install_location(documents / "gone", documents) == projects, "and when the last location is gone");
-    check(get_default_install_location(quoted, documents) == projects, "and when the dialogs cannot be given its name");
-    check(get_default_install_location({}, {}).empty() && get_default_install_location({}, quoted).empty(),
-          "without a usable folder of documents the dialog starts where it likes");
+    check(get_default_install_location({}, {}).empty(), "without a folder of documents the dialog starts where it likes");
 
     const fs::path location = temp_path("sample_catalog_refused_install");
     fs::create_directories(location, error);

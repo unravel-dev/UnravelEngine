@@ -26,6 +26,17 @@ cmake --build <scratch>/threadpp
   Some checks run on CoreCLR only.
 - A MinGW build runs with the MinGW `bin` folder on `PATH`: its runtime DLLs are not copied.
 
+## Native dialogs
+
+`deps/filedialog` is the editor's API for file dialogs and message boxes. The CMake option `FILEDIALOG_BACKEND`
+says what shows them: `OSPP` (the default; `os::file_dialog` and `os::message_box`, over SDL) or `TFD`
+(tinyfiledialogs, for a system where the others misbehave). TFD refuses texts with quotes. Once the OSPP dialogs have
+been checked on Windows, macOS and Linux, remove TFD with the option and `backend/backend.h`, and fold
+`backend/ospp.cpp` into `filedialog.cpp`.
+
+- A check without a person at the screen, on Linux: a script named `zenity` first on `PATH` that prints a path,
+  and `SDL_FILE_DIALOG_DRIVER=zenity`, else the desktop's own dialog opens.
+
 ## bgfx
 
 How it is wired (`deps/3rdparty/bgfx/CMakeLists.txt` and the two `.cmake` files beside it say why):

@@ -26,9 +26,9 @@ struct install_state
 
 /**
  * @brief The folder a dialog that asks where a sample goes starts in: `last_location`, or "Unravel Projects" in
- * `documents_dir` when there is none, it is gone, or its name holds a character the system dialogs cannot be given.
+ * `documents_dir` when there is none or it is gone.
  *
- * The folder in `documents_dir` need not exist. Empty when neither can be used.
+ * The folder in `documents_dir` need not exist. Empty when there is no `documents_dir` either.
  */
 auto get_default_install_location(const fs::path& last_location, const fs::path& documents_dir) -> fs::path;
 
