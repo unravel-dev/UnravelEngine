@@ -511,6 +511,7 @@ void test_aim_respects_bone_axes()
     params.forward_axis = math::vec3(0.0f, 1.0f, 0.0f);
     const auto result = ik_aim_at_position(bone, {5.0f, 0.0f, 0.0f}, params);
     check(result.applied && result.reached, "aim applies along a +Y bone axis");
+    check_near(result.distance, 0.0f, 1e-5f, "an aim that reached its target reports no angle left");
 
     const math::vec3 achieved = math::normalize(bone.get<transform_component>().get_y_axis_global());
     check_near(achieved.x, 1.0f, 1e-3f, "the bone's +Y axis points at the target");

@@ -23,6 +23,11 @@ constexpr float IK_LEGACY_POLE_EPSILON = 1e-10f;
 /// Dot product above which two unit directions are close enough that applying
 /// the correction would be pure numerical noise (~0.03 degrees).
 constexpr float IK_DIRECTION_ALIGNED_DOT = 1.0f - 1e-7f;
+
+/// Angle left between an aimed axis and its target, in radians, up to which the aim counts as
+/// reached (~0.03 degrees).
+constexpr float IK_AIM_REACHED_RADIANS = 5e-4f;
+
 /// Sine of the angle between a two-bone chain's upper bone and its reach below which the chain
 /// counts as straight (no bend plane).
 constexpr float IK_BEND_PLANE_SINE = 1e-3f;
@@ -62,6 +67,13 @@ auto safe_normalize(const math::vec3& v, const math::vec3& fallback) -> math::ve
         return fallback;
     }
     return v / len;
+}
+
+/// The angle between two unit directions, in radians. It holds for small angles too, where the
+/// dot product is too close to 1 for its arc cosine to tell them apart.
+auto angle_between(const math::vec3& a, const math::vec3& b) -> float
+{
+    return std::atan2(math::length(math::cross(a, b)), math::dot(a, b));
 }
 
 /// Any unit vector perpendicular to `v`, which must already be normalized.
@@ -884,10 +896,9 @@ auto ik_aim_at_position(entt::handle bone, const math::vec3& target, const ik_ai
     transform->set_rotation_global(math::normalize(math::slerp(current_rotation, aimed, blend)));
 
     const math::vec3 achieved = math::normalize(transform->get_rotation_global() * local_forward);
-    const float achieved_dot = glm::clamp(glm::dot(achieved, goal_forward), -1.0f, 1.0f);
     result.applied = true;
-    result.distance = std::acos(achieved_dot);
-    result.reached = achieved_dot > IK_DIRECTION_ALIGNED_DOT;
+    result.distance = angle_between(achieved, goal_forward);
+    result.reached = result.distance <= IK_AIM_REACHED_RADIANS;
     return result;
 }
 
