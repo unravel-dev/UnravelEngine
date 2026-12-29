@@ -686,6 +686,7 @@ void shadowmap_generator::update(const camera& cam, const light& l, const math::
     direction_ = ltrans.z_unit_axis();
     // A spot or point light's matrices take offsets from the light; the cascades set theirs from the camera.
     origin_ = ltrans.get_position();
+    light_bounds_ = l.compute_world_bounds_sphere(origin_, direction_);
 
     const shadow_map_settings last_settings = settings_;
     read_light(l);
@@ -1222,19 +1223,26 @@ auto shadowmap_generator::get_map_count() const -> uint8_t
     return has_cascades() ? settings_.cascade_count : uint8_t(1);
 }
 
-auto shadowmap_generator::make_shadow_reach(const camera& cam) const -> shadow_reach
+auto shadowmap_generator::make_caster_test(const camera& cam) const -> caster_test
 {
+    caster_test test;
+    test.frustums = light_frustums_;
+    test.view_count = get_view_count();
+    test.nesting_frustums = get_nesting_frustums();
     // Directional lights only (see shadow_reach): a caster whose shadow cannot reach the view is dropped from every
     // cascade. Resolved once per pass over the casters - get_frustum() resolves lazily and the caster loops must not be
     // the one to trigger it.
-    shadow_reach reach;
     if(has_cascades())
     {
-        reach.view_frustum = &cam.get_frustum();
-        reach.light_direction = direction_;
-        reach.max_distance = settings_.far_plane;
+        test.reach.view_frustum = &cam.get_frustum();
+        test.reach.light_direction = direction_;
+        test.reach.max_distance = settings_.far_plane;
     }
-    return reach;
+    else
+    {
+        test.reach.light_bounds = &light_bounds_;
+    }
+    return test;
 }
 
 auto shadowmap_generator::is_skinned_batching_enabled() const -> bool
@@ -1256,7 +1264,7 @@ auto shadowmap_generator::prepare_shadow_casters(const shadow_map_models_t& mode
     const uint64_t batching_bits = uint64_t(batch_collector::is_static_mesh_batching_enabled()) |
                                    uint64_t(is_skinned_batching_enabled()) << 1u |
                                    uint64_t(is_baked_animation_enabled()) << 2u;
-    compute_caster_facts(models, records, make_shadow_reach(cam), cam, batching_bits, collection);
+    compute_caster_facts(models, records, cam, batching_bits, collection);
     if(can_reuse_all_views(collection.casters_key))
     {
         collection.reuse_all = true;
@@ -1267,13 +1275,11 @@ auto shadowmap_generator::prepare_shadow_casters(const shadow_map_models_t& mode
 
 void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models,
                                                const model_render_records& records,
-                                               const shadow_reach& reach,
                                                const camera& cam,
                                                uint64_t batching_bits,
                                                shadow_collection& collection)
 {
     const uint8_t view_count = get_view_count();
-    const math::frustum* nesting_frustums = get_nesting_frustums();
     const uint64_t frame = gfx::get_render_frame();
     uint64_t key = mix_key(batching_bits, models.size());
     uint64_t static_key = 0;
@@ -1283,8 +1289,9 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
         key = mix_key(key, settings_key);
         static_key = mix_key(static_key, settings_key);
     }
-    // The reach test follows the camera. Unjittered: the jitter moves the frustum every frame by less than a pixel.
-    if(reach.view_frustum != nullptr)
+    // A directional light's caster test follows the camera, for the submeshes too. Unjittered: the jitter moves the
+    // frustum every frame by less than a pixel.
+    if(has_cascades())
     {
         const math::mat4 view_projection = cam.get_view_projection_unjittered();
         key = mix_floats(key, math::value_ptr(view_projection), 16);
@@ -1313,14 +1320,12 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
             facts.entity = entity;
             facts.is_marked = true;
         }
-        // Frustum culling against the pose-aware world AABB cached in the list, before any component is looked up.
-        // Bind-pose local bounds are never used - they don't track node/bone animation. This is the model-level reject
-        // in front of the per-submesh tests, which fall back to "visible" while a model's proxy bounds are stale
-        // (model_component::get_submit_extras); the world bounds are always valid. It also carries the nested-cascade
-        // rule: the mask ENDS at the first cascade that fully contains the model, so the loops that walk its bits
-        // need no break of their own.
-        facts.view_mask =
-            compute_shadow_view_mask(light_frustums_, view_count, element.world_bounds, nesting_frustums, reach);
+        // The caster test of the pose-aware world AABB. Bind-pose local bounds are never used - they don't track
+        // node/bone animation. This is the model-level reject in front of the per-submesh tests, which fall back to
+        // "visible" while a model's proxy bounds are stale (model_component::get_submit_extras); the world bounds are
+        // always valid. It also carries the nested-cascade rule: the mask ENDS at the first cascade that fully contains
+        // the model, so the loops that walk its bits need no break of their own.
+        facts.view_mask = element.view_mask;
         const bool is_model = element.is_model();
         const model_cull_record* record = nullptr;
         float screen_radius_squared = 0.0f;
@@ -1329,7 +1334,7 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
             record = records.find(element.slot);
             screen_radius_squared = compute_bounds_screen_radius_squared(element.world_bounds, cam);
             // A model too small in the camera's view to be drawn casts no shadow either.
-            if(record == nullptr || record->is_too_small(screen_radius_squared))
+            if(record->is_too_small(screen_radius_squared))
             {
                 facts.view_mask = 0u;
             }
@@ -1354,9 +1359,6 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
             collection.has_movers = true;
             continue;
         }
-        // LOD is resolved HERE rather than carried in the caster list: the list is cached across frames
-        // (deferred::refresh_shadow_casters) while the LOD follows the camera, and a caster the light rejected
-        // never needs one.
         facts.lod_index = records.pick_lod(element.slot,
                                            cam,
                                            screen_radius_squared,
@@ -1389,29 +1391,15 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
 
 namespace
 {
-/// The views a model casts into, a bit of @ref mask each, and what decides which of them its submeshes cast into.
-struct cast_views
-{
-    uint8_t mask = 0;
-    uint8_t count = 0;
-    const math::frustum* frustums = nullptr;
-    const math::frustum* nesting_frustums = nullptr;
-    const shadow_reach* reach = nullptr;
-
-    /// The views a submesh with the world box @p bounds casts into.
-    auto get_mask(const math::bbox& bounds) const -> uint8_t
-    {
-        return compute_shadow_view_mask(frustums, count, bounds, nesting_frustums, *reach, mask);
-    }
-};
-
 /// Adds to the batches of @p casters the shadows @p ways gives them of @p drawn, the model of @p element, at level of
-/// detail @p lod_index, in the views each submesh casts into. Returns the views it was added to, a bit each.
+/// detail @p lod_index: those of @p model_views, a bit each, that @p test gives each submesh. Returns the views it was
+/// added to.
 auto collect_model_casts(const drawn_model& drawn,
                          const shadow_visibility_data& element,
                          uint32_t lod_index,
                          const model_draw_ways& ways,
-                         const cast_views& views,
+                         const caster_test& test,
+                         uint8_t model_views,
                          gathered_casters& casters) -> uint8_t
 {
     if(!ways.draws_batched())
@@ -1424,11 +1412,10 @@ auto collect_model_casts(const drawn_model& drawn,
         palette_rows = drawn.acquire_palette_rows(false);
     }
     // Every part of such a model casts where the model does.
-    const bool is_same = drawn.has_parts() &&
-                         holds_shadow_view_mask(views.frustums, views.mask, element.world_bounds, *views.reach);
+    const bool is_same = drawn.has_parts() && test.holds(element.world_bounds, model_views);
     const auto get_mask = [&](const math::bbox& bounds)
     {
-        return is_same ? views.mask : views.get_mask(bounds);
+        return is_same ? model_views : test(bounds, model_views);
     };
     uint8_t collected_views = 0;
     const auto collect = [&](const model_draw& draw, uint8_t view_mask)
@@ -1450,7 +1437,7 @@ auto collect_model_casts(const drawn_model& drawn,
         const auto key = draw.get_shadow_key();
         const size_t key_hash = shadow_batch_collector::get_key_hash(key);
         auto& collectors = draw.is_skinned ? casters.skinned_batches : casters.batches;
-        for(uint8_t view = 0; view < views.count; ++view)
+        for(uint8_t view = 0; view < test.view_count; ++view)
         {
             if((view_mask & (1u << view)) == 0u)
             {
@@ -1469,7 +1456,7 @@ auto collect_model_casts(const drawn_model& drawn,
             }
         }
     };
-    drawn.for_each_cast(lod_index, views.mask, get_mask, collect);
+    drawn.for_each_cast(lod_index, model_views, get_mask, collect);
     return collected_views;
 }
 } // namespace
@@ -1502,8 +1489,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
     // j and is drawn into map j. Selecting cascades by view distance instead would need
     // every caster in every cascade it touches. For point/spot lights, faces cover
     // different directions, so an object must be rendered to ALL faces where it is visible.
-    const math::frustum* nesting_frustums = get_nesting_frustums();
-    const shadow_reach reach = make_shadow_reach(cam);
+    const caster_test test = make_caster_test(cam);
     const uint64_t frame = gfx::get_render_frame();
 
     // Culled by compute_caster_facts (the view mask) and given their LODs there.
@@ -1564,10 +1550,9 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
             continue;
         }
 
-        const cast_views views{view_mask, view_count, light_frustums_, nesting_frustums, &reach};
         const auto drawn = records.open(element.slot, facts.lod_index);
         const auto ways = drawn.pick_ways(static_batching_enabled, skinned_batching_enabled);
-        const uint8_t batched_views = collect_model_casts(drawn, element, facts.lod_index, ways, views, casters);
+        const uint8_t batched_views = collect_model_casts(drawn, element, facts.lod_index, ways, test, view_mask, casters);
         if(batched_views != 0u && ways.batches_skinned)
         {
             collection.has_skinned_batches = true;
@@ -1590,7 +1575,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
     collection.has_static_batches = static_batching_enabled || has_instanced_casters;
     // The reach test keeps submeshes by the camera, which the casters' facts do not see: a cascade's content is also
     // what was collected into it.
-    if(nesting_frustums != nullptr)
+    if(has_cascades())
     {
         for(uint8_t ii = 0; ii < view_count; ++ii)
         {
@@ -1671,6 +1656,11 @@ auto shadowmap_generator::compute_view_settings_key(uint8_t view) const -> uint6
     // The matrices take offsets from origin_: a light that moves keeps its view and changes its origin.
     const float origin[3] = {origin_.x, origin_.y, origin_.z};
     key = mix_floats(key, origin, 3);
+    // It turns submeshes down that the view alone would draw. Its center follows from the origin and the matrices.
+    if(!is_directional)
+    {
+        key = mix_floats(key, &light_bounds_.radius, 1);
+    }
     if(uses_atlas_)
     {
         key = mix_key(key, atlas_placement_);

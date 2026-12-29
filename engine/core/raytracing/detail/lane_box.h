@@ -1,49 +1,21 @@
 #pragma once
 
+#include <math/lane_bounds.h>
 #include <math/math.h>
 #include <math/vec4_lanes.h>
 
 #include <array>
-#include <limits>
 
 /**
  * @file lane_box.h
- * @brief Boxes in SIMD rows: one at a time, and four at a time, one in each lane of rows of their minimum and maximum
- *        corners.
+ * @brief Boxes in SIMD rows: one at a time (math::lane_bounds), and four at a time, one in each lane of rows of their
+ *        minimum and maximum corners.
  */
 
 namespace raytracing::detail
 {
 
-/// An axis-aligned box in SIMD rows. The w lanes hold nothing.
-struct lane_bounds
-{
-    math::vec4 min{std::numeric_limits<float>::max()};
-    math::vec4 max{-std::numeric_limits<float>::max()};
-
-    void grow(const math::vec4& point)
-    {
-        grow(point, point);
-    }
-
-    void grow(const lane_bounds& other)
-    {
-        grow(other.min, other.max);
-    }
-
-    void grow(const math::vec4& other_min, const math::vec4& other_max)
-    {
-        min = math::min(min, other_min);
-        max = math::max(max, other_max);
-    }
-
-    /// Half the surface area, which is all the surface area heuristic compares. Not to be asked of an empty box.
-    auto get_surface() const -> float
-    {
-        const std::array<float, 4> size = math::get_lanes(max - min);
-        return size[0] * size[1] + size[1] * size[2] + size[2] * size[0];
-    }
-};
+using math::lane_bounds;
 
 /**
  * @brief Squared distance from each of four boxes, given as rows of their minimum and maximum corners, to a region: the

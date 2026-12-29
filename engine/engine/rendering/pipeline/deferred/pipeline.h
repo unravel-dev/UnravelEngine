@@ -533,10 +533,6 @@ public:
     /// the shadows, @p render_cam, decides which need the resolution.
     void reserve_shadow_atlas_tiles(const camera& render_cam);
 
-    /// Counts for the statistics, while they ask, the models that cast shadows and that the maps of @p generator do not
-    /// hold: its culling turned them down. Call right after render_light_shadows: it reads the casters that listed.
-    void count_culled_casters(const shadow::shadowmap_generator& generator);
-
     /// Says once that lights got no shadows from a run whose frame had no render passes left for them
     /// (skipped_shadow_lights_).
     void warn_of_skipped_shadows();
@@ -595,8 +591,9 @@ private:
     auto gather_shadow_lights(const run_context& run) -> shadow::casting_lights;
     /// Renders the maps of one of shadow_lights_, or keeps them when nothing they show changed.
     void render_light_shadows(const run_context& run, const shadow_light& item, model_render_records& records);
-    /// Lists the casters @p item's maps may show into shadow_light_casters_.
-    void gather_light_casters(const run_context& run, const shadow_light& item);
+    /// Lists the casters of @p item into shadow_light_casters_: the models of @p records and the instanced sources that
+    /// cast into a view of its maps.
+    void gather_light_casters(const run_context& run, const shadow_light& item, const model_render_records& records);
     /// Lights the G-buffer with every enabled light as the run's limits limit it (limit_light).
     void run_direct_lighting_pass(const run_context& run);
     /**
@@ -1885,36 +1882,17 @@ private:
     /// The translucent_models_ run_gi_reflection_layer draws, large enough in view (scratch).
     std::vector<size_t> gi_reflection_layer_models_;
 
-    /// Every shadow caster of the scene, split by how often it has to be refreshed. Both are
-    /// rebuilt WHOLESALE (clear + refill) by refresh_shadow_casters, so a destroyed entity
-    /// can never survive in them and there is nothing to prune.
-    /// Static casters: membership AND bounds only change on a shadow_caster_revision bump.
-    shadow::shadow_map_models_t shadow_static_casters_;
-    /// Movers: membership only changes on a revision bump, but their bounds are re-read
-    /// every frame from their records - which is a walk over a handful of entries
-    /// instead of over every model in the scene.
-    shadow::shadow_map_models_t shadow_dynamic_casters_;
-    /// The registry and shadow_caster_revision both lists were built from, and the layer mask they
-    /// were filtered with; any of them changing retires them.
-    const entt::registry* shadow_casters_registry_{};
-    uint64_t shadow_casters_revision_{~0ULL};
-    layer_mask shadow_casters_mask_{};
-    /// Render frame the mover bounds were last refreshed in: build_shadows can run
-    /// several times per frame (probe faces, then the camera) and one refresh serves them all.
-    uint64_t shadow_casters_frame_{~0ULL};
-    /// The casters of the light being rendered (gather_light_casters).
+    /// The casters of the light being rendered (gather_light_casters), and its scratch: those of them that may move, and
+    /// what the models' index found.
     shadow::shadow_map_models_t shadow_light_casters_;
+    shadow::shadow_map_models_t shadow_moving_casters_;
+    spatial::slot_hits caster_hits_;
     /// The camera run's instanced sources the culling camera sees, and the ones casting shadows
     /// (gather_instance_sources).
     std::vector<const instanced_mesh_source*> instance_sources_;
     shadow::shadow_map_models_t instance_source_casters_;
     /// The G-buffer collected source instances this run: the instanced submits run whatever the batching setting.
     bool has_source_instances_{false};
-
-    /// Brings the cached caster lists up to date for this frame: a wholesale rebuild when the
-    /// revision or the layer mask changed, else a per-frame refresh of the movers' bounds.
-    /// @return the records they were read from.
-    auto refresh_shadow_casters(scene& scn, layer_mask render_mask) -> model_render_records&;
 
 public:
 

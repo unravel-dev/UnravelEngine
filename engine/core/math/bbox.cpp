@@ -840,6 +840,18 @@ bool bbox::contains_point(const vec3& point, const vec3& tolerance) const
     return true;
 }
 
+bool bbox::intersect(const bsphere& sphere) const
+{
+    const vec3 offset = closest_point(sphere.position) - sphere.position;
+    return dot(offset, offset) <= sphere.radius * sphere.radius;
+}
+
+bool bbox::is_inside(const bsphere& sphere) const
+{
+    const vec3 farthest = glm::max(abs(min - sphere.position), abs(max - sphere.position));
+    return dot(farthest, farthest) <= sphere.radius * sphere.radius;
+}
+
 vec3 bbox::closest_point(const vec3& test_point) const
 {
     vec3 Closest;

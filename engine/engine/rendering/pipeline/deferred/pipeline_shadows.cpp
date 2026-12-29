@@ -16,93 +16,6 @@ namespace rendering
 
 namespace
 {
-/// Copies into @p light_casters the casters whose world bounds reach into a local light's
-/// bounding sphere (world space). A caster wholly outside it is beyond the light's reach:
-/// every ray from the light to a lit receiver stays inside that volume, so such a caster has
-/// nothing to shadow. Both lists are pipeline-owned scratch whose clear() keeps the storage -
-/// once warmed up this allocates nothing, and it reads nothing but the contiguous list.
-void cull_shadow_casters(const shadow::shadow_map_models_t& static_casters,
-                         const shadow::shadow_map_models_t& dynamic_casters,
-                         const shadow::shadow_map_models_t& instanced_casters,
-                         const math::bsphere& light_sphere,
-                         shadow::shadow_map_models_t& light_casters)
-{
-    APP_SCOPE_PERF("Rendering/Shadow Caster Cull Per Light");
-    light_casters.clear();
-    const float radius_squared = light_sphere.radius * light_sphere.radius;
-    const auto keep_casters_in_range = [&](const shadow::shadow_map_models_t& casters)
-    {
-        for(const auto& caster : casters)
-        {
-            const math::vec3 to_closest =
-                caster.world_bounds.closest_point(light_sphere.position) - light_sphere.position;
-            if(math::dot(to_closest, to_closest) <= radius_squared)
-            {
-                light_casters.emplace_back(caster);
-            }
-        }
-    };
-    keep_casters_in_range(static_casters);
-    keep_casters_in_range(dynamic_casters);
-    keep_casters_in_range(instanced_casters);
-}
-} // namespace
-
-auto deferred::refresh_shadow_casters(scene& scn, layer_mask render_mask) -> model_render_records&
-{
-    auto& records = model_render_records::get_current(*scn.registry);
-    const uint64_t current_revision = get_shadow_caster_revision(*scn.registry);
-    // The revision counts per registry: another scene's lists can sit at the same number with other entities.
-    const bool lists_retired = scn.registry.get() != shadow_casters_registry_ ||
-                               current_revision != shadow_casters_revision_ ||
-                               render_mask.mask != shadow_casters_mask_.mask;
-
-    if(lists_retired)
-    {
-        APP_SCOPE_PERF("Rendering/Shadow Casters Rebuild");
-        // The ONE walk over every model in the scene. Everything the split depends on -
-        // membership, static-ness, a static caster's bounds - is behind the revision, so in a
-        // steady scene this does not run again.
-        shadow_static_casters_.clear();
-        shadow_dynamic_casters_.clear();
-        gather_shadow_casters(scn,
-                              render_mask,
-                              [&](entt::handle entity, uint32_t slot, const model_cull_record& record)
-                              {
-                                  auto& casters = record.is_static ? shadow_static_casters_ : shadow_dynamic_casters_;
-                                  casters.emplace_back(
-                                      shadow::shadow_visibility_data{entity, record.world_bounds, nullptr, nullptr, slot});
-                              });
-        shadow_casters_registry_ = scn.registry.get();
-        shadow_casters_revision_ = current_revision;
-        shadow_casters_mask_ = render_mask;
-        shadow_casters_frame_ = gfx::get_render_frame();
-        return records;
-    }
-
-    const uint64_t frame = gfx::get_render_frame();
-    if(shadow_casters_frame_ == frame)
-    {
-        return records;
-    }
-    shadow_casters_frame_ = frame;
-
-    APP_SCOPE_PERF("Rendering/Shadow Casters Refresh Movers");
-    // Movers only: their bounds changed because they moved, which is not a membership change.
-    // Static casters keep the bounds captured at the rebuild - a change there bumped the
-    // revision and took the branch above.
-    for(auto& caster : shadow_dynamic_casters_)
-    {
-        if(const auto* record = records.find(caster.slot))
-        {
-            caster.world_bounds = record->world_bounds;
-        }
-    }
-    return records;
-}
-
-namespace
-{
 /// How much of @p camera's view a light reaching @p reach covers: its angular radius, up to 1 from inside it. The
 /// shadow atlas keeps the resolution of the lights that cover more the longest.
 auto get_shadow_importance(const camera& camera, const math::bsphere& reach) -> float
@@ -186,8 +99,9 @@ void deferred::build_shadows(const run_context& run)
     reserve_shadow_atlas_tiles(run.render_cam);
 
     const bool has_render_mask = run.culling.layers.mask != layer_reserved::everything_layer;
-    // Null until a light needs the casters.
-    model_render_records* records = nullptr;
+    auto& records = model_render_records::get_current(*run.scn.registry);
+    const bool is_counting = pipeline_stats::are_view_counts_requested() && !shadow_lights_.empty();
+    const uint32_t caster_count = is_counting ? records.count_shadow_casters(run.culling.layers) : 0;
     for(const auto& item : shadow_lights_)
     {
         // A local light's maps are the same for every view of the frame: the first one that resolves them serves the
@@ -196,12 +110,12 @@ void deferred::build_shadows(const run_context& run)
         const bool is_view_dependent = item.settings.type == light_type::directional || has_render_mask;
         if(is_view_dependent || !item.generator->is_settled_this_frame())
         {
-            if(records == nullptr)
+            render_light_shadows(run, item, records);
+            // A light left without a map culls nothing: it has no shadow at all.
+            if(is_counting && item.generator->has_shadow_map())
             {
-                records = &refresh_shadow_casters(run.scn, run.culling.layers);
+                stats_.culled_shadow_casters += caster_count - item.generator->count_held_casters(shadow_light_casters_);
             }
-            render_light_shadows(run, item, *records);
-            count_culled_casters(*item.generator);
         }
         skipped_shadow_lights_ += item.generator->is_out_of_passes() ? 1u : 0u;
     }
@@ -214,7 +128,7 @@ void deferred::render_light_shadows(const run_context& run, const shadow_light& 
 
     auto& generator = *item.generator;
     generator.update(run.culling.cam, item.settings, item.frame);
-    gather_light_casters(run, item);
+    gather_light_casters(run, item, records);
     // Nothing in reach: skip, unless the maps still show casters that have since left.
     if(shadow_light_casters_.empty() && !generator.needs_clear())
     {
@@ -226,39 +140,41 @@ void deferred::render_light_shadows(const run_context& run, const shadow_light& 
     generator.generate_shadowmaps(shadow_light_casters_, records, run.culling.cam, &stats_);
 }
 
-void deferred::count_culled_casters(const shadow::shadowmap_generator& generator)
+void deferred::gather_light_casters(const run_context& run, const shadow_light& item, const model_render_records& records)
 {
-    // A light left without a map culls nothing: it has no shadow at all.
-    if(!pipeline_stats::are_view_counts_requested() || !generator.has_shadow_map())
-    {
-        return;
-    }
-    const auto caster_count = uint32_t(shadow_static_casters_.size() + shadow_dynamic_casters_.size());
-    stats_.culled_shadow_casters += caster_count - generator.count_held_casters(shadow_light_casters_);
-}
+    APP_SCOPE_PERF("Rendering/Shadow Caster Cull Per Light");
+    const shadow::caster_test find_views = item.generator->make_caster_test(run.culling.cam);
+    records.get_index().query(find_views, caster_hits_);
 
-void deferred::gather_light_casters(const run_context& run, const shadow_light& item)
-{
-    if(item.settings.type != light_type::directional)
+    shadow_light_casters_.clear();
+    shadow_moving_casters_.clear();
+    caster_hits_.for_each(
+        [&](uint32_t slot, uint8_t view_mask)
+        {
+            const auto& record = *records.find(slot);
+            if(!record.casts_shadow_on(run.culling.layers))
+            {
+                return;
+            }
+            auto& casters = record.is_static ? shadow_light_casters_ : shadow_moving_casters_;
+            const auto entity = run.scn.create_handle(records.get_entity(slot));
+            casters.push_back({entity, record.world_bounds, nullptr, nullptr, slot, view_mask});
+        });
+    // After those that stand still, whose places a mover that comes or goes then leaves as they were.
+    shadow_light_casters_.insert(shadow_light_casters_.end(), shadow_moving_casters_.begin(), shadow_moving_casters_.end());
+
+    // A probe's cascades are its own, and a capture does not keep one moment of the sources' motion.
+    if(item.settings.type == light_type::directional && !run.is_camera_run())
     {
-        cull_shadow_casters(shadow_static_casters_,
-                            shadow_dynamic_casters_,
-                            instance_source_casters_,
-                            item.reach,
-                            shadow_light_casters_);
         return;
     }
-    // A directional light reaches every caster; its generator culls them against the view.
-    shadow_light_casters_.assign(shadow_static_casters_.begin(), shadow_static_casters_.end());
-    shadow_light_casters_.insert(shadow_light_casters_.end(),
-                                 shadow_dynamic_casters_.begin(),
-                                 shadow_dynamic_casters_.end());
-    // A probe's cascades are its own, and a capture does not keep one moment of the sources' motion.
-    if(run.is_camera_run())
+    for(const auto& source : instance_source_casters_)
     {
-        shadow_light_casters_.insert(shadow_light_casters_.end(),
-                                     instance_source_casters_.begin(),
-                                     instance_source_casters_.end());
+        if(const uint8_t view_mask = find_views(source.world_bounds); view_mask != 0u)
+        {
+            shadow_light_casters_.push_back(source);
+            shadow_light_casters_.back().view_mask = view_mask;
+        }
     }
 }
 

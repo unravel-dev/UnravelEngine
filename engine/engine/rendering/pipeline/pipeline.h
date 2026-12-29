@@ -14,6 +14,7 @@
 #include <graphics/render_view.h>
 #include <hpp/optional.hpp>
 #include <math/color.h>
+#include <spatial/box_index.h>
 
 #include <cstdint>
 #include <functional>
@@ -444,32 +445,20 @@ public:
     static void apply_transparent_background(run_params& params);
 
     /**
-     * @brief Finds the scene's models that draw in a view, with the level of detail each draws there.
+     * @brief Finds the scene's models that draw in a view, with the level of detail each draws there, in an order that
+     *        holds from frame to frame.
      * @param scn The scene to gather models from.
      * @param culling The view to look for them in.
      * @param query Which models to look for.
      * @param dt The time the levels' fades advance by.
-     * @param on_visible Called for each model of the view, in an order that holds from frame to frame, with its slot in
-     *        the scene's model_render_records.
      * @param counts Takes how many models and submeshes the view keeps and turns down (pipeline_stats::visible_models
      *        and the ones after it), which costs another walk over the models; null counts nothing.
      */
-    void gather_visible_models(scene& scn,
+    auto gather_visible_models(scene& scn,
                                const culling_view& culling,
                                visibility_flags query,
                                delta_t dt,
-                               const std::function<void(entt::handle entity, uint32_t slot, const lod_data& lod_data)>& on_visible,
-                               pipeline_stats* counts = nullptr);
-
-    /**
-     * @brief Finds the scene's models that cast shadows, wherever they are.
-     * @param render_mask The layers to look on.
-     * @param on_caster Called for each of them with its slot in the scene's model_render_records and its record.
-     */
-    static void gather_shadow_casters(
-        scene& scn,
-        const layer_mask& render_mask,
-        const std::function<void(entt::handle entity, uint32_t slot, const model_cull_record& record)>& on_caster);
+                               pipeline_stats* counts = nullptr) -> visibility_set_models_t;
 
     /**
      * @brief LOD bias applied on top of the main selection when rendering shadows.
@@ -942,15 +931,18 @@ protected:
     entt::registry cache_registry_;
     entt::entity cache_entity_;
 
-    /// Counts what gather_visible_models, which filled cull_lods_, kept and turned down of @p records.
-    void count_culled_models(const model_render_records& records,
-                             const culling_view& culling,
-                             visibility_flags query,
-                             pipeline_stats& counts) const;
+    /// A model gather_visible_models found in the view, by its slot in the scene's model_render_records.
+    struct culled_model
+    {
+        uint32_t slot{0};
+        /// The level the model draws there, kept by its component; null when it does not draw.
+        const lod_data* lods{};
+    };
 
-    /// gather_visible_models scratch, reused across calls: per slot of the scene's model_render_records, the level the
-    /// model draws in the view (kept by its component), or null when it does not.
-    std::vector<const lod_data*> cull_lods_;
+    /// gather_visible_models scratch, reused across calls: the models whose box is in the view, in the order of their
+    /// slots.
+    std::vector<culled_model> culled_models_;
+    spatial::slot_hits view_hits_;
 };
 } // namespace rendering
 } // namespace unravel

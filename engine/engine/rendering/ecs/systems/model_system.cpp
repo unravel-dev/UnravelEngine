@@ -151,10 +151,6 @@ auto model_system::on_frame_before_render(scene& scn, const frame_times& times) 
 
     auto frame = gfx::get_render_frame();
 
-    // Retires the cached shadow caster lists when a STATIC caster changed. Only written on a
-    // change, so the common frame never touches it; relaxed because the single bump below is
-    // what publishes the result, after the pool has joined.
-    std::atomic<bool> static_casters_changed{false};
     // Models that share an ancestor (a sword under a character's hand bone, props under one
     // group) would resolve it lazily from several tasks at once; resolve those chains first.
     for(const auto entity : view)
@@ -237,20 +233,6 @@ auto model_system::on_frame_before_render(scene& scn, const frame_times& times) 
                       const render_change::mask changes = (is_moved ? render_change::placement : render_change::none) |
                                                           (is_pose_changed ? render_change::pose : render_change::none);
                       model_comp.update_change_stamps(frame, changes);
-
-                      // AFTER update_world_bounds: a bounds change it just published has to be
-                      // seen this frame, not next. The model slot says its bounds moved or a
-                      // setter touched it.
-                      const bool are_bounds_changed = model_comp.is_dirty(dirty_ids::render_change);
-                      model_comp.set_dirty(dirty_ids::render_change, false);
-
-                      // Dynamic casters are re-read every frame by the shadow pass, so only a
-                      // static one can invalidate the cache. A model that STOPPED being a
-                      // static caster bumped the revision through model_component::touch().
-                      if((is_moved || are_bounds_changed) && model_comp.is_static() && model_comp.casts_shadow())
-                      {
-                          static_casters_changed.store(true, std::memory_order_relaxed);
-                      }
                       records.write(entity, transform_comp, model_comp);
                       // One that no view drew last frame (off screen and outside every shadow) keeps its last shape,
                       // unless it comes into a camera's view: it takes its shape then, as skinning takes its pose.
@@ -258,10 +240,6 @@ auto model_system::on_frame_before_render(scene& scn, const frame_times& times) 
                              (model_comp.was_used_last_frame() || is_in_any_view(view_frustums, model_comp.get_world_bounds()));
                   });
 
-    if(static_casters_changed.load(std::memory_order_relaxed))
-    {
-        bump_shadow_caster_revision(*scn.registry, entt::null);
-    }
     records.finish_pass();
     return morph_models;
 }

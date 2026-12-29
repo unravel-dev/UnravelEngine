@@ -55,6 +55,7 @@ target_link_libraries (${target_name}
     cmd_line
     concurrency
     raytracing
+    spatial
     memory
     ospp
     audiopp

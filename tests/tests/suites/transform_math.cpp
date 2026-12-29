@@ -24,6 +24,8 @@
  * And the scales the distance fields convert their distances with (math::get_distance_scale): never too long under shear,
  * the axes' own lengths without it.
  *
+ * And a box against a sphere: whether they touch, and whether the box is whole inside.
+ *
  * And the frame a light is placed with (light_component::get_light_frame): its axes follow the global transform under
  * a rotated, stretched or mirrored parent, without its scale.
  */
@@ -39,6 +41,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -1472,6 +1475,26 @@ void test_placed_box_radius()
     check_near(math::get_placed_box_radius(slanted, half), farthest, 1e-4f, "under shear: its farthest corner");
 }
 
+void test_boxes_against_spheres()
+{
+    std::printf("test_boxes_against_spheres\n");
+    const math::bbox box(math::vec3(-1.0f, -2.0f, -3.0f), math::vec3(1.0f, 2.0f, 3.0f));
+    check(box.intersect(math::bsphere(math::vec3(0.0f), 0.5f)), "a sphere inside the box touches it");
+    check(box.intersect(math::bsphere(math::vec3(4.0f, 0.0f, 0.0f), 3.01f)), "as does one that reaches a face");
+    check(!box.intersect(math::bsphere(math::vec3(4.0f, 0.0f, 0.0f), 2.99f)), "one that stops short does not");
+    check(!box.intersect(math::bsphere(math::vec3(3.0f, 4.0f, 0.0f), 2.5f)), "nor one that reaches the planes of two faces but not their edge");
+
+    const float to_corner = math::length(math::vec3(1.0f, 2.0f, 3.0f));
+    check(box.is_inside(math::bsphere(math::vec3(0.0f), to_corner + 0.01f)), "a sphere around every corner holds the box");
+    check(!box.is_inside(math::bsphere(math::vec3(0.0f), to_corner - 0.01f)), "one that leaves the corners out does not");
+    check(!box.is_inside(math::bsphere(math::vec3(0.1f, 0.0f, 0.0f), to_corner)), "nor one of that size beside the center");
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const math::bbox lost{math::vec3(nan), math::vec3(nan)};
+    check(lost.intersect(math::bsphere(math::vec3(0.0f), 1.0f)) && !lost.is_inside(math::bsphere(math::vec3(0.0f), 1.0f)),
+          "a box that is nowhere may touch any sphere and is inside none");
+}
+
 void test_light_frame_follows_the_global_axes()
 {
     std::printf("test_light_frame_follows_the_global_axes\n");
@@ -1616,6 +1639,7 @@ void run_transform_math_suite(rtti::context& /*ctx*/)
         RUN_CASE(test_largest_stretch());
         RUN_CASE(test_distance_scale());
         RUN_CASE(test_placed_box_radius());
+        RUN_CASE(test_boxes_against_spheres());
         RUN_CASE(test_light_frame_follows_the_global_axes());
         run_property_tests();
     }

@@ -11,6 +11,7 @@
 
 #include <base/prefetch.hpp>
 #include <math/math.h>
+#include <spatial/box_index.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -47,6 +48,18 @@ struct model_cull_record
     auto is_too_small(float screen_radius_squared) const -> bool
     {
         return world_bounds.is_populated() && screen_radius_squared < cull_radius_squared;
+    }
+
+    /// Whether the model is on one of the layers of @p mask.
+    auto is_on(const layer_mask& mask) const -> bool
+    {
+        return (layers & mask.mask) != 0;
+    }
+
+    /// Whether the model casts shadows and is on one of the layers of @p mask.
+    auto casts_shadow_on(const layer_mask& mask) const -> bool
+    {
+        return casts_shadow && is_on(mask);
     }
 };
 
@@ -415,8 +428,10 @@ private:
  * model_system writes all of them once a frame, in the walk that brings every active model's pose, bounds and change
  * stamps up to date, so nothing has to report a change. They hold the enabled models that have a model to draw, each at
  * its place in the model components' pool: a slot, which stays the model's own for as long as it lives. A model added,
- * removed, activated or edited after the walk moves the scene's shadow_caster_revision; get_current then writes them
- * again.
+ * removed, activated or edited after the walk retires them (retire); get_current then writes them again.
+ *
+ * What looks for the models somewhere asks the index of their boxes (get_index) and opens the records of those it finds:
+ * reading every record is for what needs every model.
  *
  * Lives in the registry context, so it dies with the scene.
  */
@@ -441,6 +456,11 @@ public:
     {
         return registry.ctx().find<model_render_records>();
     }
+
+    /// Has the next get_current write the records of @p registry again, for what the walk cannot see: a model or an
+    /// activation that came or went, a model edited after the walk. Shaped for an entt on_construct / on_destroy sink,
+    /// which is why the entity is unused.
+    static void retire(entt::registry& registry, entt::entity entity);
 
     /// Starts writing the records of @p registry's models again. Until finish_pass they hold only the models written
     /// since.
@@ -468,6 +488,16 @@ public:
     {
         return slot < records_.size() && records_[slot].pass == pass_ ? &records_[slot] : nullptr;
     }
+
+    /// The model_cull_record::world_bounds of every record that has them measured, to find the slots in a view, in a
+    /// light's reach or along a ray. Every slot a query gives has a record, until the records are written again.
+    auto get_index() const -> const spatial::box_index&
+    {
+        return index_;
+    }
+
+    /// Counts the models that cast shadows on the layers of @p mask, for the statistics.
+    auto count_shadow_casters(const layer_mask& mask) const -> uint32_t;
 
     /// The draw record at @p slot, or null when the model there is not one rigid submesh in one place.
     auto find_draw(uint32_t slot) const -> const model_draw_record*
@@ -574,7 +604,9 @@ private:
     auto is_current() const -> bool;
 
     std::vector<model_cull_record> records_;
-    /// Apart from the cull records, which every view streams whole.
+    /// See get_index.
+    spatial::box_index index_;
+    /// Apart from the cull records: a cull reads those of many models that it then turns down.
     std::vector<model_draw_record> draws_;
     /// Apart from the draw records: only the shadows of the models with has_tighter_bounds read them.
     std::vector<math::bbox> draw_bounds_;
@@ -589,9 +621,10 @@ private:
     const entt::storage_for_t<layer_component>* layers_{};
     /// Counts the passes; 0 before the first.
     uint32_t pass_{0};
-    /// The shadow_caster_revision and the render frame of the last pass.
-    uint64_t revision_{0};
+    /// The render frame of the last pass.
     uint64_t frame_{0};
+    /// See retire.
+    bool is_retired_{false};
 };
 
 inline drawn_model::drawn_model(const model_render_records& records, uint32_t slot)

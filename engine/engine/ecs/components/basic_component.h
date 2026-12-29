@@ -12,8 +12,8 @@ namespace unravel
  * (is_dirty(id) / set_dirty(id, ...)).
  *
  * ONE numbering, shared by every component that has them, so a slot means the same thing
- * wherever it is read: a consumer that watches an entity's transform AND its model asks both
- * for the same id. A component only ever sets the slots that apply to it, and the rest stay
+ * wherever it is read: a consumer that watches two components of an entity asks both for the
+ * same id. A component only ever sets the slots that apply to it, and the rest stay
  * clean. Register new consumers here rather than per component, so slots cannot collide - the
  * bitset has 32 of them.
  */
@@ -32,11 +32,9 @@ struct dirty_ids
         /// of another, and the two refreshes run in parallel. On transform_component.
         model_owner_pose = 3,
         /// Render change tracking: consumed once per render frame by
-        /// model_system::on_frame_before_render, from BOTH components. On the transform it
-        /// is the placement change of the model's render_change_stamps (and the velocity
-        /// buffer's per-object motion); on the model it says its world bounds moved or a
-        /// setter touched it, which retires the cached caster lists for a STATIC caster
-        /// (see shadow_caster_revision).
+        /// model_system::on_frame_before_render. The placement change of the model's
+        /// render_change_stamps, and the velocity buffer's per-object motion. On
+        /// transform_component.
         render_change = 4,
     };
 };

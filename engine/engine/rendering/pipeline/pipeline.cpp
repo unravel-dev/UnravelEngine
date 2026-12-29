@@ -1017,93 +1017,55 @@ void pipeline::set_shadow_lod_bias(float bias)
 
 namespace
 {
-/// Fewest models culled across the frame pool: for fewer, waking the pool costs more than reading the records and opening
-/// the models in view.
-constexpr uint32_t MIN_PARALLEL_CULLS = 3072;
+/// Fewest models of a view opened across the frame pool: for fewer, waking the pool costs more than opening them.
+constexpr size_t MIN_PARALLEL_OPENS = 384;
 
 /// Whether @p record is of a model that @p query asks for, on one of the layers of @p render_mask.
 auto is_queried_model(const model_cull_record& record, pipeline::visibility_flags query, const layer_mask& render_mask) -> bool
 {
-    return (record.layers & render_mask.mask) != 0 &&
-           ((query & pipeline::visibility_query::is_static) == 0 || record.is_static) &&
+    return record.is_on(render_mask) && ((query & pipeline::visibility_query::is_static) == 0 || record.is_static) &&
            ((query & pipeline::visibility_query::is_shadow_caster) == 0 || record.casts_shadow);
 }
 
-/// Whether the model of @p record is in @p cam's view: measured, in its frustum and large enough on screen.
-auto is_model_in_view(const model_cull_record& record, const camera& cam) -> bool
+/// Whether a view sees a box (spatial::group_test).
+struct view_test
 {
-    return record.world_bounds.is_populated() && cam.get_frustum().test_aabb(record.world_bounds) &&
-           !record.is_too_small(compute_bounds_screen_radius_squared(record.world_bounds, cam));
-}
-} // namespace
+    const math::frustum& frustum;
 
-void pipeline::gather_visible_models(scene& scn,
-                                     const culling_view& culling,
-                                     visibility_flags query,
-                                     delta_t dt,
-                                     const std::function<void(entt::handle entity, uint32_t slot, const lod_data& lod_data)>& on_visible,
-                                     pipeline_stats* counts)
-{
-    APP_SCOPE_PERF("Rendering/Cull Models");
-    static const std::string thread_name = "Rendering/Cull Models Thread";
-    const auto& records = model_render_records::get_current(*scn.registry);
-    const uint32_t slot_count = records.get_slot_count();
-    const camera& cam = culling.cam;
-    // Resolves what the camera caches at its first use (the projection with it), which the tasks may not do.
-    cam.get_frustum();
-    const uint64_t frame = gfx::get_render_frame();
-
-    // One result per slot, reused across calls: no task writes what another one does, and the visible set comes out in
-    // the order of the slots, the same every frame.
-    cull_lods_.assign(slot_count, nullptr);
-    poolstl::for_each_par_if(slot_count >= MIN_PARALLEL_CULLS,
-                             poolstl::iota_iter<uint32_t>(0),
-                             poolstl::iota_iter<uint32_t>(slot_count),
-                             [&](uint32_t slot)
-                             {
-                                 const auto* record = records.find(slot);
-                                 if(record == nullptr || !is_queried_model(*record, query, culling.layers) ||
-                                    !is_model_in_view(*record, cam))
-                                 {
-                                     return;
-                                 }
-                                 // Only a model in the view is opened. Its mesh may be read, which takes a registered
-                                 // thread.
-                                 tpp::this_thread::register_this_thread(thread_name, true);
-                                 auto& model_comp = scn.registry->get<model_component>(records.get_entity(slot));
-                                 cull_lods_[slot] = model_comp.update_view_lod(cam, frame, dt.count());
-                             });
-
-    for(uint32_t slot = 0; slot < slot_count; ++slot)
+    auto operator()(const math::bbox& bounds, uint8_t /*candidates*/) const -> uint8_t
     {
-        if(cull_lods_[slot] != nullptr)
-        {
-            on_visible(scn.create_handle(records.get_entity(slot)), slot, *cull_lods_[slot]);
-        }
+        return frustum.test_aabb(bounds) ? 1 : 0;
     }
-    if(counts != nullptr)
-    {
-        count_culled_models(records, culling, query, *counts);
-    }
-}
 
-void pipeline::count_culled_models(const model_render_records& records,
-                                   const culling_view& culling,
-                                   visibility_flags query,
-                                   pipeline_stats& counts) const
+    auto holds(const math::bbox& bounds, uint8_t /*is_in_view*/) const -> bool
+    {
+        return frustum.classify_aabb(bounds) == math::volume_query::inside;
+    }
+};
+
+/// Counts the models of @p records that @p query asks for, and their submeshes: @p visible, which @p culling draws, and
+/// the others.
+void count_culled_models(const model_render_records& records,
+                         const visibility_set_models_t& visible,
+                         const culling_view& culling,
+                         pipeline::visibility_flags query,
+                         pipeline_stats& counts)
 {
     APP_SCOPE_PERF("Rendering/Count Culled Models");
     const auto get_slot = [](size_t index)
     {
         return uint32_t(index);
     };
-    for(uint32_t slot = 0; slot < cull_lods_.size(); ++slot)
+    // In the order of the slots, as the records are.
+    auto next_visible = visible.begin();
+    for(uint32_t slot = 0; slot < records.get_slot_count(); ++slot)
     {
         records.prefetch_draws(get_slot, slot);
         submesh_counts submeshes;
-        if(const auto* lods = cull_lods_[slot]; lods != nullptr)
+        if(next_visible != visible.end() && next_visible->slot == slot)
         {
-            submeshes = records.count_submeshes(slot, lods->current_lod_index, &culling.cam);
+            submeshes = records.count_submeshes(slot, next_visible->lod_data.current_lod_index, &culling.cam);
+            ++next_visible;
         }
         else if(const auto* record = records.find(slot); record != nullptr && is_queried_model(*record, query, culling.layers))
         {
@@ -1116,22 +1078,62 @@ void pipeline::count_culled_models(const model_render_records& records,
         counts.culled_models += submeshes.visible == 0 && submeshes.culled > 0 ? 1 : 0;
     }
 }
+} // namespace
 
-void pipeline::gather_shadow_casters(
-    scene& scn,
-    const layer_mask& render_mask,
-    const std::function<void(entt::handle entity, uint32_t slot, const model_cull_record& record)>& on_caster)
+auto pipeline::gather_visible_models(scene& scn,
+                                     const culling_view& culling,
+                                     visibility_flags query,
+                                     delta_t dt,
+                                     pipeline_stats* counts) -> visibility_set_models_t
 {
-    APP_SCOPE_PERF("Rendering/Gather Shadow Casters");
+    APP_SCOPE_PERF("Rendering/Cull Models");
+    static const std::string thread_name = "Rendering/Cull Models Thread";
     const auto& records = model_render_records::get_current(*scn.registry);
-    for(uint32_t slot = 0; slot < records.get_slot_count(); ++slot)
-    {
-        const auto* record = records.find(slot);
-        if(record != nullptr && is_queried_model(*record, visibility_query::is_shadow_caster, render_mask))
+    const camera& cam = culling.cam;
+    // Resolves what the camera caches at its first use (the projection with it), which the tasks may not do.
+    const view_test is_in_view{cam.get_frustum()};
+    const uint64_t frame = gfx::get_render_frame();
+
+    records.get_index().query(is_in_view, view_hits_);
+    culled_models_.clear();
+    view_hits_.for_each(
+        [&](uint32_t slot, uint8_t /*is_in_view*/)
         {
-            on_caster(scn.create_handle(records.get_entity(slot)), slot, *record);
+            culled_models_.push_back({slot, nullptr});
+        });
+    // No task writes what another one does, and the models stay in the order of their slots, the same every frame.
+    poolstl::for_each_par_if(culled_models_.size() >= MIN_PARALLEL_OPENS,
+                             culled_models_.begin(),
+                             culled_models_.end(),
+                             [&](culled_model& found)
+                             {
+                                 const auto& record = *records.find(found.slot);
+                                 if(!is_queried_model(record, query, culling.layers) ||
+                                    record.is_too_small(compute_bounds_screen_radius_squared(record.world_bounds, cam)))
+                                 {
+                                     return;
+                                 }
+                                 // Only a model that draws is opened. Its mesh may be read, which takes a registered
+                                 // thread.
+                                 tpp::this_thread::register_this_thread(thread_name, true);
+                                 auto& model_comp = scn.registry->get<model_component>(records.get_entity(found.slot));
+                                 found.lods = model_comp.update_view_lod(cam, frame, dt.count());
+                             });
+
+    visibility_set_models_t visible;
+    visible.reserve(culled_models_.size());
+    for(const auto& found : culled_models_)
+    {
+        if(found.lods != nullptr)
+        {
+            visible.push_back({scn.create_handle(records.get_entity(found.slot)), found.slot, *found.lods});
         }
     }
+    if(counts != nullptr)
+    {
+        count_culled_models(records, visible, culling, query, *counts);
+    }
+    return visible;
 }
 
 auto pipeline::create_run_params(entt::handle camera_ent) const -> rendering::pipeline::run_params

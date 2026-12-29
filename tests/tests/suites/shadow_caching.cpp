@@ -17,10 +17,12 @@
  *     change none;
  *   - a spot or point light the frame has no render passes left for goes unshadowed instead of splitting the frame, and
  *     renders its maps once there are some;
+ *   - the index of the models' boxes finds for a light the casters of each of its views that testing every box does;
  *   - the statistics count a caster as drawn only in the frame that draws it, and a map that is reused still holds it.
  */
 
 #include "../tests.h"
+#include "indexed_boxes.h"
 #include "scene_asset_fixture.h"
 
 #include <engine/assets/asset_manager.h>
@@ -41,6 +43,7 @@
 #include <engine/rendering/shadow.h>
 #include <graphics/graphics.h>
 #include <graphics/render_pass.h>
+#include <spatial/box_index.h>
 
 #include <algorithm>
 #include <array>
@@ -48,7 +51,9 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <random>
 #include <string>
+#include <vector>
 
 using namespace unravel::test;
 
@@ -374,6 +379,59 @@ void test_lights_past_the_last_passes_go_unshadowed()
     gfx::render_pass::reset();
 }
 
+void test_a_light_finds_the_casters_of_its_views()
+{
+    std::printf("the index gives a light the casters, and the views of each, that its test of every box does\n");
+    std::mt19937 random(23u);
+    std::uniform_real_distribution<float> place(-120.0f, 120.0f);
+    std::uniform_real_distribution<float> size(0.05f, 2.0f);
+    indexed_boxes boxes;
+    for(int i = 0; i < 6000; ++i)
+    {
+        const float x = place(random);
+        const float y = place(random) * 0.1f;
+        const math::vec3 center(x, y, place(random));
+        const math::vec3 extents(i % 500 == 0 ? 90.0f : size(random));
+        boxes.add({center - extents, center + extents});
+    }
+    boxes.refresh();
+    check(boxes.keep_up(), "the index finds an order for them");
+
+    static_assert(spatial::group_test<shadow::caster_test>);
+    const auto resources = std::make_shared<shadow::shadow_resources>();
+    camera cam;
+    cam.set_viewport_size({640, 360});
+    cam.look_at(math::vec3(-20.0f, 6.0f, -40.0f), math::vec3(0.0f));
+    math::transform tilted;
+    tilted.set_rotation_euler_degrees({40.0f, 30.0f, 0.0f});
+    for(const auto type : {light_type::directional, light_type::point, light_type::spot})
+    {
+        shadow::shadowmap_generator generator(resources);
+        generator.update(cam, make_shadow_light(type), tilted);
+        const auto test = generator.make_caster_test(cam);
+        spatial::slot_hits hits;
+        boxes.index.query(test, hits);
+        std::vector<uint8_t> found(boxes.bounds.size(), 0);
+        hits.for_each(
+            [&](uint32_t slot, uint8_t view_mask)
+            {
+                found[slot] = view_mask;
+            });
+        size_t caster_count = 0;
+        size_t difference_count = 0;
+        for(uint32_t slot = 0; slot < boxes.bounds.size(); ++slot)
+        {
+            const uint8_t expected = test(boxes.bounds[slot]);
+            caster_count += expected != 0 ? 1 : 0;
+            difference_count += found[slot] != expected ? 1 : 0;
+        }
+        const std::string name = "light type " + std::to_string(int(type));
+        std::printf("  %s: %zu of %zu boxes cast\n", name.c_str(), caster_count, boxes.bounds.size());
+        check(caster_count > 0 && caster_count < boxes.bounds.size(), name + ": some cast and some do not");
+        check_eq(difference_count, size_t(0), name + ": every box has the views its own test gives it");
+    }
+}
+
 void test_statistics_count_the_casters_a_map_draws()
 {
     std::printf("the statistics count the casters a light's map draws, not the ones a reused map shows\n");
@@ -401,17 +459,20 @@ void test_statistics_count_the_casters_a_map_draws()
         gfx::frame();
         gfx::render_pass::reset();
         system.on_frame_before_render(scn, frame_times{});
-        shadow::shadow_map_models_t casters;
-        rendering::pipeline::gather_shadow_casters(
-            scn,
-            layer_mask{layer_reserved::everything_layer},
-            [&](entt::handle entity, uint32_t slot, const model_cull_record& record)
-            {
-                casters.push_back({entity, record.world_bounds, nullptr, nullptr, slot});
-            });
         rendering::pipeline_stats stats;
         lamp.update(cam, settings, math::transform{});
-        lamp.generate_shadowmaps(casters, model_render_records::get_current(*scn.registry), cam, &stats);
+        auto& records = model_render_records::get_current(*scn.registry);
+        spatial::slot_hits hits;
+        records.get_index().query(lamp.make_caster_test(cam), hits);
+        shadow::shadow_map_models_t casters;
+        hits.for_each(
+            [&](uint32_t slot, uint8_t view_mask)
+            {
+                const auto entity = scn.create_handle(records.get_entity(slot));
+                casters.push_back({entity, records.find(slot)->world_bounds, nullptr, nullptr, slot, view_mask});
+            });
+        check_eq(casters.size(), size_t(2), "the light's test finds the two cubes in front of it");
+        lamp.generate_shadowmaps(casters, records, cam, &stats);
         return std::make_pair(stats, lamp.count_held_casters(casters));
     };
     const auto [first, first_held] = render();
@@ -438,6 +499,7 @@ void run_shadow_pass_cases()
     RUN_CASE(test_a_light_frees_maps_that_no_longer_fit());
     RUN_CASE(test_maps_take_the_passes_they_need());
     RUN_CASE(test_lights_past_the_last_passes_go_unshadowed());
+    RUN_CASE(test_a_light_finds_the_casters_of_its_views());
     RUN_CASE(test_statistics_count_the_casters_a_map_draws());
     gfx::shutdown();
 }

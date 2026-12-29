@@ -1,8 +1,8 @@
 # Render change tracking and shadow map caching
 
 How caches learn what changed (`engine/engine/rendering/render_change.h`), the shadow map cache that reads it
-(`shadowmap_generator`, `engine/engine/rendering/shadow.cpp`), and the packed records models are culled and drawn from. GI
-captures read the same feed ([gi.md](gi.md)).
+(`shadowmap_generator`, `engine/engine/rendering/shadow.cpp`), and the packed records models are culled and drawn from, with
+the index that finds them by place. GI captures read the same feed ([gi.md](gi.md)).
 
 ## Render change tracking
 
@@ -32,7 +32,7 @@ captures read the same feed ([gi.md](gi.md)).
 ## Render records
 
 - `model_render_records` (`engine/engine/rendering/model_render_records.h`, in the registry context) holds a small copy of
-  what the camera cull and the caster scans read of each model (`model_cull_record`), and of what drawing it reads
+  what the camera and the lights cull it by (`model_cull_record`), and of what drawing it reads
   (`model_draw_record`, `model_draw_parts`). `model_system::on_frame_before_render` writes every one of them once a frame,
   so no setter reports to them. The culls read the records and open a component only for a model they keep.
 - A model that is one rigid submesh in one place at every level of detail has a draw record. Every other one has parts, a
@@ -57,11 +57,31 @@ captures read the same feed ([gi.md](gi.md)).
   (`was_used_last_frame`) before the walk calls `model_render_records::hand_over_mark` for it first, as the animations do.
 - A new input of a cull is a field of `model_cull_record`, filled in `model_render_records::write`. A cull that opens the
   component to turn a model down brings back a wait for memory per model.
-- `get_current` writes the records again when `shadow_caster_revision` moved after the walk or no walk ran this frame. A
-  setter that changes what a record copies calls `model_component::touch`. A layer or a transform changed after the walk
+- `get_current` writes the records again when they were retired after the walk (`model_render_records::retire`: a model or
+  an activation came or went, a model was edited) or no walk ran this frame. A setter that changes what a record copies
+  calls `model_component::touch`, which retires them. A layer or a transform changed after the walk
   shows in the next frame, as bounds do.
 - A model outside the view keeps the level of detail it was last drawn with. `model_component::update_view_lod` gives one
   that comes back its level at once, without a fade.
+
+## The index of the models' boxes
+
+- `model_render_records::get_index` is a `spatial::box_index` (`engine/core/spatial/box_index.h`) over the
+  `world_bounds` of every record. What looks for the models in a place (a view, a light's reach, a ray) queries it with a
+  test of a box and opens the records of the slots it gets; it never loops over every record. What needs every model (the
+  statistics) does loop.
+- The test must turn down every box inside one it turns down. It sees the boxes of groups as well as those of models, so
+  it decides by the box alone: layers, casting and size are read from the record afterwards. A `spatial::group_test` also
+  says when a whole group gets one answer, so that its members are not tested.
+- Hits come in the order of the slots, whatever order the index keeps the boxes in. Shadow map keys and batches depend on
+  the order of the models, so a structure that replaces the blocks inside `box_index` keeps that.
+- The walk gives every box again each frame, so nothing reports a move and a query is right at once. The order of the
+  boxes only decides the cost: when groups have grown apart, `finish_pass` gives the threader's pool the index's upkeep
+  (`box_index::start_upkeep`), and a later walk takes the order that finds. No frame waits for it.
+- A model whose bounds are not measured yet is in no query.
+- A light's casters come from one query with `shadowmap_generator::make_caster_test`, which gives each its views
+  (`shadow_visibility_data::view_mask`): those that hold still first, then the ones that may move, then the instanced
+  sources.
 
 ## Shadow map caching
 
@@ -69,7 +89,7 @@ captures read the same feed ([gi.md](gi.md)).
 key changes.
 
 - Every input of a map reaches a key: `compute_view_settings_key` (epoch, map size, light type and implementation,
-  view and projection matrices, atlas placement serial) or `compute_caster_facts` (entity, LOD, the
+  view and projection matrices, a local light's radius, atlas placement serial) or `compute_caster_facts` (entity, LOD, the
   model's last change in `render_interest::shadow_caster`, which a loaded or reloaded mesh moves). A new per-object
   input goes through render change tracking; a global one calls `shadow::invalidate_cached_maps()` (the renderer does at
   play start, play end and return to foreground).
@@ -83,12 +103,12 @@ key changes.
   `render_interest::shadow_caster` `is_settling` over `MOVER_SETTLE_FRAMES`.
 - Shadow caster culling: `compute_shadow_view_mask` (`model.h`) is the one owner of which views a caster reaches,
   at model and submesh level; the mask ends at the first cascade fully containing the caster (the nested-cascade
-  rule the receiver's cascade selection depends on), and the sun's `shadow_reach` gate rejects casters whose
-  shadow cannot reach the view.
+  rule the receiver's cascade selection depends on). The light's `shadow_reach` rejects casters first: the sun's those
+  whose shadow cannot reach the view, a local light's those outside the sphere of what it lights.
 
 ## Verify
 
 - Suites "render change", "shadow caching", "shadow atlas", "render culling", "model culling",
-  "model draw records".
+  "model draw records", "box index".
 - Caching on vs off on a paused frame: the captures match. In a parked scene the cache renders nothing new: a
   detector that fires every frame there is a broken key (padding bytes in a hash, a write of an equal value).

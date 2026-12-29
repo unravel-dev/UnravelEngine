@@ -276,7 +276,7 @@ the G-buffer never hold screen AO, and direct light takes none. Read
 | Any shader | "eshader files"; compute shaders also "render feature shaders", "shader constant tables" |
 | Feature requirements, device caps | "render feature support", "render feature shaders", "feature limits" |
 | Render targets, `render_view` | "render view" |
-| Culling, batching, instancing | "model culling", "model draw records", "render culling", "instanced draws", "skinning palettes" |
+| Culling, batching, instancing | "box index", "model culling", "model draw records", "render culling", "instanced draws", "skinning palettes" |
 | Material properties, change keys | "render change", "shadow caching", "material instances" |
 | Lights | "lights", "feature limits" |
 | Shadows | "shadow atlas", "shadow caching", "cascade placement", "render culling" |

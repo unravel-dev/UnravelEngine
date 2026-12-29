@@ -186,22 +186,12 @@ auto is_offset_animated(const material* mat) -> bool
 
 auto deferred::collect_visible_models(const run_context& run) -> visibility_set_models_t
 {
-    visibility_set_models_t visibility_set;
     if(!runs_step(run.params, geometry_pass))
     {
-        return visibility_set;
+        return {};
     }
     const bool is_counting = run.is_camera_run() && pipeline_stats::are_view_counts_requested();
-    gather_visible_models(run.scn,
-                          run.culling,
-                          run.params.vflags,
-                          run.dt,
-                          [&](entt::handle entity, uint32_t slot, const lod_data& lod_data)
-                          {
-                              visibility_set.emplace_back(visibility_data{entity, slot, lod_data});
-                          },
-                          is_counting ? &stats_ : nullptr);
-    return visibility_set;
+    return gather_visible_models(run.scn, run.culling, run.params.vflags, run.dt, is_counting ? &stats_ : nullptr);
 }
 
 auto deferred::collect_model_batches(const visibility_data& element,

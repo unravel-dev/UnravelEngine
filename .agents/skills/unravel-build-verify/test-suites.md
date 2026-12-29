@@ -99,6 +99,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `shader constant tables` | no shipped shader indexes a constant table of 16 elements or more at run time |
 | `gi constants / reference oracle` | GI constants in C++ against the shader mirror, the reference tracer, GI shader compiles |
 | `gi bake / sdf / clipmap` | surface cache bake, distance fields, clipmap invariants |
+| `box index` | the boxes models are searched by (`engine/core/spatial`): queries held against a test of every box while things move, come and go, and when a new order is asked for |
 | `raytracing backends` | the engine's BVH and Embree (`engine/core/raytracing`) on every backend the build has |
 | `world triangles` | the triangles rays are traced through (`engine/engine/rendering/tracing`): the packed rows, each submesh's LODs and their file, the LOD choice, the pool |
 | `mesh shapes` | the built-in shapes (`engine_data/data/meshes`): their compile, and images upright and unmirrored on every side |

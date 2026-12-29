@@ -14,6 +14,7 @@
  *     their model gives;
  *   - a model that comes into a view takes its level of detail at once, one that stays in it fades to another, by one
  *     step a frame however often the frame culls for the camera;
+ *   - the walk has the boxes the views search put in order on another thread, and takes that order;
  *   - the statistics count every model with something to draw once, as visible or as culled.
  *
  * Headless safe: the meshes keep their vertices in system memory, and the pipeline that culls is never initialized.
@@ -35,8 +36,10 @@
 #include <engine/rendering/mesh_shape.h>
 #include <engine/rendering/model_render_records.h>
 #include <engine/rendering/pipeline/pipeline.h>
+#include <engine/threading/threader.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -162,15 +165,10 @@ auto find_visible(culling_pipeline& pipeline,
 {
     std::vector<entt::entity> visible;
     const gfx::render_view rview;
-    pipeline.gather_visible_models(scn,
-                                   {cam, mask, rview},
-                                   query,
-                                   delta_t(0.016f),
-                                   [&](entt::handle entity, uint32_t /*slot*/, const lod_data& /*lod*/)
-                                   {
-                                       visible.push_back(entity.entity());
-                                   },
-                                   counts);
+    for(const auto& found : pipeline.gather_visible_models(scn, {cam, mask, rview}, query, delta_t(0.016f), counts))
+    {
+        visible.push_back(found.entity.entity());
+    }
     std::sort(visible.begin(), visible.end());
     return visible;
 }
@@ -210,25 +208,28 @@ void check_casters(scene& scn, const camera& cam, const std::string& when)
     const auto& records = model_render_records::get_current(*scn.registry);
     uint32_t wrong_records = 0;
     uint32_t wrong_levels = 0;
-    rendering::pipeline::gather_shadow_casters(
-        scn,
-        mask,
-        [&](entt::handle entity, uint32_t slot, const model_cull_record& record)
+    for(uint32_t slot = 0; slot < records.get_slot_count(); ++slot)
+    {
+        const auto* record = records.find(slot);
+        if(record == nullptr || !record->casts_shadow_on(mask))
         {
-            casters.push_back(entity.entity());
-            const auto& model_comp = entity.get<model_component>();
-            const auto& drawn = model_comp.get_drawn_model();
-            const auto& bounds = model_comp.get_world_bounds();
-            const bool is_same = records.get_entity(slot) == entity.entity() &&
-                                 record.world_bounds == bounds && record.is_static == model_comp.is_static() &&
-                                 record.shadow_change_frame ==
-                                     model_comp.get_change_stamps().get_last_change(render_interest::shadow_caster);
-            wrong_records += is_same ? 0 : 1;
-            const float radius = compute_bounds_screen_radius_squared(bounds, cam);
-            const bool is_same_level = records.pick_lod(slot, cam, radius, 1.0f) == drawn.compute_lod_index(bounds, cam, 1.0f);
-            const bool is_same_size = record.is_too_small(radius) == is_below_cull_size(drawn, bounds, cam);
-            wrong_levels += is_same_level && is_same_size ? 0 : 1;
-        });
+            continue;
+        }
+        const auto entity = scn.create_handle(records.get_entity(slot));
+        casters.push_back(entity.entity());
+        const auto& model_comp = entity.get<model_component>();
+        const auto& drawn = model_comp.get_drawn_model();
+        const auto& bounds = model_comp.get_world_bounds();
+        const bool is_same = record->world_bounds == bounds && record->is_static == model_comp.is_static() &&
+                             record->shadow_change_frame ==
+                                 model_comp.get_change_stamps().get_last_change(render_interest::shadow_caster);
+        wrong_records += is_same ? 0 : 1;
+        const float radius = compute_bounds_screen_radius_squared(bounds, cam);
+        const bool is_same_level = records.pick_lod(slot, cam, radius, 1.0f) == drawn.compute_lod_index(bounds, cam, 1.0f);
+        const bool is_same_size = record->is_too_small(radius) == is_below_cull_size(drawn, bounds, cam);
+        wrong_levels += is_same_level && is_same_size ? 0 : 1;
+    }
+    check_eq(records.count_shadow_casters(mask), uint32_t(casters.size()), when + ": the statistics count every caster");
     std::sort(expected.begin(), expected.end());
     std::sort(casters.begin(), casters.end());
     check(casters == expected, when + ": the shadow casters are the enabled models that cast");
@@ -357,6 +358,51 @@ void test_changes_after_the_walk()
     auto placed = add_culled_model(unwalked, math::vec3(0.0f, 0.0f, 10.0f));
     placed.get<model_component>().update_world_bounds(placed.get<transform_component>().get_transform_global());
     check(check_visible(pipeline, unwalked, cam, "a scene no walk saw") == 1, "its model is found all the same");
+}
+
+/// How many boxes a search in @p reach meters around a place of @p scn's models tests.
+auto count_box_tests(scene& scn, float reach) -> size_t
+{
+    size_t test_count = 0;
+    spatial::slot_hits hits;
+    model_render_records::get_current(*scn.registry)
+        .get_index()
+        .query(
+            [&](const math::bbox& bounds)
+            {
+                ++test_count;
+                return math::length(bounds.closest_point(math::vec3(50.0f)) - math::vec3(50.0f)) <= reach;
+            },
+            hits);
+    return test_count;
+}
+
+void test_the_walk_puts_the_index_in_order()
+{
+    std::printf("test_the_walk_puts_the_index_in_order\n");
+    scene scn("model culling order");
+    std::mt19937 random(11u);
+    add_random_models(scn, MANY_MODELS, random);
+    model_system system;
+    system.on_frame_before_render(scn, frame_times{});
+    const size_t at_first = count_box_tests(scn, 5.0f);
+    // The order is found on another thread, and taken by the walk after.
+    size_t in_order = at_first;
+    wait_until(
+        [&]()
+        {
+            // Runs the pool's jobs in the single-threaded mode.
+            engine::context().get_cached<threader>().process();
+            system.on_frame_before_render(scn, frame_times{});
+            in_order = count_box_tests(scn, 5.0f);
+            return in_order * 4 <= at_first;
+        },
+        std::chrono::seconds(20),
+        "a small search tests far fewer boxes once the models are in order");
+    std::printf("  a small search tests %zu boxes at first, %zu in order\n", at_first, in_order);
+    culling_pipeline pipeline;
+    check_visible(pipeline, scn, make_culling_camera(), "in order");
+    check_casters(scn, make_culling_camera(), "in order");
 }
 
 /// What the statistics count of the cull of @p scn's models on the layers of @p mask by @p cam.
@@ -489,6 +535,7 @@ void run_model_culling_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_random_scene(FEW_MODELS, "a small scene"));
     RUN_CASE(test_random_scene(MANY_MODELS, "a large scene"));
+    RUN_CASE(test_the_walk_puts_the_index_in_order());
     RUN_CASE(test_changes_after_the_walk());
     RUN_CASE(test_statistics_count_every_model_once());
     RUN_CASE(test_level_switches_match_the_model());

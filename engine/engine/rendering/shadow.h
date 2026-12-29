@@ -201,8 +201,7 @@ struct shadow_map_settings
 struct shadow_visibility_data
 {
     entt::handle entity;
-    /// The caster's world AABB, captured when the list was built so the per-light culling
-    /// walks this list alone instead of looking the model component up again for every light.
+    /// The caster's world AABB, which its shadow is culled by.
     math::bbox world_bounds;
     /// Set for an instanced source (mesh particles, scripted instance draws): its instances cast instead of the entity's model.
     const instanced_mesh_source* instances = nullptr;
@@ -210,6 +209,8 @@ struct shadow_visibility_data
     const shadow_geometry_source* geometry = nullptr;
     /// The model's slot in the scene's model_render_records; none for the two sources above.
     uint32_t slot = model_render_records::NO_SLOT;
+    /// The views of the light it casts into, a bit each, as the light's caster_test gives them.
+    uint8_t view_mask = 0;
 
     /// Whether the entity's model casts, not one of the two sources above.
     auto is_model() const -> bool
@@ -218,6 +219,32 @@ struct shadow_visibility_data
     }
 };
 using shadow_map_models_t = hpp::small_vector<shadow_visibility_data>;
+
+/**
+ * @brief Which views of a light's maps a world box casts into: a bit for each, by compute_shadow_view_mask. A box inside
+ *        another casts into none that the other does not (spatial::group_test). Points into the generator that made it
+ *        (shadowmap_generator::make_caster_test) and the camera it was made for: valid until either changes.
+ */
+struct caster_test
+{
+    const math::frustum* frustums = nullptr;
+    uint8_t view_count = 0;
+    /// Null for a spot or point light.
+    const math::frustum* nesting_frustums = nullptr;
+    shadow_reach reach;
+
+    /// @param candidate_mask The views to consider: those of a box around this one.
+    auto operator()(const math::bbox& bounds, uint8_t candidate_mask = ALL_SHADOW_VIEWS) const -> uint8_t
+    {
+        return compute_shadow_view_mask(frustums, view_count, bounds, nesting_frustums, reach, candidate_mask);
+    }
+
+    /// Whether every box inside @p bounds casts into the views @p view_mask that it does.
+    auto holds(const math::bbox& bounds, uint8_t view_mask) const -> bool
+    {
+        return holds_shadow_view_mask(frustums, view_mask, bounds, reach);
+    }
+};
 
 /**
  * @brief Shadow map caching (graphics.shadow_map_caching): a light's map, or a cascade of the sun, keeps its content
@@ -281,11 +308,15 @@ public:
     /// pass keeps sampling whatever the maps held last.
     auto needs_clear() const -> bool;
 
+    /// What finds the light's casters as the last @ref update placed its maps for @p cam: one whose shadow that camera
+    /// cannot see casts into none of a directional light's.
+    auto make_caster_test(const camera& cam) const -> caster_test;
+
     /**
      * @brief Renders the maps whose casters or settings changed, and keeps the others.
      *
-     * @p cam is the camera the last @ref update placed them for: the casters whose shadows it cannot see are left out,
-     * and the others cast at the level of detail it picks, with materials that read its position.
+     * @p models are the casters, each with the views @ref make_caster_test gives it. @p cam is the camera the last
+     * @ref update placed the maps for: they cast at the level of detail it picks, with materials that read its position.
      */
     void generate_shadowmaps(const shadow_map_models_t& models,
                              model_render_records& records,
@@ -463,9 +494,6 @@ private:
     /// for the lights whose views do not nest.
     auto get_nesting_frustums() const -> const math::frustum*;
 
-    /// Directional lights: the camera's reach test (shadow_reach); an empty one for the others.
-    auto make_shadow_reach(const camera& cam) const -> shadow_reach;
-
     /// Skinned casters batch when the instanced skinned program of this map's depth and packing exists.
     auto is_skinned_batching_enabled() const -> bool;
 
@@ -477,11 +505,9 @@ private:
     /// Works out every caster's facts into caster_facts_ and the collection's keys: the casters key with the settings
     /// of every view, the views' content hashes and the static copy's key.
     /// @param records The records of the models' scene: all that is read of a model here.
-    /// @param reach Directional lights: the camera's reach test; the camera then enters the casters key.
     /// @param batching_bits Which batching paths are on: they change how the casters are drawn.
     void compute_caster_facts(const shadow_map_models_t& models,
                               const model_render_records& records,
-                              const shadow_reach& reach,
                               const camera& cam,
                               uint64_t batching_bits,
                               shadow_collection& collection);
@@ -648,6 +674,9 @@ private:
     /// view origin, gfx::set_view_origin): a spot or point light's position, or for the cascades the camera position
     /// on a coarse grid, so a still map keeps its matrices while the camera moves within a cell.
     math::vec3 origin_{0.0f, 0.0f, 0.0f};
+
+    /// The sphere around what a spot or point light lights.
+    math::bsphere light_bounds_;
 
     float light_mtx_[16]{};
     float shadow_map_mtx_[ShadowMapRenderTargets::Count][16]{};

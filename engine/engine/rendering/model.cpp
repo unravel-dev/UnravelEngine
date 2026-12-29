@@ -1017,6 +1017,12 @@ auto shadow_reach::can_reach_view(const math::bbox& world_bounds) const -> bool
     return view_frustum->test_swept_aabb(world_bounds, light_direction, sweep_distance);
 }
 
+auto shadow_reach::holds(const math::bbox& world_bounds) const -> bool
+{
+    return (light_bounds == nullptr || world_bounds.is_inside(*light_bounds)) &&
+           (view_frustum == nullptr || view_frustum->classify_aabb(world_bounds) == math::volume_query::inside);
+}
+
 auto compute_shadow_view_mask(const math::frustum* frustums,
                               uint8_t view_count,
                               const math::bbox& world_bounds,
@@ -1024,7 +1030,8 @@ auto compute_shadow_view_mask(const math::frustum* frustums,
                               const shadow_reach& reach,
                               uint8_t candidate_mask) -> uint8_t
 {
-    if(!reach.can_reach_view(world_bounds))
+    const bool is_lit = reach.light_bounds == nullptr || world_bounds.intersect(*reach.light_bounds);
+    if(!is_lit || !reach.can_reach_view(world_bounds))
     {
         return 0u;
     }
@@ -1059,12 +1066,12 @@ auto holds_shadow_view_mask(const math::frustum* frustums,
                             const math::bbox& world_bounds,
                             const shadow_reach& reach) -> bool
 {
-    const auto holds = [&world_bounds](const math::frustum& frustum)
+    if(bx::countBits(uint32_t(view_mask)) != 1)
     {
-        return frustum.classify_aabb(world_bounds) == math::volume_query::inside;
-    };
-    return bx::countBits(uint32_t(view_mask)) == 1 && holds(frustums[bx::countTrailingZeros(uint32_t(view_mask))]) &&
-           (reach.view_frustum == nullptr || holds(*reach.view_frustum));
+        return false;
+    }
+    const auto& view = frustums[bx::countTrailingZeros(uint32_t(view_mask))];
+    return view.classify_aabb(world_bounds) == math::volume_query::inside && reach.holds(world_bounds);
 }
 
 auto model::get_empty_skinning() -> const std::vector<pose_mat4>&

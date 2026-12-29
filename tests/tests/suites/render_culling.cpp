@@ -344,7 +344,7 @@ void test_shadow_reach_rejects_casters_that_cannot_shadow_the_view()
 }
 
 /// What holds_shadow_view_mask says of a model must be so for every box inside the model's, with and without a view the
-/// shadows have to reach.
+/// shadows have to reach or a sphere the light does.
 void test_held_view_mask_is_every_submeshes()
 {
     const auto cascades = make_nested_cascades();
@@ -353,6 +353,10 @@ void test_held_view_mask_is_every_submeshes()
     reach.view_frustum = &view;
     reach.light_direction = math::vec3(0.0f, -1.0f, 0.0f);
     reach.max_distance = 20.0f;
+    const math::bsphere lit(math::vec3(4.0f, 0.0f, -3.0f), 18.0f);
+    shadow_reach lamp_reach;
+    lamp_reach.light_bounds = &lit;
+    const std::array<shadow_reach, 3> reaches{reach, shadow_reach{}, lamp_reach};
     constexpr int MODEL_COUNT = 40000;
     std::mt19937 random_engine(20261228u);
     std::uniform_real_distribution<float> position(-40.0f, 40.0f);
@@ -361,12 +365,13 @@ void test_held_view_mask_is_every_submeshes()
     int held = 0;
     int tested_apart = 0;
     int mismatches = 0;
+    int unlit = 0;
     for(int model_index = 0; model_index < MODEL_COUNT; ++model_index)
     {
         const math::vec3 center(position(random_engine), position(random_engine), position(random_engine));
         const math::vec3 extents(half_extent(random_engine), half_extent(random_engine), half_extent(random_engine));
         const math::bbox model_bounds(center - extents, center + extents);
-        const shadow_reach used_reach = model_index % 2 == 0 ? reach : shadow_reach{};
+        const shadow_reach& used_reach = reaches[size_t(model_index) % reaches.size()];
         const uint8_t model_mask = compute_shadow_view_mask(cascades.data(), CASCADE_COUNT, model_bounds, cascades.data(), used_reach);
         const bool is_held = holds_shadow_view_mask(cascades.data(), model_mask, model_bounds, used_reach);
         held += is_held ? 1 : 0;
@@ -377,9 +382,11 @@ void test_held_view_mask_is_every_submeshes()
             compute_shadow_view_mask(cascades.data(), CASCADE_COUNT, submesh_bounds, cascades.data(), used_reach, model_mask);
         tested_apart += submesh_mask != model_mask ? 1 : 0;
         mismatches += is_held && submesh_mask != model_mask ? 1 : 0;
+        unlit += used_reach.light_bounds != nullptr && !model_bounds.intersect(lit) && model_mask != 0u ? 1 : 0;
     }
     std::printf("  held masks: %d of %d models, %d submeshes cast elsewhere\n", held, MODEL_COUNT, tested_apart);
     check(mismatches == 0, "a held mask is the one of every box inside (" + std::to_string(mismatches) + " mismatches)");
+    check(unlit == 0, "a model outside the light's sphere casts into no view (" + std::to_string(unlit) + ")");
     check(held > MODEL_COUNT / 20 && tested_apart > MODEL_COUNT / 100, "the sweep has models of both kinds");
 }
 

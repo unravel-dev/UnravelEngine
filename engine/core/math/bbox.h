@@ -105,6 +105,12 @@ struct bbox
      */
     bool intersect(const bbox& bounds, const vec3& tolerance) const;
 
+    /// Whether the box and @p sphere touch.
+    bool intersect(const bsphere& sphere) const;
+
+    /// Whether no part of the box is outside @p sphere.
+    bool is_inside(const bsphere& sphere) const;
+
     /**
      * @brief Tests to see if a ray intersects the AABB
      * @param origin The origin of the ray

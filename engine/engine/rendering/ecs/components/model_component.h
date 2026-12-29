@@ -9,36 +9,12 @@
 #include <hpp/string_view.hpp>
 
 #include <atomic>
-#include <bitset>
 #include <string>
 #include <vector>
 #include <unordered_map>
 namespace unravel
 {
 class material;
-
-/**
- * @brief Counts changes to the SET of models, and to the edits of them, that the per-frame
- * model walk cannot observe: a model or an activation appearing or disappearing, or a model
- * edited after the walk (model_component::touch). The cached caster lists and the records the
- * views cull from (model_render_records) both hang on it, so it moves for every model, one that
- * casts no shadow included.
- *
- * Lives in the registry context, so it dies with the scene - no global table, nothing to
- * prune. Consumers cache the value they last built from and rebuild when it differs.
- */
-struct shadow_caster_revision
-{
-    uint64_t value{};
-};
-
-/// Bumps the scene's shadow_caster_revision. Shaped for an entt on_construct / on_destroy
-/// sink (which is why the entity is unused); also called directly when a model's caster flags
-/// change. Deliberately NOT overloaded: an overload set cannot be named in a sink connect<>.
-void bump_shadow_caster_revision(entt::registry& registry, entt::entity entity);
-
-/// The value of @p registry's shadow_caster_revision; 0 for a registry without one.
-auto get_shadow_caster_revision(const entt::registry& registry) -> uint64_t;
 
 /**
  * @brief The surfaces GI keeps for a model drawn by a pose override, in place of the drawn model's: submeshes of a mesh
@@ -86,14 +62,9 @@ enum class decal_receive : uint8_t
 class model_component : public component_crtp<model_component, owned_component>
 {
 public:
-    /// Indexed dirty flags for this model's render state. The slots are unravel::dirty_ids,
-    /// the same ones transform_component uses: the transform's copy says where a model IS,
-    /// this one what it renders as.
-
     /**
-     * @brief Marks every consumer of this model's render state dirty, bumps the scene's
-     * shadow_caster_revision because what it is culled by may have changed, and records @p reasons
-     * (render_change aspects) for the next update_change_stamps.
+     * @brief Retires the scene's model_render_records because what the model is culled by may have changed, and
+     * records @p reasons (render_change aspects) for the next update_change_stamps.
      *
      * Hides basic_component::touch(), which is an empty function, so the flag setters that
      * already call it gain the signal. Name hiding is enough here: every caller is a member
@@ -101,10 +72,6 @@ public:
      * passes nothing: every aspect.
      */
     void touch(render_change::mask reasons = render_change::all);
-
-    /// @see transform_component::is_dirty(uint8_t)
-    auto is_dirty(uint8_t id) const noexcept -> bool;
-    void set_dirty(uint8_t id, bool dirty) noexcept;
 
     /**
      * @brief Called when the component is created.
@@ -699,9 +666,6 @@ private:
     auto get_drawn_model_mutable() -> model&;
     /// Copies the material instance of slot @p index to the drawn model, while it is another.
     void mirror_material_instance(uint32_t index);
-
-    /// See the is_dirty / set_dirty pair above, unravel::dirty_ids and ALL_CONSUMERS_DIRTY.
-    std::bitset<32> render_dirty_{ALL_CONSUMERS_DIRTY};
 
     /**
      * @brief Vector of handles to the armature entities.

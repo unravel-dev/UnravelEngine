@@ -6,6 +6,7 @@
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/renderer.h>
+#include <engine/threading/threader.h>
 
 #include <concurrency/parallel.h>
 #include <graphics/graphics.h>
@@ -230,6 +231,7 @@ auto model_render_records::begin_pass(entt::registry& registry) -> model_render_
     records.draw_bounds_.resize(records.models_->size());
     records.marked_frames_.resize(records.models_->size());
     records.parts_.resize(records.models_->size());
+    records.index_.begin(records.get_slot_count());
     records.frame_ = gfx::get_render_frame();
     ++records.pass_;
     return records;
@@ -258,6 +260,11 @@ void model_render_records::write(entt::entity entity,
     record.is_shadow_animated =
         record.casts_shadow && graph_material::has_animated_shadows() && has_animated_shadow_material(drawn);
     record.pass = pass_;
+    // A model not measured yet is nowhere: no view and no light finds it.
+    if(record.world_bounds.is_populated())
+    {
+        index_.set(slot, record.world_bounds);
+    }
     write_draw(slot, transform_comp, model_comp);
 }
 
@@ -438,14 +445,38 @@ void model_render_records::hand_over_mark(entt::entity entity, model_component& 
     }
 }
 
+void model_render_records::retire(entt::registry& registry, entt::entity /*entity*/)
+{
+    if(auto* records = registry.ctx().find<model_render_records>())
+    {
+        records->is_retired_ = true;
+    }
+}
+
 void model_render_records::finish_pass()
 {
-    revision_ = get_shadow_caster_revision(*registry_);
+    APP_SCOPE_PERF("Rendering/Finish Model Records");
+    is_retired_ = false;
+    index_.finish();
+    if(auto upkeep = index_.start_upkeep())
+    {
+        engine::context().get_cached<threader>().pool->schedule("Model Index Upkeep", std::move(upkeep));
+    }
 }
 
 auto model_render_records::is_current() const -> bool
 {
-    return pass_ != 0 && frame_ == gfx::get_render_frame() && revision_ == get_shadow_caster_revision(*registry_);
+    return pass_ != 0 && frame_ == gfx::get_render_frame() && !is_retired_;
+}
+
+auto model_render_records::count_shadow_casters(const layer_mask& mask) const -> uint32_t
+{
+    return uint32_t(std::count_if(records_.begin(),
+                                  records_.end(),
+                                  [&](const model_cull_record& record)
+                                  {
+                                      return record.pass == pass_ && record.casts_shadow_on(mask);
+                                  }));
 }
 
 auto model_render_records::get_entity(uint32_t slot) const -> entt::entity

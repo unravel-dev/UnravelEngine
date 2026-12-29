@@ -397,11 +397,16 @@ constexpr uint8_t ALL_SHADOW_VIEWS = 0xFF;
  * everything within the shadow distance along the light axis, which is why a scene looked away
  * from still rasterises all of its geometry without this gate.
  *
- * Default-constructed (no frustum) it accepts everything, which is what point and spot lights
- * get: their rays diverge, so there is no single sweep direction.
+ * A point or spot light has no such test, its rays diverge, so there is no single sweep direction.
+ * Every ray from it to what it lights stays inside the sphere of its reach instead: a caster wholly
+ * outside has nothing to shadow.
+ *
+ * Default-constructed (no frustum, no sphere) it accepts everything.
  */
 struct shadow_reach
 {
+    /// The sphere around what a point or spot light lights; null accepts every caster.
+    const math::bsphere* light_bounds{nullptr};
     /// The view to cull against; null accepts every caster.
     const math::frustum* view_frustum{nullptr};
     /// Unit direction the light TRAVELS (test_swept_aabb needs it normalized).
@@ -409,7 +414,11 @@ struct shadow_reach
     /// How far along the light a shadow is still within the shadow range.
     float max_distance{};
 
+    /// Whether the shadow of a caster with the bounds @p world_bounds can fall on something in the view.
     auto can_reach_view(const math::bbox& world_bounds) const -> bool;
+
+    /// Whether no caster inside @p world_bounds is turned down.
+    auto holds(const math::bbox& world_bounds) const -> bool;
 };
 
 /**
@@ -428,8 +437,8 @@ struct shadow_reach
  * @param nesting_frustums For a directional light, each cascade's crop less the lighting's
  *                         edge band, nearest first (see above); null for point / spot lights,
  *                         whose views face different directions.
- * @param reach Rejects the caster outright when its shadow cannot reach the view. Applied
- *              first, because it can clear the whole mask.
+ * @param reach Rejects the caster outright when the light does not reach it, or its shadow
+ *              cannot reach the view. Applied first, because it can clear the whole mask.
  * @param candidate_mask Views to consider at all; the others stay cleared. For a submesh pass
  *                       the mask of its model: bounds inside the model's cannot reach a view
  *                       the model is outside of, nor a cascade behind the one that contains
@@ -445,7 +454,7 @@ auto compute_shadow_view_mask(const math::frustum* frustums,
 
 /**
  * @brief Whether compute_shadow_view_mask gives every box inside @p world_bounds the mask @p view_mask it gave those: they
- *        are in one view and whole in it, and whole in what the camera sees where @p reach asks for that. The submeshes of
+ *        are in one view and whole in it, and whole in what @p reach asks for. The submeshes of
  *        such a caster need no test of their own.
  */
 auto holds_shadow_view_mask(const math::frustum* frustums,

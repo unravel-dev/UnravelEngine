@@ -6,6 +6,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
+#include <engine/rendering/model_render_records.h>
 #include <engine/rendering/submesh_pose_writer.h>
 
 #include <base/hash.hpp>
@@ -914,18 +915,9 @@ void model_component::update_world_bounds(const math::transform& world_transform
 
 void model_component::refresh_world_bounds(const mesh& render_mesh, const math::transform& world_transform)
 {
-    // Any real move of the box is a caster change, whatever produced it: node / bone
-    // animation, the conservative fallback taking over from the tight pose box, a mesh
-    // asset finishing its load, or a material's offset. None of those touch the owner's
-    // transform, so this is the only signal a bounds consumer gets.
-    const auto previous_world_bounds = world_bounds_;
     compute_world_bounds(render_mesh, world_transform);
     grow_world_bounds_by_offsets();
     grow_world_bounds_by_morphs(render_mesh, world_transform);
-    if(world_bounds_ != previous_world_bounds)
-    {
-        render_dirty_.set(dirty_ids::render_change);
-    }
 }
 
 void model_component::grow_world_bounds_by_offsets()
@@ -1234,28 +1226,13 @@ void model_component::on_create_component(entt::registry& r, entt::entity e)
 void model_component::on_destroy_component(entt::registry& r, entt::entity e)
 {
     // A caster left the scene. The per-frame walk cannot see this - the entity is already out
-    // of its view - so the cached caster lists have to be retired here. Covers entity
+    // of its view - so the records have to be retired here. Covers entity
     // destruction too: destroying an entity destroys its components.
-    bump_shadow_caster_revision(r, e);
-}
-
-void bump_shadow_caster_revision(entt::registry& registry, entt::entity /*entity*/)
-{
-    if(auto* revision = registry.ctx().find<shadow_caster_revision>())
-    {
-        ++revision->value;
-    }
-}
-
-auto get_shadow_caster_revision(const entt::registry& registry) -> uint64_t
-{
-    const auto* revision = registry.ctx().find<shadow_caster_revision>();
-    return revision != nullptr ? revision->value : 0;
+    model_render_records::retire(r, e);
 }
 
 void model_component::touch(render_change::mask reasons)
 {
-    render_dirty_.set();
     pending_changes_ |= reasons;
     // What the views and the lights cull it by can change here (enabled / static / casts_shadow /
     // a different model), and the walk cannot tell a model that LEFT a set from one that was
@@ -1263,18 +1240,8 @@ void model_component::touch(render_change::mask reasons)
     auto owner = get_owner();
     if(owner)
     {
-        bump_shadow_caster_revision(*owner.registry(), owner.entity());
+        model_render_records::retire(*owner.registry(), owner.entity());
     }
-}
-
-auto model_component::is_dirty(uint8_t id) const noexcept -> bool
-{
-    return render_dirty_[id];
-}
-
-void model_component::set_dirty(uint8_t id, bool dirty) noexcept
-{
-    render_dirty_.set(id, dirty);
 }
 
 void model_component::set_enabled(bool enabled)
@@ -1493,7 +1460,6 @@ void model_component::on_morph_weights_changed()
     morph_weights_version_ = last_morph_weights_version.fetch_add(1, std::memory_order_relaxed) + 1;
     // The shape moved: cached shadows and captures of the model refresh. Membership of the caster set is unchanged,
     // so this is not a touch().
-    render_dirty_.set();
     pending_changes_ |= render_change::pose;
 }
 
