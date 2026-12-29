@@ -1,15 +1,19 @@
 #include "start_page.h"
 #include "start_page_widgets.h"
 
+#include <editor/format/format_bytes.h>
 #include <editor/hub/engine_links.h>
 #include <editor/imgui/integration/fonts/icons/icons_material_design_icons.h>
 #include <editor/imgui/screen_art.h>
 #include <editor/imgui/screen_card.h>
 #include <editor/system/project_manager.h>
+#include <editor/system/sample_installer.h>
+#include <filedialog/filedialog.h>
 #include <imgui/imgui.h>
 #include <imgui/imgui_internal.h>
 #include <imgui_widgets/tooltips.h>
 #include <imgui_widgets/utils.h>
+#include <ospp/paths.h>
 
 #include <array>
 
@@ -33,6 +37,7 @@ constexpr float SAMPLES_VIEW_TITLE_SCALE = 1.2f;
 constexpr float SAMPLES_VIEW_EYEBROW_SCALE = 0.8f;
 constexpr int SAMPLES_VIEW_DESCRIPTION_LINES = 3;
 constexpr float SAMPLES_VIEW_TAG_GAP = 0.35f;
+constexpr float SAMPLES_VIEW_BUTTON_GAP = 0.4f;
 constexpr float SAMPLES_VIEW_ROUNDING = 0.6f;
 constexpr float SAMPLES_VIEW_IMAGE_ASPECT = 9.0f / 16.0f;
 constexpr float SAMPLES_VIEW_PILL_INSET = 0.7f;
@@ -41,6 +46,13 @@ constexpr ImU32 SAMPLES_VIEW_INSTALLED_FILL_COLOR = IM_COL32(40, 120, 70, 235);
 constexpr ImU32 SAMPLES_VIEW_TAG_COLOR = IM_COL32(255, 255, 255, 16);
 constexpr ImU32 SAMPLES_VIEW_NEEDS_EDITOR_FILL_COLOR = IM_COL32(150, 100, 20, 235);
 constexpr const char* SAMPLES_VIEW_GITHUB_LABEL = ICON_MDI_GITHUB "  All on GitHub";
+constexpr const char* SAMPLES_VIEW_DOWNLOAD_LABEL = ICON_MDI_DOWNLOAD "  Download";
+constexpr const char* SAMPLES_VIEW_CANCEL_LABEL = ICON_MDI_CLOSE "  Cancel";
+constexpr const char* SAMPLES_VIEW_GET_LABEL = ICON_MDI_GITHUB "  Get on GitHub";
+constexpr const char* SAMPLES_VIEW_SHORT_GET_LABEL = ICON_MDI_GITHUB "  GitHub";
+constexpr const char* SAMPLES_VIEW_ZIP_LABEL = ICON_MDI_FOLDER_ZIP_OUTLINE "  ZIP";
+constexpr const char* SAMPLES_VIEW_ZIP_TOOLTIP = "Download the sample as a ZIP archive in the browser";
+constexpr float SAMPLES_VIEW_PERCENT = 100.0f;
 
 constexpr float LEARN_VIEW_ROW_HEIGHT = 4.6f;
 constexpr float LEARN_VIEW_ROW_GAP = 0.6f;
@@ -115,75 +127,148 @@ void draw_samples_eyebrow(ImDrawList* draw_list, const ImVec2& pos, float max_x,
     ImGui::PopFont();
 }
 
-/// The copy of a sample among the recent projects, as its card shows it.
-struct sample_copy
-{
-    /// Empty when there is none on disk.
-    fs::path path;
-    /// From its sample.json; nothing when it has none.
-    hpp::optional<std::uint32_t> version;
-
-    /// Whether a newer version of the sample is published than this copy.
-    auto has_update(const sample_info& sample) const -> bool
-    {
-        return !path.empty() && version && *version < sample.version;
-    }
-};
-
 /// Which version is published and which one the copy is.
-auto get_sample_update_text(const sample_info& sample, const sample_copy& copy) -> std::string
+auto get_sample_update_text(const sample_info& sample, const sample_catalog::sample_copy& copy) -> std::string
 {
     return "Version " + std::to_string(sample.version) + " of it is published, and this copy is version " +
            std::to_string(*copy.version) + ".";
 }
 
-/// The two buttons of a sample: open the copy on disk, or get one; with an update, open it or get the new version.
-/// Returns true when the copy on disk is to be opened.
-auto draw_sample_actions(const sample_info& sample, const sample_copy& copy) -> bool
+/// What the user asked for with the buttons of a sample's card.
+enum class sample_action
 {
-    if(!copy.path.empty())
+    none,
+    open,
+    download,
+    cancel_download
+};
+
+/// Downloads the sample's ZIP archive in the browser.
+void draw_sample_zip_button(const sample_info& sample)
+{
+    if(widgets::draw_button(SAMPLES_VIEW_ZIP_LABEL, widgets::button_kind::secondary))
     {
-        const bool wants_open = widgets::draw_button(ICON_MDI_FOLDER_OPEN_OUTLINE "  Open", widgets::button_kind::primary);
-        ImGui::SetItemTooltipEx("Open %s", copy.path.generic_string().c_str());
-        ImGui::SameLine();
-        if(copy.has_update(sample))
-        {
-            if(widgets::draw_button(ICON_MDI_DOWNLOAD "  Update", widgets::button_kind::secondary))
-            {
-                ImGui::OpenInShell(sample.download_url.c_str());
-            }
-            const std::string tooltip = get_sample_update_text(sample, copy) +
-                                        " A clone gets it with git pull in its folder. This downloads it as a ZIP "
-                                        "archive in the browser.";
-            ImGui::SetItemTooltipEx("%s", tooltip.c_str());
-            return wants_open;
-        }
-        if(widgets::draw_button(ICON_MDI_GITHUB "  GitHub", widgets::button_kind::secondary))
+        ImGui::OpenInShell(sample.download_url.c_str());
+    }
+    ImGui::SetItemTooltipEx("%s", SAMPLES_VIEW_ZIP_TOOLTIP);
+}
+
+/// The buttons of a sample with a copy on disk: open it, and get the new version when there is one.
+auto draw_sample_copy_actions(const sample_info& sample, const sample_catalog::sample_copy& copy) -> sample_action
+{
+    sample_action action = sample_action::none;
+    if(widgets::draw_button(ICON_MDI_FOLDER_OPEN_OUTLINE "  Open", widgets::button_kind::primary))
+    {
+        action = sample_action::open;
+    }
+    ImGui::SetItemTooltipEx("Open %s", copy.path.generic_string().c_str());
+    ImGui::SameLine();
+    if(!copy.has_update(sample.version))
+    {
+        if(widgets::draw_button(SAMPLES_VIEW_SHORT_GET_LABEL, widgets::button_kind::secondary))
         {
             ImGui::OpenInShell(sample.repository_url.c_str());
         }
-        return wants_open;
+        return action;
     }
-    if(widgets::draw_button(ICON_MDI_GITHUB "  Get on GitHub", widgets::button_kind::primary))
+    if(widgets::draw_button(ICON_MDI_DOWNLOAD "  Update", widgets::button_kind::secondary))
+    {
+        action = sample_action::download;
+    }
+    const std::string tooltip = get_sample_update_text(sample, copy) +
+                                " A clone gets it with git pull in its folder. This downloads it into a new folder and "
+                                "leaves your copy as it is.";
+    ImGui::SetItemTooltipEx("%s", tooltip.c_str());
+    ImGui::SameLine();
+    draw_sample_zip_button(sample);
+    return action;
+}
+
+/// The label of the GitHub button that fits in `width` beside the Download and the ZIP button.
+auto get_sample_get_label(float width) -> const char*
+{
+    const float buttons_width = widgets::calc_button_width(SAMPLES_VIEW_DOWNLOAD_LABEL) +
+                                widgets::calc_button_width(SAMPLES_VIEW_GET_LABEL) +
+                                widgets::calc_button_width(SAMPLES_VIEW_ZIP_LABEL) + 2.0f * ImGui::GetStyle().ItemSpacing.x;
+    return buttons_width <= width ? SAMPLES_VIEW_GET_LABEL : SAMPLES_VIEW_SHORT_GET_LABEL;
+}
+
+/// The buttons of a sample without a copy on disk: the ways to get one.
+auto draw_sample_get_actions(const sample_info& sample, float width) -> sample_action
+{
+    sample_action action = sample_action::none;
+    if(widgets::draw_button(SAMPLES_VIEW_DOWNLOAD_LABEL, widgets::button_kind::primary))
+    {
+        action = sample_action::download;
+    }
+    ImGui::SetItemTooltipEx("%s", "Pick a folder to download the sample into. It gets a folder of its own there, ready to open.");
+    ImGui::SameLine();
+    if(widgets::draw_button(get_sample_get_label(width), widgets::button_kind::secondary))
     {
         ImGui::OpenInShell(sample.repository_url.c_str());
     }
     ImGui::SetItemTooltipEx("%s", "Clone it, then open its folder with Open...");
     ImGui::SameLine();
-    if(widgets::draw_button(ICON_MDI_DOWNLOAD "  ZIP", widgets::button_kind::secondary))
+    draw_sample_zip_button(sample);
+    return action;
+}
+
+/// What the bar of a running download says. `fraction` is how much is extracted, negative while it downloads.
+auto get_sample_progress_text(const sample_catalog::install_state& install, float fraction) -> std::string
+{
+    if(install.is_stopping)
     {
-        ImGui::OpenInShell(sample.download_url.c_str());
+        return "Cancelling...";
     }
-    ImGui::SetItemTooltipEx("%s", "Download the sample as a ZIP archive in the browser");
-    return false;
+    if(fraction >= 0.0f)
+    {
+        return fmt::format("Extracting {:.0f}%", fraction * SAMPLES_VIEW_PERCENT);
+    }
+    const std::uint64_t received_size = install.done_size;
+    return received_size == 0 ? std::string("Connecting...") : "Downloading " + format_bytes(received_size, 1);
+}
+
+/// How far a sample's download is, and the button that ends it.
+auto draw_sample_progress(const sample_catalog::install_state& install, float width) -> sample_action
+{
+    const auto total_size = static_cast<double>(install.total_size);
+    const float fraction = total_size > 0.0 ? static_cast<float>(static_cast<double>(install.done_size) / total_size) : -1.0f;
+    const float cancel_width = widgets::calc_button_width(SAMPLES_VIEW_CANCEL_LABEL);
+    const float bar_width = ImMax(1.0f, width - cancel_width - ImGui::GetStyle().ItemSpacing.x);
+    widgets::draw_progress_bar(fraction, get_sample_progress_text(install, fraction).c_str(), bar_width);
+    ImGui::SameLine();
+    const bool is_cancel_pressed =
+        widgets::draw_button(SAMPLES_VIEW_CANCEL_LABEL, widgets::button_kind::secondary, cancel_width, !install.is_stopping);
+    return is_cancel_pressed ? sample_action::cancel_download : sample_action::none;
+}
+
+/// Asks where a sample's folder goes. The dialog starts at the location picked last, the first time at a folder for
+/// projects in the user's documents. Empty when the user closed it.
+auto pick_sample_location(const fs::path& last_location) -> std::string
+{
+    const fs::path documents_dir = fs::from_utf8_string(os::paths::get_documents_path());
+    fs::path start = sample_catalog::get_default_install_location(last_location, documents_dir).make_preferred();
+    // The dialogs start only in a folder that is there.
+    fs::error_code error;
+    const bool is_made = fs::create_directory(start, error);
+    std::string location;
+    const bool is_picked = native::pick_folder_dialog(location,
+                                                      "Pick a location for the sample",
+                                                      fs::is_directory(start, error) ? fs::to_utf8_string(start) : std::string());
+    if(is_made)
+    {
+        // Removes it only while it is empty. The download makes it again when it was picked.
+        fs::remove(start, error);
+    }
+    return is_picked ? location : std::string();
 }
 
 /// What pressing a sample's picture does, the update of the copy, and the editor the sample needs when this one is
 /// older.
-auto get_sample_image_tooltip(const sample_info& sample, const sample_copy& copy) -> std::string
+auto get_sample_image_tooltip(const sample_info& sample, const sample_catalog::sample_copy& copy) -> std::string
 {
     std::string tooltip = copy.path.empty() ? "Open its page on GitHub." : "Open the sample.";
-    if(copy.has_update(sample))
+    if(copy.has_update(sample.version))
     {
         tooltip += " " + get_sample_update_text(sample, copy);
     }
@@ -201,7 +286,7 @@ void start_page::draw_samples_view(rtti::context& ctx)
     const float avail_width = ImGui::GetContentRegionAvail().x;
     const float button_width = widgets::calc_button_width(SAMPLES_VIEW_GITHUB_LABEL);
     widgets::draw_page_title("Samples",
-                             "Projects that show what the engine can do. Open one to look inside, or get it from GitHub.",
+                             "Projects that show what the engine can do. Open one to look inside, or download it into a folder of yours.",
                              avail_width - button_width - ImGui::GetStyle().ItemSpacing.x);
     const float end_y = ImGui::GetCursorPosY();
     ImGui::SetCursorPos(ImVec2(start.x + avail_width - button_width, start.y + ImMax(0.0f, (end_y - start.y - widgets::get_button_height()) * 0.5f)));
@@ -237,14 +322,8 @@ void start_page::draw_samples_view(rtti::context& ctx)
 
 void start_page::draw_sample_card(rtti::context& ctx, const sample_info& sample, const ImVec2& size)
 {
-    auto& pm = ctx.get_cached<project_manager>();
-    auto& catalog = ctx.get_cached<sample_catalog_manager>();
-    sample_copy copy;
-    copy.path = catalog.find_installed(sample, pm.get_editor_settings().projects.recent_projects);
-    if(!copy.path.empty())
-    {
-        copy.version = catalog.get_copy_version(copy.path);
-    }
+    const auto& projects = ctx.get_cached<project_manager>().get_editor_settings().projects;
+    const auto copy = ctx.get_cached<sample_catalog_manager>().find_copy(sample, projects.recent_projects);
     const fs::path& installed = copy.path;
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const ImRect rect(pos, pos + size);
@@ -275,7 +354,7 @@ void start_page::draw_sample_card(rtti::context& ctx, const sample_info& sample,
     }
     if(!installed.empty())
     {
-        const bool has_update = copy.has_update(sample);
+        const bool has_update = copy.has_update(sample.version);
         const char* installed_text = has_update ? ICON_MDI_ARROW_UP_CIRCLE " Update available" : ICON_MDI_CHECK_CIRCLE " On this computer";
         const ImU32 installed_fill = has_update ? widgets::get_accent_color(1.0f) : SAMPLES_VIEW_INSTALLED_FILL_COLOR;
         const ImVec2 pill_size = widgets::calc_pill_size(installed_text);
@@ -303,7 +382,14 @@ void start_page::draw_sample_card(rtti::context& ctx, const sample_info& sample,
     text_y += static_cast<float>(SAMPLES_VIEW_DESCRIPTION_LINES) * ImGui::GetFontSize() + to_pixels(SAMPLES_VIEW_BLOCK_GAP);
     draw_sample_tags(draw_list, ImVec2(text_x, text_y), max_x, sample);
     ImGui::SetCursorScreenPos(ImVec2(text_x, rect.Max.y - padding - widgets::get_button_height()));
-    const bool wants_open = draw_sample_actions(sample, copy);
+    auto& installer = ctx.get_cached<sample_installer>();
+    const sample_catalog::install_state* install = installer.find(sample);
+    const float actions_width = max_x - text_x;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(to_pixels(SAMPLES_VIEW_BUTTON_GAP), 0.0f));
+    const sample_action action = install != nullptr ? draw_sample_progress(*install, actions_width)
+                                 : installed.empty() ? draw_sample_get_actions(sample, actions_width)
+                                                     : draw_sample_copy_actions(sample, copy);
+    ImGui::PopStyleVar();
     // The group spans the whole card, so the next one goes beside it.
     ImGui::SetCursorScreenPos(pos);
     ImGui::Dummy(size);
@@ -313,9 +399,20 @@ void start_page::draw_sample_card(rtti::context& ctx, const sample_info& sample,
     {
         ImGui::OpenInShell(sample.repository_url.c_str());
     }
-    if((is_image_pressed && !installed.empty()) || wants_open)
+    if((is_image_pressed && !installed.empty()) || action == sample_action::open)
     {
         open_project(ctx, installed.string());
+    }
+    else if(action == sample_action::download)
+    {
+        if(const std::string location = pick_sample_location(projects.sample_location); !location.empty())
+        {
+            installer.start(ctx, sample, fs::from_utf8_string(location));
+        }
+    }
+    else if(action == sample_action::cancel_download)
+    {
+        installer.cancel(sample);
     }
 }
 

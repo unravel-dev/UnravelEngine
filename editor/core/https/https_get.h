@@ -15,7 +15,6 @@ namespace unravel::https
 inline constexpr const char* USER_AGENT = "UnravelEngine-Editor";
 constexpr std::chrono::seconds DEFAULT_TOTAL_TIME{10};
 constexpr std::size_t DEFAULT_MAX_BODY_SIZE = 64 * 1024;
-constexpr int DEFAULT_MAX_REDIRECTS = 5;
 
 /// The bounds of one request.
 struct https_limits
@@ -24,7 +23,6 @@ struct https_limits
     std::chrono::seconds total_time = DEFAULT_TOTAL_TIME;
     /// A larger body ends the request with no answer.
     std::size_t max_body_size = DEFAULT_MAX_BODY_SIZE;
-    int max_redirects = DEFAULT_MAX_REDIRECTS;
 };
 
 /// What a request gave: the body, or why there is none.

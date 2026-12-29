@@ -93,6 +93,10 @@ public:
 
     void save_editor_settings();
 
+    /// Lists a project that was not opened yet among the recent ones and saves the settings. The first of them stays
+    /// first: it is the one opened last.
+    void add_recent_project(const fs::path& project_path);
+
     void load_editor_settings();
 
     /**

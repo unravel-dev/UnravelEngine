@@ -18,17 +18,21 @@
  *   - fetched pictures are named after their commit, and only those the file no longer names are removed;
  *   - a project is a copy of a sample by the repository's name, or by that name with a suffix and the sample's
  *     project_guid, never by the project_guid alone;
- *   - a sample's version comes from samples.json and a copy's from its own sample.json, 1 when either names none.
- * With --network it also fetches from GitHub: the latest release's samples.json, when there is one, and a sample's
- * picture at its commit.
+ *   - of several copies the newest one counts;
+ *   - a sample's version comes from samples.json and a copy's from its own sample.json, 1 when either names none;
+ *   - a downloaded sample appears in its folder whole or not at all, and never over anything that is there.
+ * With --network it also fetches from GitHub: the latest release's samples.json, when there is one, a sample's
+ * picture at its commit, and a small sample, downloaded into a folder.
  */
 
 #include "../tests.h"
+#include "zip_fixture.h"
 
 #include <https/fetch_schedule.h>
 #include <https/https_get.h>
 #include <sample_catalog/sample_cache.h>
 #include <sample_catalog/sample_fetch.h>
+#include <sample_catalog/sample_install.h>
 #include <sample_catalog/sample_manifest.h>
 #include <sample_catalog/sample_state.h>
 
@@ -37,6 +41,7 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <thread>
 
 using namespace unravel::test;
 
@@ -52,6 +57,9 @@ constexpr const char* GOOD_GENERATED = "2026-11-16T12:00:00Z";
 constexpr const char* NETWORK_REPOSITORY = "UnravelEngine-Sample-2048";
 constexpr const char* NETWORK_PICTURE_PATH = "docs/screenshot.jpg";
 constexpr const char* NETWORK_PICTURE_COMMIT = "886aba88a451b7174e9ccc47bc795134e09ff747";
+/// The smallest sample there is, a few megabytes, and one that takes long enough to stop midway.
+constexpr const char* NETWORK_SMALL_SAMPLE = "UnravelEngine-Sample-UI";
+constexpr const char* NETWORK_LARGE_SAMPLE = "UnravelEngine-Sample-Materials";
 /// A time well after the epoch, so that every offset the cases use stays positive.
 constexpr std::int64_t NOW_SECONDS = 1'800'000'000;
 constexpr std::int64_t HOUR_SECONDS = 60 * 60;
@@ -382,17 +390,21 @@ void test_sample_copies()
                                 [&](const fs::path& project)
                                 {
                                     return project != missing;
+                                },
+                                [](const fs::path&) -> hpp::optional<std::uint32_t>
+                                {
+                                    return hpp::nullopt;
                                 }};
-    check(find_sample_copy(repository, GOOD_GUID, {game, clone}, lookup) == clone, "a clone, by its name");
-    check(find_sample_copy(repository, GOOD_GUID, {clone_other_case}, lookup) == clone_other_case,
+    check(find_sample_copy(repository, GOOD_GUID, {game, clone}, lookup).path == clone, "a clone, by its name");
+    check(find_sample_copy(repository, GOOD_GUID, {clone_other_case}, lookup).path == clone_other_case,
           "a clone, by its name in another case");
-    check(find_sample_copy(repository, GOOD_GUID, {zip}, lookup) == zip, "a ZIP copy, by its name and project_guid");
-    check(find_sample_copy(repository, "", {zip}, lookup).empty(), "a ZIP copy needs the sample's project_guid");
-    check(find_sample_copy(repository, GOOD_GUID, {other_sample}, lookup).empty(),
+    check(find_sample_copy(repository, GOOD_GUID, {zip}, lookup).path == zip, "a ZIP copy, by its name and project_guid");
+    check(find_sample_copy(repository, "", {zip}, lookup).path.empty(), "a ZIP copy needs the sample's project_guid");
+    check(find_sample_copy(repository, GOOD_GUID, {other_sample}, lookup).path.empty(),
           "another sample whose name starts with this one's is not a copy");
-    check(find_sample_copy(repository, GOOD_GUID, {game}, lookup).empty(),
+    check(find_sample_copy(repository, GOOD_GUID, {game}, lookup).path.empty(),
           "a game made from the sample, under its own name, is not a copy");
-    check(find_sample_copy(repository, GOOD_GUID, {missing}, lookup).empty(), "a folder that is gone is not a copy");
+    check(find_sample_copy(repository, GOOD_GUID, {missing}, lookup).path.empty(), "a folder that is gone is not a copy");
     check(std::none_of(reads.begin(),
                        reads.end(),
                        [&](const fs::path& project)
@@ -425,6 +437,153 @@ void test_versions()
     check(load_copy_version(copy) == 2u, "a copy's version comes from its sample.json");
 }
 
+void test_newest_copy()
+{
+    std::printf("test_newest_copy\n");
+    const std::string repository = "UnravelEngine-Sample-UI";
+    const fs::path clone = "C:/Projects/UnravelEngine-Sample-UI";
+    const fs::path second = "C:/Projects/UnravelEngine-Sample-UI-v2";
+    const fs::path other_second = "C:/Downloads/UnravelEngine-Sample-UI-main";
+    const fs::path unknown = "C:/Old/UnravelEngine-Sample-UI";
+    project_lookup lookup{[](const fs::path&)
+                          {
+                              return std::string(GOOD_GUID);
+                          },
+                          [](const fs::path&)
+                          {
+                              return true;
+                          },
+                          [&](const fs::path& project) -> hpp::optional<std::uint32_t>
+                          {
+                              if(project == unknown)
+                              {
+                                  return hpp::nullopt;
+                              }
+                              return project == clone ? 1u : 2u;
+                          }};
+    check(find_sample_copy(repository, GOOD_GUID, {clone, second}, lookup).path == second, "the copy of the highest version counts");
+    check(find_sample_copy(repository, GOOD_GUID, {other_second, clone, second}, lookup).path == other_second,
+          "of two copies of one version the first in the list");
+    check(find_sample_copy(repository, GOOD_GUID, {unknown, clone}, lookup).path == clone, "a copy without a version is the oldest");
+    check(find_sample_copy(repository, "", {clone, second}, lookup).path == clone, "a suffixed copy still needs the project_guid");
+    lookup.read_version = [](const fs::path&) -> hpp::optional<std::uint32_t>
+    {
+        return hpp::nullopt;
+    };
+    check(find_sample_copy(repository, GOOD_GUID, {second, clone}, lookup).path == clone, "without versions a clone comes first");
+}
+
+void test_copy_update()
+{
+    std::printf("test_copy_update\n");
+    sample_copy copy;
+    copy.version = 1u;
+    check(!copy.has_update(2), "without a copy there is nothing to update");
+    copy.path = "C:/Projects/UnravelEngine-Sample-UI";
+    check(copy.has_update(2) && !copy.has_update(1), "a copy has an update when a newer version is published");
+    copy.version = hpp::nullopt;
+    check(!copy.has_update(2), "a copy without a version is left as it is");
+}
+
+/// The archive GitHub makes of a sample's branch, cut down to what counts.
+auto make_sample_zip(const std::string& project_file = "project.cfg") -> std::string
+{
+    return make_zip({{"UnravelEngine-Sample-Tiny-main/", ""},
+                     {"UnravelEngine-Sample-Tiny-main/" + project_file, "project"},
+                     {"UnravelEngine-Sample-Tiny-main/sample.json", R"({"schema":1,"version":2})"},
+                     {"UnravelEngine-Sample-Tiny-main/data/a.txt", "data"}});
+}
+
+auto count_entries(const fs::path& folder) -> std::size_t
+{
+    fs::error_code error;
+    std::size_t count = 0;
+    for(fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
+    {
+        ++count;
+    }
+    return count;
+}
+
+void test_unpack_sample()
+{
+    std::printf("test_unpack_sample\n");
+    const fs::path root = temp_path("sample_catalog_unpack");
+    const fs::path archive = root / "sample.zip";
+    write_text(archive, make_sample_zip());
+
+    install_state state;
+    const fs::path folder = root / "UnravelEngine-Sample-Tiny";
+    check_eq(unpack_sample(archive, root / "work_new", folder, state), "", "a sample is unpacked into a new folder");
+    check(read_text(folder / "project.cfg") == "project" && read_text(folder / "data" / "a.txt") == "data",
+          "the project lies in the folder itself, without the archive's own");
+    check(load_copy_version(folder) == 2u, "and its version reads as a copy's");
+    check(state.total_size > 0u && state.done_size == state.total_size,
+          "the progress ends at its total");
+
+    write_text(folder / "data" / "a.txt", "edited");
+    check(!is_free_install_folder(folder), "a folder with a project is not free");
+    check(!unpack_sample(archive, root / "work_again", folder, state).empty() && read_text(folder / "data" / "a.txt") == "edited",
+          "nothing is written over a folder that holds something");
+
+    const fs::path empty = root / "empty";
+    fs::error_code error;
+    fs::create_directories(empty, error);
+    check(is_free_install_folder(empty) && is_free_install_folder(root / "none"), "an empty and a missing folder are free");
+    check_eq(unpack_sample(archive, root / "work_empty", empty, state), "", "a sample is unpacked into an empty folder");
+    check_eq(read_text(empty / "project.cfg"), "project", "and is there");
+    check(!is_free_install_folder(archive), "a file is no free folder");
+}
+
+void test_unpack_sample_failures()
+{
+    std::printf("test_unpack_sample_failures\n");
+    const fs::path root = temp_path("sample_catalog_unpack_failures");
+    const fs::path folder = root / "UnravelEngine-Sample-Tiny";
+    const fs::path no_project = root / "no_project.zip";
+    write_text(no_project, make_sample_zip("readme.txt"));
+    fs::error_code error;
+    install_state state;
+    check(!unpack_sample(no_project, root / "work_no_project", folder, state).empty() && !fs::exists(folder, error),
+          "an archive without a project makes no folder");
+    const fs::path page = root / "page.zip";
+    write_text(page, "<!DOCTYPE html><html></html>");
+    check(!unpack_sample(page, root / "work_page", folder, state).empty() && !fs::exists(folder, error),
+          "an answer that is no archive makes no folder");
+    const fs::path archive = root / "sample.zip";
+    write_text(archive, make_sample_zip());
+    state.is_stopping = true;
+    check(!unpack_sample(archive, root / "work_stopped", folder, state).empty() && !fs::exists(folder, error),
+          "a stopped install makes no folder");
+}
+
+void test_install_folders()
+{
+    std::printf("test_install_folders\n");
+    check_eq(get_install_folder_name("UnravelEngine-Sample-UI", 3, false), "UnravelEngine-Sample-UI", "a first copy is named as a clone");
+    check_eq(get_install_folder_name("UnravelEngine-Sample-UI", 3, true),
+             "UnravelEngine-Sample-UI-v3",
+             "a copy beside an older one carries the version");
+    const fs::path documents = temp_path("sample_catalog_documents");
+    const fs::path projects = documents / "Unravel Projects";
+    const fs::path quoted = documents / "Kim's projects";
+    fs::error_code error;
+    fs::create_directories(quoted, error);
+    check(get_default_install_location(documents, "/elsewhere") == documents, "the dialog starts at the last location");
+    check(get_default_install_location({}, documents) == projects, "the first time in a folder of the user's documents");
+    check(get_default_install_location(documents / "gone", documents) == projects, "and when the last location is gone");
+    check(get_default_install_location(quoted, documents) == projects, "and when the dialogs cannot be given its name");
+    check(get_default_install_location({}, {}).empty() && get_default_install_location({}, quoted).empty(),
+          "without a usable folder of documents the dialog starts where it likes");
+
+    const fs::path location = temp_path("sample_catalog_refused_install");
+    fs::create_directories(location, error);
+    install_state state;
+    check(!install_sample("http://github.com/a.zip", location / "UnravelEngine-Sample-UI", state).empty() &&
+              count_entries(location) == 0,
+          "an install that fails leaves nothing beside its folder");
+}
+
 void test_shipped_catalog()
 {
     std::printf("test_shipped_catalog\n");
@@ -450,7 +609,7 @@ auto is_missing_file_answer(const std::string& error) -> bool
 void test_network_manifest()
 {
     std::printf("test_network_manifest\n");
-    const auto response = unravel::https::https_get(MANIFEST_URL, {std::chrono::seconds(20), MAX_MANIFEST_SIZE, 5});
+    const auto response = unravel::https::https_get(MANIFEST_URL, {std::chrono::seconds(20), MAX_MANIFEST_SIZE});
     if(!response.body && is_missing_file_answer(response.error))
     {
         skip("The latest release has no samples.json yet (" + response.error + ").");
@@ -489,6 +648,54 @@ void test_network_thumbnail()
     check(again.size() == 1, "a picture already fetched is not fetched again");
 }
 
+auto make_network_sample_url(const std::string& repository) -> std::string
+{
+    sample_entry sample;
+    sample.repository = repository;
+    sample.branch = "main";
+    return get_download_url(sample);
+}
+
+void test_network_install()
+{
+    std::printf("test_network_install\n");
+    const fs::path location = temp_path("sample_catalog_network_install");
+    const fs::path folder = location / NETWORK_SMALL_SAMPLE;
+    install_state state;
+    const std::string failure = install_sample(make_network_sample_url(NETWORK_SMALL_SAMPLE), folder, state);
+    check_eq(failure, "", "a sample is downloaded into its folder");
+    fs::error_code error;
+    check(fs::is_regular_file(folder / "project.cfg", error) && fs::is_directory(folder / "data", error),
+          "the folder holds the project");
+    check(count_entries(location) == 1, "nothing else is left beside it");
+}
+
+void test_network_install_stopped()
+{
+    std::printf("test_network_install_stopped\n");
+    const fs::path location = temp_path("sample_catalog_network_stopped");
+    install_state state;
+    std::string failure;
+    std::thread worker(
+        [&]()
+        {
+            failure = install_sample(make_network_sample_url(NETWORK_LARGE_SAMPLE), location / NETWORK_LARGE_SAMPLE, state);
+        });
+    wait_until(
+        [&state]()
+        {
+            return state.done_size > 0u;
+        },
+        std::chrono::seconds(30),
+        "the download starts");
+    state.is_stopping = true;
+    const auto start = std::chrono::steady_clock::now();
+    worker.join();
+    check(!failure.empty() && std::chrono::steady_clock::now() - start < std::chrono::seconds(3),
+          "a stop ends the download soon: " + failure);
+    check(count_entries(location) == 0, "and leaves nothing behind");
+}
+
 void run_sample_catalog_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_manifest_read());
@@ -500,11 +707,18 @@ void run_sample_catalog_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_cache_files());
     RUN_CASE(test_sample_copies());
     RUN_CASE(test_versions());
+    RUN_CASE(test_newest_copy());
+    RUN_CASE(test_copy_update());
+    RUN_CASE(test_unpack_sample());
+    RUN_CASE(test_unpack_sample_failures());
+    RUN_CASE(test_install_folders());
     RUN_CASE(test_shipped_catalog());
     if(unravel::tests::wants("network"))
     {
         RUN_CASE(test_network_manifest());
         RUN_CASE(test_network_thumbnail());
+        RUN_CASE(test_network_install());
+        RUN_CASE(test_network_install_stopped());
     }
 }
 

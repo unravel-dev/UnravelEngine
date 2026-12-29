@@ -26,6 +26,9 @@ auto get_button_height() -> float;
 auto calc_button_width(const char* label) -> float;
 /// A button of the page; width 0 fits the label.
 auto draw_button(const char* label, button_kind kind, float width = 0.0f, bool is_enabled = true) -> bool;
+/// A bar as high as a button, filled up to a fraction, with a text on it; a negative fraction shows a bar that moves
+/// while nobody knows how much is left.
+void draw_progress_bar(float fraction, const char* text, float width);
 /// A square button with an icon; is_on keeps it lit.
 auto draw_icon_toggle(const char* id, const char* icon, bool is_on, const char* tooltip) -> bool;
 

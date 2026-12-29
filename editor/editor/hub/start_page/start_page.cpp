@@ -558,7 +558,7 @@ auto start_page::get_sample_image(rtti::context& ctx, const sample_info& sample)
         }
     }
     const auto& recent_projects = ctx.get_cached<project_manager>().get_editor_settings().projects.recent_projects;
-    const fs::path installed = ctx.get_cached<sample_catalog_manager>().find_installed(sample, recent_projects);
+    const fs::path installed = ctx.get_cached<sample_catalog_manager>().find_copy(sample, recent_projects).path;
     return installed.empty() ? nullptr : images_.get(project_thumbnail::find(installed));
 }
 

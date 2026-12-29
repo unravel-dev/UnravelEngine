@@ -99,6 +99,8 @@ whether a newer build for its platform is published; nothing about you or your c
 Settings > Updates turns that off. With a project open, Help > Check for Updates... asks at any time.
 At most once a day it also fetches `samples.json` and the pictures of the sample projects, so the start page
 offers samples published after your editor. Editor Settings > Updates > Look for New Samples turns that off.
+A sample itself is downloaded from GitHub only when you press Download on its card: you pick a location, and the
+editor extracts the sample into a folder of its own there.
 
 ## Platforms
 

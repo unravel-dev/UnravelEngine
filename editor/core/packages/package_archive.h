@@ -61,8 +61,7 @@ private:
 auto get_content_entry_name(const std::string& path) -> std::string;
 /// The entry name a package file holds an asset's .meta under.
 auto get_meta_entry_name(const std::string& path) -> std::string;
-/// Whether a path below the data folder is safe to write a package's file to: relative, '/' separated, with
-/// no "." or ".." part and no characters a file name cannot hold.
+/// Whether a path below the data folder is safe to write a package's file to (fs::is_portable_relative_path).
 auto is_safe_package_path(const std::string& path) -> bool;
 
 /// A file a package is written from.

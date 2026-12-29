@@ -6,6 +6,7 @@
 #include <iterator>
 #include <unordered_set>
 
+#include <filesystem/portable_path.h>
 #include <logging/logging.h>
 
 namespace unravel::packages
@@ -13,31 +14,6 @@ namespace unravel::packages
 namespace
 {
 constexpr const char* PACKAGE_META_SUFFIX = ".meta";
-/// Characters no file name on the platforms the editor runs on may hold.
-constexpr const char* PACKAGE_FORBIDDEN_PATH_CHARS = "<>:\"\\|?*";
-/// Names Windows keeps for devices, with or without an extension: a file named so is never written.
-constexpr const char* PACKAGE_RESERVED_NAMES[] = {"CON",  "PRN",  "AUX",  "NUL",  "COM1", "COM2", "COM3", "COM4",
-                                                  "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3",
-                                                  "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
-
-/// Whether Windows reads the path part as a device rather than a file.
-auto is_reserved_name(const std::string& part) -> bool
-{
-    std::string stem = part.substr(0, part.find('.'));
-    std::transform(stem.begin(),
-                   stem.end(),
-                   stem.begin(),
-                   [](char value)
-                   {
-                       return char(std::toupper(static_cast<unsigned char>(value)));
-                   });
-    return std::any_of(std::begin(PACKAGE_RESERVED_NAMES),
-                       std::end(PACKAGE_RESERVED_NAMES),
-                       [&stem](const char* name)
-                       {
-                           return stem == name;
-                       });
-}
 
 /// The manifest's own paths (its folder and its demo scene) are installed to or opened like the files.
 auto check_manifest_paths(const package_manifest& manifest, std::string& err) -> bool
@@ -121,36 +97,7 @@ auto get_meta_entry_name(const std::string& path) -> std::string
 
 auto is_safe_package_path(const std::string& path) -> bool
 {
-    if(path.empty() || path.front() == '/' || path.back() == '/')
-    {
-        return false;
-    }
-    if(path.find_first_of(PACKAGE_FORBIDDEN_PATH_CHARS) != std::string::npos)
-    {
-        return false;
-    }
-    if(std::any_of(path.begin(),
-                   path.end(),
-                   [](char value)
-                   {
-                       return static_cast<unsigned char>(value) < 0x20;
-                   }))
-    {
-        return false;
-    }
-    std::size_t start = 0;
-    while(start <= path.size())
-    {
-        const auto end = std::min(path.find('/', start), path.size());
-        const auto part = path.substr(start, end - start);
-        // Windows drops a trailing dot or space, so "Button.pfb." would land on "Button.pfb".
-        if(part.empty() || part == "." || part == ".." || part.back() == '.' || part.back() == ' ' || is_reserved_name(part))
-        {
-            return false;
-        }
-        start = end + 1;
-    }
-    return true;
+    return fs::is_portable_relative_path(path);
 }
 
 auto package_archive::open(const fs::path& package_file, std::string& err) -> bool

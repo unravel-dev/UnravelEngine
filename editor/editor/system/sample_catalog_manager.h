@@ -3,6 +3,7 @@
 #include <context/context.hpp>
 #include <filesystem/filesystem.h>
 
+#include <sample_catalog/sample_cache.h>
 #include <sample_catalog/sample_fetch.h>
 
 #include <atomic>
@@ -60,13 +61,9 @@ public:
     /// The samples the start page shows, in their order.
     auto get_samples() const -> const std::vector<sample_info>&;
 
-    /// The recent project that is a copy of the sample (sample_catalog::find_sample_copy); empty when there is
-    /// none on disk.
-    auto find_installed(const sample_info& sample, const std::vector<fs::path>& recent_projects) -> fs::path;
-
-    /// The version of the copy of a sample in `copy_dir` (sample_catalog::load_copy_version), read again when its
-    /// sample.json changes, as a git pull changes it; nothing when the copy has none.
-    auto get_copy_version(const fs::path& copy_dir) -> hpp::optional<std::uint32_t>;
+    /// The copy of the sample among the recent projects, the newest one of several (sample_catalog::find_sample_copy);
+    /// without a path when there is none on disk.
+    auto find_copy(const sample_info& sample, const std::vector<fs::path>& recent_projects) -> sample_catalog::sample_copy;
 
 private:
     void start_fetch();
@@ -75,6 +72,9 @@ private:
     void use_manifest(sample_catalog::sample_manifest manifest);
     /// The project_guid in the project.cfg of `project_dir`, read once; empty when it has none.
     auto get_project_guid(const fs::path& project_dir) -> const std::string&;
+    /// The version of the copy of a sample in `copy_dir` (sample_catalog::load_copy_version), read again when its
+    /// sample.json changes, as a git pull changes it; nothing when the copy has none.
+    auto get_copy_version(const fs::path& copy_dir) -> hpp::optional<std::uint32_t>;
 
     sample_catalog::sample_manifest manifest_;
     std::vector<sample_info> samples_;

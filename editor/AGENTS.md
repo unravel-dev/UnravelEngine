@@ -1,7 +1,7 @@
 # editor/
 
 The editor executable: `core/` (asset compiler, deploy, packages, project audit, update check,
-sample catalog) and `editor/` (hub and panels, editing actions, project handling, C# editor
+sample catalog, ZIP archives) and `editor/` (hub and panels, editing actions, project handling, C# editor
 scripts, navigation bakes, the MCP server).
 
 - Editor MCP tools (`editor/editor/system/mcp/`) call the functions the UI already uses

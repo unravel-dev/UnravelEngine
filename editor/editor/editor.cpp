@@ -29,6 +29,7 @@
 #include "system/project_manager.h"
 #include "system/project_thumbnail.h"
 #include "system/sample_catalog_manager.h"
+#include "system/sample_installer.h"
 #include "system/version_manager.h"
 #include "navigation/nav_bake_service.h"
 #include "navigation/nav_overlay.h"
@@ -118,6 +119,7 @@ auto editor::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     ctx.add<asset_watcher>();
     ctx.add<version_manager>();
     ctx.add<sample_catalog_manager>();
+    ctx.add<sample_installer>();
     ctx.add<audit_manager>(parser);
     ctx.add<mcp_manager>(parser);
 
@@ -469,6 +471,11 @@ auto editor::deinit() -> bool
         return false;
     }
 
+    if(!ctx.get_cached<sample_installer>().deinit(ctx))
+    {
+        return false;
+    }
+
     if(!ctx.get_cached<audit_manager>().deinit(ctx))
     {
         return false;
@@ -505,6 +512,7 @@ auto editor::destroy() -> bool
     ctx.remove<imgui_interface>();
 
     ctx.remove<project_manager>();
+    ctx.remove<sample_installer>();
     ctx.remove<sample_catalog_manager>();
     ctx.remove<audit_manager>();
     ctx.remove<version_manager>();

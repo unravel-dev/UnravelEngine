@@ -42,6 +42,7 @@ constexpr ImVec4 WIDGETS_DANGER_HOVERED_COLOR{0.84f, 0.31f, 0.31f, 1.0f};
 constexpr ImVec4 WIDGETS_DANGER_ACTIVE_COLOR{0.60f, 0.20f, 0.20f, 1.0f};
 constexpr float WIDGETS_ACCENT_REST_SCALE = 0.92f;
 constexpr float WIDGETS_ACCENT_ACTIVE_SCALE = 0.85f;
+constexpr float WIDGETS_PROGRESS_FILL_ALPHA = 0.6f;
 constexpr float WIDGETS_EMPTY_ICON_ALPHA = 0.35f;
 constexpr float WIDGETS_EMPTY_HEADLINE_ALPHA = 0.9f;
 
@@ -113,6 +114,27 @@ auto draw_button(const char* label, button_kind kind, float width, bool is_enabl
     ImGui::EndDisabled();
     pop_button_style();
     return is_pressed;
+}
+
+void draw_progress_bar(float fraction, const char* text, float width)
+{
+    ImVec4 fill = imgui_style::get_accent_color();
+    fill.w = WIDGETS_PROGRESS_FILL_ALPHA;
+    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, fill);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, WIDGETS_SECONDARY_COLOR);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, to_pixels(WIDGETS_ROUNDING));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+    // ImGui moves the bar by the time a negative fraction holds.
+    const float shown_fraction = fraction < 0.0f ? -static_cast<float>(ImGui::GetTime()) : fraction;
+    ImGui::ProgressBar(shown_fraction, ImVec2(width, get_button_height()), "");
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    const ImVec2 text_size = ImGui::CalcTextSize(text);
+    const float padding = to_pixels(WIDGETS_BUTTON_PADDING_X) * 0.5f;
+    const ImVec2 text_pos(ImMax(rect.Min.x + padding, rect.GetCenter().x - text_size.x * 0.5f),
+                          rect.GetCenter().y - text_size.y * 0.5f);
+    draw_text_clipped(ImGui::GetWindowDrawList(), ImFloor(text_pos), rect.Max.x - padding, get_text_color(1.0f), text);
 }
 
 auto draw_icon_toggle(const char* id, const char* icon, bool is_on, const char* tooltip) -> bool

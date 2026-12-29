@@ -56,6 +56,8 @@ struct editor_settings
     struct projects_settings
     {
         std::vector<fs::path> recent_projects;
+        /// The location picked for the sample downloaded last; empty before the first.
+        fs::path sample_location;
     } projects;
 };
 } // namespace unravel

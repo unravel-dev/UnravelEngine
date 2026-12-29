@@ -22,7 +22,6 @@ namespace
 /// Where the editor ships its copy of samples.json and the pictures of those samples.
 constexpr const char* SHIPPED_SAMPLES_DIR = "editor:/samples";
 constexpr const char* SHIPPED_SAMPLES_FILE_NAME = "samples.json";
-constexpr const char* SAMPLE_PROJECT_INFO_FILE_NAME = "project.cfg";
 /// A sample shows as NEW for this many days after it was published.
 constexpr std::int64_t SAMPLE_NEW_DAYS = 45;
 constexpr std::int64_t SAMPLE_SECONDS_PER_DAY = 24 * 60 * 60;
@@ -190,14 +189,18 @@ auto sample_catalog_manager::get_samples() const -> const std::vector<sample_inf
     return samples_;
 }
 
-auto sample_catalog_manager::find_installed(const sample_info& sample, const std::vector<fs::path>& recent_projects)
-    -> fs::path
+auto sample_catalog_manager::find_copy(const sample_info& sample, const std::vector<fs::path>& recent_projects)
+    -> sample_catalog::sample_copy
 {
     const sample_catalog::project_lookup lookup{[this](const fs::path& project)
                                                 {
                                                     return get_project_guid(project);
                                                 },
-                                                is_existing_folder};
+                                                is_existing_folder,
+                                                [this](const fs::path& project)
+                                                {
+                                                    return get_copy_version(project);
+                                                }};
     return sample_catalog::find_sample_copy(sample.repository, sample.project_guid, recent_projects, lookup);
 }
 
@@ -275,7 +278,7 @@ auto sample_catalog_manager::get_project_guid(const fs::path& project_dir) -> co
     if(found == project_guids_.end())
     {
         project_info info;
-        load_from_file((project_dir / SAMPLE_PROJECT_INFO_FILE_NAME).string(), info);
+        load_from_file(sample_catalog::get_copy_project_info_path(project_dir).string(), info);
         found = project_guids_.emplace(key, info.project_guid).first;
     }
     return found->second;

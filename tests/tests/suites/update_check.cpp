@@ -17,11 +17,12 @@
  *   - only https:// addresses are fetched.
  * With --network it also fetches from GitHub: latest.json, a small file that arrives whole and a large one that the
  * size limit refuses, both after a redirect to another host, and an address that never answers, which a stop and
- * the time limit must end quickly.
+ * the time limit must end quickly. The same holds for a download into a file, which leaves none when it fails.
  */
 
 #include "../tests.h"
 
+#include <https/https_download.h>
 #include <https/https_get.h>
 #include <update_check/update_fetch.h>
 #include <update_check/update_manifest.h>
@@ -30,6 +31,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <fstream>
 #include <random>
 #include <string>
 
@@ -345,6 +347,75 @@ void test_network_stop()
               std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()) + " ms");
 }
 
+auto is_there(const fs::path& path) -> bool
+{
+    fs::error_code error;
+    return fs::exists(path, error);
+}
+
+void test_download_refusals()
+{
+    std::printf("test_download_refusals\n");
+    const fs::path path = temp_path("update_check_refused.bin");
+    for(const char* url : {"http://github.com/a.zip", "file:///etc/hosts", "", "https://"})
+    {
+        const std::string error = https_download(url, path);
+        check(error.rfind(HTTPS_REFUSAL_START, 0) == 0 && !is_there(path),
+              std::string("only https:// addresses are downloaded, not: ") + url);
+    }
+}
+
+void test_network_download()
+{
+    std::printf("test_network_download\n");
+    const fs::path path = temp_path("update_check_download.bin");
+    std::uint64_t last_size = 0;
+    const std::string error = https_download(SMALL_DOWNLOAD_URL,
+                                             path,
+                                             {},
+                                             [&last_size](std::uint64_t received_size)
+                                             {
+                                                 last_size = received_size;
+                                             });
+    std::ifstream stream(path, std::ios::binary);
+    const std::string text = fs::read_stream_str(stream);
+    check(error.empty() && text.rfind(SMALL_DOWNLOAD_START, 0) == 0, "a file arrives whole in its path: " + error);
+    check(last_size == text.size(), "the progress ends at the size of the file");
+}
+
+void test_network_download_failures()
+{
+    std::printf("test_network_download_failures\n");
+    const fs::path path = temp_path("update_check_failed.bin");
+    download_limits limits;
+    limits.max_size = 1000;
+    check(!https_download(SMALL_DOWNLOAD_URL, path, limits).empty() && !is_there(path),
+          "a small file over the limit is refused and leaves none");
+    limits.max_size = 1024 * 1024;
+    const std::string too_large = https_download(LARGE_DOWNLOAD_URL, path, limits);
+    check(is_size_refusal(too_large) && !is_there(path), "a large file ends at the limit and leaves none: " + too_large);
+    const std::string missing = https_download("https://github.com/unravel-dev/UnravelEngine/raw/main/no-such-file", path);
+    check(is_missing_file_answer(missing) && !is_there(path), "a file that is not there leaves none: " + missing);
+    std::uint64_t stopped_at = 0;
+    const std::string stopped = https_download(LARGE_DOWNLOAD_URL,
+                                               path,
+                                               {},
+                                               [&stopped_at](std::uint64_t received_size)
+                                               {
+                                                   stopped_at = received_size;
+                                               },
+                                               [&stopped_at]()
+                                               {
+                                                   return stopped_at > 0;
+                                               });
+    check(!stopped.empty() && stopped_at > 0 && !is_there(path), "a download stopped midway leaves none: " + stopped);
+    limits.stall_time = std::chrono::seconds(2);
+    const auto start = std::chrono::steady_clock::now();
+    const std::string stalled = https_download(UNREACHABLE_URL, path, limits);
+    check(!stalled.empty() && !is_there(path) && std::chrono::steady_clock::now() - start < std::chrono::milliseconds(4500),
+          "an address that never answers ends after the stall time: " + stalled);
+}
+
 void run_update_check_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_manifest_read());
@@ -355,12 +426,15 @@ void run_update_check_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_record_outcome());
     RUN_CASE(test_state());
     RUN_CASE(test_addresses());
+    RUN_CASE(test_download_refusals());
     if(unravel::tests::wants("network"))
     {
         RUN_CASE(test_network_manifest());
         RUN_CASE(test_network_whole_body());
         RUN_CASE(test_network_size_limit());
         RUN_CASE(test_network_stop());
+        RUN_CASE(test_network_download());
+        RUN_CASE(test_network_download_failures());
     }
 }
 

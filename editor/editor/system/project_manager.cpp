@@ -609,6 +609,17 @@ auto project_manager::regenerate_agent_files() -> bool
     return seed_project_agent_files(project_path);
 }
 
+void project_manager::add_recent_project(const fs::path& project_path)
+{
+    auto& recent_projects = editor_settings_.projects.recent_projects;
+    if(std::find(recent_projects.begin(), recent_projects.end(), project_path) == recent_projects.end())
+    {
+        const auto position = recent_projects.empty() ? recent_projects.begin() : std::next(recent_projects.begin());
+        recent_projects.insert(position, project_path);
+    }
+    save_editor_settings();
+}
+
 void project_manager::fixup_editor_settings_on_save()
 {
     // fixup recent_projects

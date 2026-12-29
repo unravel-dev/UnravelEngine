@@ -13,6 +13,7 @@ constexpr const char* CACHE_DIR_NAME = "samples";
 constexpr const char* CACHED_MANIFEST_FILE_NAME = "samples.json";
 constexpr const char* FETCH_STATE_FILE_NAME = "fetch_state.cfg";
 constexpr const char* THUMBNAILS_DIR_NAME = "thumbnails";
+constexpr const char* COPY_PROJECT_INFO_FILE_NAME = "project.cfg";
 constexpr const char* SAMPLE_JSON_FILE_NAME = "sample.json";
 constexpr hpp::string_view JPEG_SIGNATURE = "\xFF\xD8\xFF";
 constexpr hpp::string_view PNG_SIGNATURE = "\x89PNG\r\n\x1A\n";
@@ -45,6 +46,31 @@ auto is_suffixed_repository_name(hpp::string_view folder_name, hpp::string_view 
 {
     return folder_name.size() > repository.size() + 1 && folder_name[repository.size()] == '-' &&
            is_same_ignoring_case(folder_name.substr(0, repository.size()), repository);
+}
+
+auto is_sample_copy(hpp::string_view repository,
+                    hpp::string_view project_guid,
+                    const fs::path& project,
+                    const project_lookup& lookup) -> bool
+{
+    const std::string name = project.filename().string();
+    const bool is_named_as_copy =
+        is_same_ignoring_case(name, repository) ||
+        (!project_guid.empty() && is_suffixed_repository_name(name, repository) && lookup.read_project_guid(project) == project_guid);
+    return is_named_as_copy && lookup.is_folder(project);
+}
+
+/// Whether `copy` counts rather than `other`, which comes before it in the list.
+auto is_preferred_copy(const sample_copy& copy, const sample_copy& other, hpp::string_view repository) -> bool
+{
+    const std::uint32_t version = copy.version.value_or(0);
+    const std::uint32_t other_version = other.version.value_or(0);
+    if(version != other_version)
+    {
+        return version > other_version;
+    }
+    return is_same_ignoring_case(copy.path.filename().string(), repository) &&
+           !is_same_ignoring_case(other.path.filename().string(), repository);
 }
 
 } // namespace
@@ -99,6 +125,11 @@ auto load_manifest_file(const fs::path& path) -> hpp::optional<sample_manifest>
         return hpp::nullopt;
     }
     return read_sample_manifest(fs::read_stream_str(stream));
+}
+
+auto get_copy_project_info_path(const fs::path& copy_dir) -> fs::path
+{
+    return copy_dir / COPY_PROJECT_INFO_FILE_NAME;
 }
 
 auto get_copy_sample_json_path(const fs::path& copy_dir) -> fs::path
@@ -157,28 +188,27 @@ void remove_unlisted_thumbnails(const fs::path& dir, const sample_manifest& mani
 auto find_sample_copy(hpp::string_view repository,
                       hpp::string_view project_guid,
                       const std::vector<fs::path>& projects,
-                      const project_lookup& lookup) -> fs::path
+                      const project_lookup& lookup) -> sample_copy
 {
+    sample_copy found;
     for(const fs::path& project : projects)
     {
-        if(is_same_ignoring_case(project.filename().string(), repository) && lookup.is_folder(project))
+        if(!is_sample_copy(repository, project_guid, project, lookup))
         {
-            return project;
+            continue;
+        }
+        sample_copy copy{project, lookup.read_version(project)};
+        if(found.path.empty() || is_preferred_copy(copy, found, repository))
+        {
+            found = std::move(copy);
         }
     }
-    if(project_guid.empty())
-    {
-        return {};
-    }
-    for(const fs::path& project : projects)
-    {
-        if(is_suffixed_repository_name(project.filename().string(), repository) &&
-           lookup.read_project_guid(project) == project_guid && lookup.is_folder(project))
-        {
-            return project;
-        }
-    }
-    return {};
+    return found;
+}
+
+auto sample_copy::has_update(std::uint32_t published_version) const -> bool
+{
+    return !path.empty() && version && *version < published_version;
 }
 
 } // namespace unravel::sample_catalog

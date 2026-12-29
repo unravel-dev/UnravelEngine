@@ -53,6 +53,8 @@ auto choose_manifest(hpp::optional<sample_manifest> shipped, hpp::optional<sampl
 /// Removes the pictures in `dir` that `manifest` no longer names. Only files named as fetched pictures are touched.
 void remove_unlisted_thumbnails(const fs::path& dir, const sample_manifest& manifest);
 
+/// The project.cfg of the copy of a sample in `copy_dir`; every project has one.
+auto get_copy_project_info_path(const fs::path& copy_dir) -> fs::path;
 /// The sample.json of the copy of a sample in `copy_dir`.
 auto get_copy_sample_json_path(const fs::path& copy_dir) -> fs::path;
 /// The version of the copy of a sample in `copy_dir`, from its sample.json (read_sample_version); nothing when the
@@ -66,10 +68,28 @@ struct project_lookup
     std::function<std::string(const fs::path&)> read_project_guid;
     /// Whether the folder is there.
     std::function<bool(const fs::path&)> is_folder;
+    /// The version of the copy in the folder (load_copy_version).
+    std::function<hpp::optional<std::uint32_t>(const fs::path&)> read_version;
+};
+
+/// The copy of a sample among the user's projects.
+struct sample_copy
+{
+    /// Empty when there is none.
+    fs::path path;
+    /// Nothing when the copy names none (load_copy_version).
+    hpp::optional<std::uint32_t> version;
+
+    /// Whether the published version of the sample is newer than this copy. A copy that names no version is left as it
+    /// is.
+    auto has_update(std::uint32_t published_version) const -> bool;
 };
 
 /**
- * @brief The project in `projects` that is a copy of the sample, or an empty path.
+ * @brief The project in `projects` that is a copy of the sample.
+ *
+ * Of several copies the one of the highest version is taken, as a new version downloads into a folder of its own
+ * beside the old one; of equal ones a clone, then the first in the list. A copy without a version is the oldest.
  *
  * A folder with the repository's name (a clone) is one, case aside. A folder whose name is the repository's
  * followed by a dash and more (the folder a ZIP of a branch unpacks to, "UnravelEngine-Sample-2048-main") is one
@@ -79,6 +99,6 @@ struct project_lookup
 auto find_sample_copy(hpp::string_view repository,
                       hpp::string_view project_guid,
                       const std::vector<fs::path>& projects,
-                      const project_lookup& lookup) -> fs::path;
+                      const project_lookup& lookup) -> sample_copy;
 
 } // namespace unravel::sample_catalog

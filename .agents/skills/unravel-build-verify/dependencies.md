@@ -35,6 +35,9 @@ How it is wired (`deps/3rdparty/bgfx/CMakeLists.txt` and the two `.cmake` files 
 - Build options (`BGFX_CONFIG_*`) are definitions in `deps/3rdparty/bgfx/CMakeLists.txt`, never
   patches. bimg has no patch step: a bimg build fix is a definition on its target there, as
   `NOMINMAX` on `bimg_encode`.
+- The editor's ZIP reader (`editor/core/archive/`) builds the miniz sources of the bimg checkout a second
+  time, as bimg leaves the archive part out. `zip_miniz.h` renames the functions both builds hold: a
+  duplicate `mz_*` or `tinfl_*` symbol after a pin move joins its list.
 - The checkouts are `bgfx-src` and `bx-src` under the tree's `FETCHCONTENT_BASE_DIR` (default
   `<tree>/_deps`; the player sub-builds have their own). Each configure resets a checkout whose pin or
   patch set changed and applies `deps/3rdparty/bgfx/patches/*.patch` in name order, failing on the

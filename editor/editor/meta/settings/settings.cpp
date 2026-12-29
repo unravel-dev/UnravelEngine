@@ -21,6 +21,7 @@ SAVE_INLINE(editor_settings::projects_settings)
         recent_projects.emplace_back(fs::to_utf8_string(prj));
     }
     try_save(ar, ser20::make_nvp("recent_projects", recent_projects));
+    try_save(ar, ser20::make_nvp("sample_location", fs::to_utf8_string(obj.sample_location)));
 }
 
 LOAD_INLINE(editor_settings::projects_settings)
@@ -33,6 +34,12 @@ LOAD_INLINE(editor_settings::projects_settings)
     for(const auto& prj : recent_projects)
     {
         obj.recent_projects.emplace_back(fs::from_utf8_string(prj));
+    }
+
+    std::string sample_location;
+    if(try_load(ar, ser20::make_nvp("sample_location", sample_location)))
+    {
+        obj.sample_location = fs::from_utf8_string(sample_location);
     }
 }
 

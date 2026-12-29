@@ -172,7 +172,8 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `content packages` | `.unravelpkg` export, import, update, removal |
 | `script editor` | `editor/core/script_editor/`: the command a script opens with |
 | `update check` | `editor/core/update_check/` and `editor/core/https/`; `--network` adds the live checks |
-| `sample catalog` | `editor/core/sample_catalog/`: samples.json, the shipped copy, cache, schedule, copies of samples and their versions; `--network` adds the live checks |
+| `sample catalog` | `editor/core/sample_catalog/`: samples.json, the shipped copy, cache, schedule, copies of samples and their versions, unpacking a downloaded sample; `--network` adds the live checks |
+| `zip archive` | `editor/core/archive/`: extracting ZIP archives, hostile and damaged ones included |
 | `third party notices` | the notices compiled into the engine (`THIRD_PARTY_NOTICES.txt`) |
 | `engine version` | `engine/core/version/version.h`: parse and compare by commits since the tag |
 | `command line` | `engine/core/cmd_line/parser.h`: `--help` in place of a start, values, invalid and unknown arguments; the same on the runner itself |
