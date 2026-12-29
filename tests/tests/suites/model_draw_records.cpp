@@ -784,7 +784,7 @@ void test_parts_draw_what_the_components_do()
     turned.get<transform_component>().set_rotation_euler_global(math::vec3(30.0f, 40.0f, 0.0f));
     const auto mirrored = drawn.add("a mirrored prop", make_prop_model(prop, masked, two_sided), recorded::parts);
     mirrored.get<transform_component>().set_scale_local(math::vec3(-1.0f, 2.0f, 1.0f));
-    const auto small = drawn.add("a prop with levels", make_prop_model(leveled, plain, masked), recorded::parts);
+    const auto small_prop = drawn.add("a prop with levels", make_prop_model(leveled, plain, masked), recorded::parts);
     const auto uneven = drawn.add("a prop with levels and a small part", make_prop_model(leveled, plain, masked), recorded::parts);
     drawn.add("a prop with a see-through part", make_prop_model(prop, plain, see_through), recorded::parts);
     const auto mover = drawn.add("a prop that will move", make_prop_model(prop, plain, plain), recorded::parts);
@@ -814,8 +814,8 @@ void test_parts_draw_what_the_components_do()
         check_draws(drawn, when);
     }
     check(drawn.find_parts(hidden)->parts.size() == 2 && drawn.find_parts(mover)->parts.size() == 3, "a hidden node has no part");
-    const auto* small_parts = drawn.find_parts(small);
-    const auto far_view = make_view(small.get<transform_component>().get_position_global() - math::vec3(0.0f, 0.0f, 250.0f));
+    const auto* small_parts = drawn.find_parts(small_prop);
+    const auto far_view = make_view(small_prop.get<transform_component>().get_position_global() - math::vec3(0.0f, 0.0f, 250.0f));
     const model_part_view far_away(nullptr, &far_view, small_parts->lods, 0, true);
     check(far_away.pick_lod(small_parts->parts.front().bounds) > 0, "a part far away is drawn at a coarser level");
 
@@ -1040,13 +1040,13 @@ void test_views_wait_for_what_is_loading()
     draw_scene drawn;
     auto two_assets = make_drawn_model(cube, plain);
     two_assets.set_lod(far_cube, 1);
-    const auto far = drawn.add("a cube whose far mesh is late", two_assets, recorded::parts);
+    const auto far_late = drawn.add("a cube whose far mesh is late", two_assets, recorded::parts);
     const auto bare = drawn.add("a cube whose material is late", make_drawn_model(cube, late));
     drawn.walk_drawn();
     hold_asset(far_cube, release);
     hold_asset(late, release);
     drawn.walk_drawn();
-    const auto* far_parts = drawn.find_parts(far);
+    const auto* far_parts = drawn.find_parts(far_late);
     check(far_parts != nullptr && !far_parts->get_level(0).is_loading && far_parts->get_level(1).is_loading,
           "only the level whose mesh is late waits");
     check(drawn.find_draw(bare) == nullptr && drawn.find_parts(bare)->is_loading, "a model without its material waits");
