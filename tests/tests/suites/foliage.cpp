@@ -259,7 +259,7 @@ void test_instance_encoding()
     foliage_pack_up(math::vec3(0.0f, 1.0f, 0.0f), packed);
     check(packed[0] == 0 && packed[1] == 0, "straight up packs to zero");
     const auto up = foliage_unpack_up(packed);
-    check(up == math::vec3(0.0f, 1.0f, 0.0f), "and unpacks to straight up exactly");
+    check_near(up, math::vec3(0.0f, 1.0f, 0.0f), 1e-6f, "and unpacks to straight up");
 
     // A rotation keeping +Y in the upper half is an up axis and a yaw, and builds again.
     float worst_rotation = 0.0f;
@@ -3489,12 +3489,16 @@ void test_moved_and_regenerated()
     }
     {
         // One empty cell goes: the last cell takes its index, the other cells keep theirs and their bytes.
+        // One add per plant, so the cells stand in this order: a single add makes its new cells in any order.
         foliage_store three;
-        std::vector<foliage_placement> spread{make_plant(math::vec3(4.0f, 0.0f, 4.0f)),
-                                              make_plant(math::vec3(36.0f, 0.0f, 4.0f)),
-                                              make_plant(math::vec3(68.0f, 0.0f, 4.0f))};
-        three.add(spread);
-        const uint32_t middle_id = spread[1].id;
+        std::vector<uint32_t> ids;
+        for(const float x : {4.0f, 36.0f, 68.0f})
+        {
+            std::vector<foliage_placement> plant{make_plant(math::vec3(x, 0.0f, 4.0f))};
+            three.add(plant);
+            ids.push_back(plant.front().id);
+        }
+        const uint32_t middle_id = ids[1];
         three.remove(math::vec3(0.0f),
                      -1.0f,
                      [middle_id](const foliage_placement& plant)

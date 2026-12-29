@@ -1461,7 +1461,12 @@ void test_an_overloaded_column_comes_down(rtti::context& ctx)
 void test_load_flows_to_the_held_pieces(rtti::context& ctx)
 {
     destruction_fixture fx(ctx);
-    const auto beam = fx.make_asset({-2.0f, 0.0f, -0.2f}, {2.0f, 0.4f, 0.2f}, 16);
+    // A row of equal bricks: every bond has the same face and carries all the bricks past it, so only the distance to
+    // the held end decides which ones are overloaded.
+    destructible_recipe recipe;
+    recipe.pattern = fracture_pattern::bricks;
+    recipe.brick_size = {0.5f, 0.4f, 0.4f};
+    const auto beam = fx.make_asset({-2.0f, 0.0f, -0.2f}, {2.0f, 0.4f, 0.2f}, recipe);
     const auto& asset = *beam.asset;
     std::vector<std::uint8_t> held(asset.pieces.size(), 0);
     for(std::uint32_t p = 0; p < asset.pieces.size(); ++p)
@@ -1475,12 +1480,22 @@ void test_load_flows_to_the_held_pieces(rtti::context& ctx)
     check(graph.find_overloaded_bonds(asset, weights, math::vec3(1.0f), 1e9f).empty(), "a strong beam carries its weight");
     const auto overloaded = graph.find_overloaded_bonds(asset, weights, math::vec3(1.0f), 2000.0f);
     require(!overloaded.empty(), "a weak beam held at one end is overloaded");
-    float mean_x = 0.0f;
-    for(const auto bond : overloaded)
+    require(overloaded.size() < asset.bonds.size(), "and its far end still carries what is past it");
+    float farthest_overloaded = std::numeric_limits<float>::lowest();
+    float nearest_carrying = std::numeric_limits<float>::max();
+    for(std::uint32_t bond = 0; bond < asset.bonds.size(); ++bond)
     {
-        mean_x += asset.bonds[bond].centroid.x / float(overloaded.size());
+        const float x = asset.bonds[bond].centroid.x;
+        if(std::find(overloaded.begin(), overloaded.end(), bond) != overloaded.end())
+        {
+            farthest_overloaded = std::max(farthest_overloaded, x);
+        }
+        else
+        {
+            nearest_carrying = std::min(nearest_carrying, x);
+        }
     }
-    check(mean_x < 0.0f, "the bonds nearest the held end carry the most");
+    check(farthest_overloaded < nearest_carrying, "the bonds nearest the held end carry the most");
     check(graph.break_bonds(asset, overloaded), "the overloaded bonds break");
     check(!graph.split(asset).empty(), "the beam comes apart where it was overloaded");
 }

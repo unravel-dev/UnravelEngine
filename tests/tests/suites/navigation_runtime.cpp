@@ -673,11 +673,13 @@ void test_streamed_scenes_stitch_and_unload()
 
     east.load(registry, "east");
     east.volume.get<nav_mesh_volume_component>().set_bake_key(east.key);
+    // One tile a frame: the tiles of one frame are listed in no set order.
+    options.max_tiles = 1;
     most = 0;
     order.clear();
     require(run_frames(most, order), "the east scene's tiles go in");
     check_eq(world.get_tiles(0).size(), west.tiles + east.tiles, "both scenes' tiles are in");
-    check(most <= 2, "the east scene too goes in within the budget");
+    check(most <= 1, "the east scene too goes in within the budget");
     check(!order.empty() && order.front() == nav_tile_coord{3, 1}, "the tile nearest the camera goes in first");
     nav_path across;
     find_nav_path(world, math::vec3(4.0f, 0.0f, 16.0f), math::vec3(60.0f, 0.0f, 16.0f), nav_query_filter{}, across);
