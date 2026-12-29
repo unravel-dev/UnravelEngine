@@ -343,7 +343,7 @@ auto are_extents_valid(const traced_mesh& mesh) -> bool
 
 /// The version of what a mesh's file holds: a new one whenever build_traced_mesh builds something else from the same mesh
 /// (the vertex packing, the tree layout, the tree builder), so files written before read as missing.
-constexpr uint32_t traced_mesh_file_version = 4;
+constexpr uint32_t traced_mesh_file_version = 5;
 /**
  * @brief A fingerprint of what build_traced_mesh reads of @p source: its vertices and their layout, the triangles and
  *        submeshes of its LODs.

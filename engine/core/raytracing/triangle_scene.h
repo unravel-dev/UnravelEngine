@@ -45,8 +45,8 @@ struct ray_hit
  *        native backend traverses them (@ref triangle_scene::export_gpu_tree).
  *
  * Node 0 is the root. A child word is a node's index, or a leaf: its first block with its block count shifted up by
- * @ref leaf_blocks_shift. Lanes a node does not use hold @ref empty_child and bounds that contain nothing (the minimum
- * above the maximum), so a traversal can test all four lanes alike.
+ * @ref leaf_blocks_shift. Lanes a node does not use come after those it does. They hold @ref empty_child and bounds
+ * that contain nothing (the minimum above the maximum), so a traversal can test all four lanes alike.
  */
 struct gpu_tree
 {
@@ -92,13 +92,21 @@ struct gpu_tree
     /// The bounds of all it holds: of the root's children.
     auto get_bounds() const -> math::bbox
     {
+        return node_children.empty() ? math::bbox{} : get_node_bounds(0);
+    }
+
+    /// The bounds of the children of node @p node.
+    auto get_node_bounds(size_t node) const -> math::bbox
+    {
         math::bbox bounds;
-        for(uint32_t lane = 0; lane < lanes && !node_children.empty(); ++lane)
+        const uint32_t* children = node_children.data() + node * lanes;
+        const math::vec4* rows = node_bounds.data() + node * bounds_rows;
+        for(uint32_t lane = 0; lane < lanes; ++lane)
         {
-            if(node_children[lane] != empty_child)
+            if(children[lane] != empty_child)
             {
-                bounds.add_point({node_bounds[0][lane], node_bounds[2][lane], node_bounds[4][lane]});
-                bounds.add_point({node_bounds[1][lane], node_bounds[3][lane], node_bounds[5][lane]});
+                bounds.add_point({rows[0][lane], rows[2][lane], rows[4][lane]});
+                bounds.add_point({rows[1][lane], rows[3][lane], rows[5][lane]});
             }
         }
         return bounds;
@@ -115,8 +123,8 @@ struct gpu_tree
 };
 
 /**
- * @brief A @ref gpu_tree over @p boxes, such as a top-level tree over instances: four-wide nodes split at the median of
- *        the longest spread of the boxes' centres, whose leaves are single boxes.
+ * @brief A @ref gpu_tree over @p boxes, such as a top-level tree over instances: four-wide nodes split by the surface
+ *        area heuristic, whose leaves are single boxes.
  *
  * A leaf names its box as a leaf of one block whose first block is the box's index; the tree has no blocks of its own.
  * Node 0 is the root, which exists for no boxes too.

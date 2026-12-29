@@ -8,7 +8,8 @@
  *
  * A bake must be able to run on any backend, so each must answer every query alike:
  *   - the closest hits a brute-force double-precision reference finds, at the same distances, on closed, overlapping
- *     and far-from-origin geometry;
+ *     and far-from-origin geometry, where triangles coincide or their boxes all overlap, and along the axes;
+ *   - a triangle with a corner that is not finite changes no other hit;
  *   - no ray slips between two triangles that share an edge or a corner;
  *   - the skipped triangle and the t range are honoured;
  *   - a batch answers as its rays do one by one;
@@ -21,6 +22,7 @@
 #include "../tests.h"
 #include "soup_distance.h"
 
+#include <math/vec4_lanes.h>
 #include <raytracing/triangle_scene.h>
 
 #include <algorithm>
@@ -180,6 +182,45 @@ auto make_grid(uint32_t cells, float cell_size, const math::vec3& origin) -> mes
     return result;
 }
 
+auto make_random_direction(std::mt19937& random) -> math::vec3
+{
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    const float z = 2.0f * unit(random) - 1.0f;
+    const float phi = 6.28318530718f * unit(random);
+    const float radius = std::sqrt(math::max(0.0f, 1.0f - z * z));
+    return math::vec3(radius * std::cos(phi), radius * std::sin(phi), z);
+}
+
+/// The same triangle @p count times: no split tells the copies apart.
+auto make_copies(uint32_t count) -> mesh
+{
+    mesh result;
+    const math::vec3 a(-1.0f, -0.8f, 0.1f);
+    const math::vec3 b(1.0f, -0.6f, -0.2f);
+    const math::vec3 c(0.1f, 1.0f, 0.3f);
+    for(uint32_t i = 0; i < count; ++i)
+    {
+        result.add_triangle(a, b, c);
+    }
+    return result;
+}
+
+/// Long slivers in random directions through a common middle, whose boxes all overlap: only cutting them helps a tree.
+auto make_slivers(uint32_t count, float length, uint32_t seed) -> mesh
+{
+    std::mt19937 random(seed);
+    std::uniform_real_distribution<float> offset(-0.05f * length, 0.05f * length);
+    mesh result;
+    for(uint32_t i = 0; i < count; ++i)
+    {
+        const math::vec3 middle(offset(random), offset(random), offset(random));
+        const math::vec3 along = 0.5f * length * make_random_direction(random);
+        const math::vec3 across = 0.1f * math::vec3(offset(random), offset(random), offset(random));
+        result.add_triangle(middle - along, middle + along, middle + across);
+    }
+    return result;
+}
+
 auto merge(const mesh& first, const mesh& second) -> mesh
 {
     mesh result = first;
@@ -192,15 +233,6 @@ auto merge(const mesh& first, const mesh& second) -> mesh
     result.min = math::min(first.min, second.min);
     result.max = math::max(first.max, second.max);
     return result;
-}
-
-auto make_random_direction(std::mt19937& random) -> math::vec3
-{
-    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
-    const float z = 2.0f * unit(random) - 1.0f;
-    const float phi = 6.28318530718f * unit(random);
-    const float radius = std::sqrt(math::max(0.0f, 1.0f - z * z));
-    return math::vec3(radius * std::cos(phi), radius * std::sin(phi), z);
 }
 
 /// Random rays starting in and around a mesh's bounds, each ending somewhere between a fifth of the mesh and twice it.
@@ -331,6 +363,53 @@ auto intersect_by_brute_force(const mesh& geometry, const raytracing::ray& ray) 
     return best;
 }
 
+/// Holds every backend to the closest hits of @p rays by brute force; @p name says what the rays meet.
+void check_against_brute_force(const std::string& name, const mesh& geometry, const std::vector<raytracing::ray>& rays)
+{
+    std::vector<raytracing::ray_hit> expected(rays.size());
+    std::transform(rays.begin(),
+                   rays.end(),
+                   expected.begin(),
+                   [&](const raytracing::ray& ray)
+                   {
+                       return intersect_by_brute_force(geometry, ray);
+                   });
+    // Distances agree to a few float steps of the coordinates involved.
+    const float tolerance = 1e-5f * geometry.get_coordinate_scale();
+    constexpr uint32_t no_skip = raytracing::triangle_scene::invalid_triangle;
+    for(const raytracing::backend kind : get_backends())
+    {
+        const std::string label = name + ", " + get_name(kind);
+        raytracing::triangle_scene scene;
+        check(scene.build(geometry.positions, geometry.indices, kind), label + ": the scene builds");
+        hit_comparison comparison;
+        for(size_t i = 0; i < rays.size(); ++i)
+        {
+            const raytracing::ray& ray = rays[i];
+            compare_hits(geometry,
+                         ray,
+                         expected[i],
+                         scene.intersect(ray.origin, ray.direction, ray.t_near, no_skip, ray.t_far),
+                         tolerance,
+                         comparison);
+        }
+        std::printf("  %s: %u rays, %u hits, hit/miss differs %u (%u within rounding of an edge or a ray end), "
+                    "distance differs %u (worst %.2e), other triangle at the same distance %u\n",
+                    label.c_str(),
+                    comparison.rays,
+                    comparison.hits,
+                    comparison.hit_mismatches,
+                    comparison.rounding_mismatches,
+                    comparison.distance_mismatches,
+                    double(comparison.worst_distance_difference),
+                    comparison.other_triangle_at_same_distance);
+        check(comparison.hits > comparison.rays / 10, label + ": the rays meaningfully hit");
+        check(comparison.hit_mismatches == comparison.rounding_mismatches,
+              label + ": every hit and miss that rounding does not decide matches the reference");
+        check(comparison.distance_mismatches == 0, label + ": every distance matches the reference");
+    }
+}
+
 void test_closest_hits_match_brute_force()
 {
     std::printf("test_closest_hits_match_brute_force\n");
@@ -339,58 +418,125 @@ void test_closest_hits_match_brute_force()
         const char* name = "";
         mesh geometry;
     };
-    const std::array<fixture, 4> fixtures = {{
+    const std::array<fixture, 6> fixtures = {{
         {"sphere", make_sphere(1.0f, 40, 60, math::vec3(0.0f))},
         {"overlapping soup", make_soup(3000, 1.0f, 7u)},
+        {"coincident triangles in a sphere", merge(make_copies(300), make_sphere(1.3f, 12, 18, math::vec3(0.0f)))},
+        {"crossing slivers in a sphere",
+         merge(make_slivers(400, 4.0f, 3u), make_sphere(1.8f, 12, 18, math::vec3(0.0f)))},
         {"sphere far from the origin", make_sphere(2.0f, 40, 60, math::vec3(1500.0f, -800.0f, 1200.0f))},
         {"grid far from the origin", make_grid(48, 0.37f, math::vec3(-900.0f, 310.0f, 2400.0f))},
     }};
     for(const fixture& f : fixtures)
     {
-        const std::vector<raytracing::ray> rays = make_random_rays(f.geometry, 8000, 11u);
-        std::vector<raytracing::ray_hit> expected(rays.size());
-        std::transform(rays.begin(),
-                       rays.end(),
-                       expected.begin(),
-                       [&](const raytracing::ray& ray)
-                       {
-                           return intersect_by_brute_force(f.geometry, ray);
-                       });
-        // Distances agree to a few float steps of the coordinates involved.
-        const float tolerance = 1e-5f * f.geometry.get_coordinate_scale();
-        constexpr uint32_t no_skip = raytracing::triangle_scene::invalid_triangle;
-        for(const raytracing::backend kind : get_backends())
-        {
-            const std::string name = std::string(f.name) + ", " + get_name(kind);
-            raytracing::triangle_scene scene;
-            check(scene.build(f.geometry.positions, f.geometry.indices, kind), name + ": the scene builds");
-            hit_comparison comparison;
-            for(size_t i = 0; i < rays.size(); ++i)
-            {
-                const raytracing::ray& ray = rays[i];
-                compare_hits(f.geometry,
-                             ray,
-                             expected[i],
-                             scene.intersect(ray.origin, ray.direction, ray.t_near, no_skip, ray.t_far),
-                             tolerance,
-                             comparison);
-            }
-            std::printf("  %s: %u rays, %u hits, hit/miss differs %u (%u within rounding of an edge or a ray end), "
-                        "distance differs %u (worst %.2e), other triangle at the same distance %u\n",
-                        name.c_str(),
-                        comparison.rays,
-                        comparison.hits,
-                        comparison.hit_mismatches,
-                        comparison.rounding_mismatches,
-                        comparison.distance_mismatches,
-                        double(comparison.worst_distance_difference),
-                        comparison.other_triangle_at_same_distance);
-            check(comparison.hits > comparison.rays / 10, name + ": the rays meaningfully hit");
-            check(comparison.hit_mismatches == comparison.rounding_mismatches,
-                  name + ": every hit and miss that rounding does not decide matches the reference");
-            check(comparison.distance_mismatches == 0, name + ": every distance matches the reference");
-        }
+        check_against_brute_force(f.name, f.geometry, make_random_rays(f.geometry, 8000, 11u));
     }
+}
+
+/// Rays along the axes, whose other two components are a zero of either sign: a box test divides by those.
+void test_axis_parallel_rays_match_brute_force()
+{
+    std::printf("test_axis_parallel_rays_match_brute_force\n");
+    const mesh geometry = merge(make_sphere(1.0f, 24, 36, math::vec3(0.0f)), make_grid(16, 0.25f, math::vec3(-2.0f)));
+    std::vector<raytracing::ray> rays = make_random_rays(geometry, 6000, 23u);
+    for(size_t i = 0; i < rays.size(); ++i)
+    {
+        const uint32_t axis = uint32_t(i % 3);
+        const float zero = (i / 3) % 2 == 0 ? 0.0f : -0.0f;
+        const float length = (i / 6) % 2 == 0 ? 1.0f : -1.0f;
+        rays[i].direction = math::vec3(zero);
+        rays[i].direction[axis] = length;
+        // From in and around the sphere, which is at the origin: such rays spread too little to find it from afar.
+        rays[i].origin *= 0.4f;
+        rays[i].t_far = 2.0f * geometry.get_extent();
+    }
+    check_against_brute_force("rays along the axes", geometry, rays);
+}
+
+/// Coordinates whose squares, and so the surfaces a tree is built by, are past all floats: it still holds every triangle.
+void test_huge_coordinates_build()
+{
+    std::printf("test_huge_coordinates_build\n");
+    mesh geometry = make_soup(500, 1.0f, 5u);
+    for(math::vec3& position : geometry.positions)
+    {
+        position *= 1e25f;
+    }
+    raytracing::triangle_scene scene;
+    check(scene.build(geometry.positions, geometry.indices, raytracing::backend::native), "the scene builds");
+    raytracing::gpu_tree tree;
+    check(scene.export_gpu_tree(tree), "the tree exports");
+    std::vector<uint32_t> found = tree.block_triangles;
+    std::sort(found.begin(), found.end());
+    found.erase(std::unique(found.begin(), found.end()), found.end());
+    check(found.size() == geometry.indices.size() / 3, "the tree holds every triangle");
+}
+
+/// Triangles with a corner that is not finite are no part of a scene and spoil nothing around them.
+void test_broken_triangles_are_left_out()
+{
+    std::printf("test_broken_triangles_are_left_out\n");
+    const mesh whole = make_sphere(1.0f, 24, 36, math::vec3(0.0f));
+    mesh broken = whole;
+    const uint32_t first_corner = uint32_t(broken.positions.size());
+    const float infinity = std::numeric_limits<float>::infinity();
+    const float not_a_number = std::numeric_limits<float>::quiet_NaN();
+    broken.positions.insert(broken.positions.end(),
+                            {math::vec3(0.0f), math::vec3(1.0f, 0.0f, 0.0f), math::vec3(infinity, 0.0f, 0.0f),
+                             math::vec3(0.0f, -infinity, 0.0f), math::vec3(0.0f, 0.0f, not_a_number)});
+    for(uint32_t corner = 2; corner < 5; ++corner)
+    {
+        broken.indices.insert(broken.indices.end(), {first_corner, first_corner + 1, first_corner + corner});
+    }
+    raytracing::triangle_scene expected;
+    raytracing::triangle_scene scene;
+    check(expected.build(whole.positions, whole.indices, raytracing::backend::native), "the whole mesh builds");
+    check(scene.build(broken.positions, broken.indices, raytracing::backend::native), "the broken mesh builds");
+    uint32_t differences = 0;
+    for(const raytracing::ray& ray : make_random_rays(whole, 4000, 29u))
+    {
+        const raytracing::ray_hit reference = expected.intersect(ray.origin, ray.direction, ray.t_near);
+        const raytracing::ray_hit hit = scene.intersect(ray.origin, ray.direction, ray.t_near);
+        differences += hit.is_hit != reference.is_hit || hit.t != reference.t ? 1u : 0u;
+    }
+    check(differences == 0, "every ray hits as without the broken triangles");
+
+    raytracing::triangle_scene nothing;
+    const std::vector<uint32_t> only_broken(broken.indices.end() - 9, broken.indices.end());
+    check(nothing.build(broken.positions, only_broken, raytracing::backend::native),
+          "a mesh of nothing but broken triangles builds");
+    check(!nothing.intersect(math::vec3(0.0f, 0.0f, 5.0f), math::vec3(0.0f, 0.0f, -1.0f), 0.0f).is_hit,
+          "nothing in it is hit");
+}
+
+/// The comparison every box and triangle test goes by, lane by lane.
+void test_lane_masks()
+{
+    std::printf("test_lane_masks\n");
+    const float not_a_number = std::numeric_limits<float>::quiet_NaN();
+    const float infinity = std::numeric_limits<float>::infinity();
+    const std::array<float, 7> values = {-infinity, -1.0f, -0.0f, 0.0f, 1.0f, infinity, not_a_number};
+    bool is_right = true;
+    for(size_t i = 0; i < values.size() * values.size(); ++i)
+    {
+        // Each lane a pair of its own, so a mask with its lanes swapped fails too.
+        std::array<float, 4> low;
+        std::array<float, 4> high;
+        uint32_t expected = 0;
+        for(size_t lane = 0; lane < 4; ++lane)
+        {
+            const size_t pair = (i + lane * 11) % (values.size() * values.size());
+            low[lane] = values[pair / values.size()];
+            high[lane] = values[pair % values.size()];
+            expected |= (low[lane] <= high[lane] ? 1u : 0u) << lane;
+        }
+        const math::vec4 low_lanes(low[0], low[1], low[2], low[3]);
+        const math::vec4 high_lanes(high[0], high[1], high[2], high[3]);
+        is_right = is_right && math::get_less_equal_mask(low_lanes, high_lanes) == expected;
+    }
+    check(is_right, "a mask has the bit of each lane whose first value is at most its second");
+    const std::array<float, 4> lanes = math::get_lanes(math::vec4(1.0f, 2.0f, 3.0f, 4.0f));
+    check(lanes[0] == 1.0f && lanes[1] == 2.0f && lanes[2] == 3.0f && lanes[3] == 4.0f, "lanes come out in order");
 }
 
 /// Whether @p ray enters the box of @p lane of node @p node of @p tree within its range (a slab test in double).
@@ -1091,7 +1237,11 @@ void measure_throughput(const char* name, const mesh& geometry, const std::vecto
 void run_raytracing_backends_suite(rtti::context& ctx)
 {
     (void)ctx;
+    RUN_CASE(test_lane_masks());
     RUN_CASE(test_closest_hits_match_brute_force());
+    RUN_CASE(test_axis_parallel_rays_match_brute_force());
+    RUN_CASE(test_huge_coordinates_build());
+    RUN_CASE(test_broken_triangles_are_left_out());
     RUN_CASE(test_gpu_tree_matches_brute_force());
     RUN_CASE(test_tree_distance_matches_brute_force());
     RUN_CASE(test_gpu_box_tree_matches_brute_force());

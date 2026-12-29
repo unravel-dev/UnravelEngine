@@ -53,8 +53,12 @@ Ray lists (`tracing/rt_ray_list.sh`, `ray_list`):
 
 Triangles (`world_triangles`, the scene for `RT_BACKEND_TRIANGLES`, which the path tracer traces):
 
-- The packing (`traced_geometry.h`, `world_triangle_rows.h`) and the rows of `tracing/rt_world_triangles.sh` change
-  together, and a change raises `traced_mesh_file_version`.
+- The packing (`traced_geometry.h`, `tree_rows.h`, `world_triangle_rows.h`) and the rows of
+  `tracing/rt_world_triangles.sh` change together. A change to it, or to the tree builder
+  (`engine/core/raytracing/detail/`), raises `traced_mesh_file_version`.
+- A node's bounds are bytes on a grid, rounded outwards (`packed_node`). The shader widens them for its own rounding
+  (`RT_GRID_SLACK`, `RT_BOX_EXIT_WIDENING`): the "world triangles" suite sends grazing rays through a copy of that
+  arithmetic, so change `rt_enter_boxes` and `enters_as_shader` together.
 - A mesh's file beside its compiled file (`get_traced_mesh_file`) is open only while a LOD is read: Windows moves no
   folder that holds an open file. No deploy ships it.
 - `triangle_residency` touches neither the device nor files, so its suite runs it on plain memory: device work goes to

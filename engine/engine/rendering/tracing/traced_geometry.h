@@ -24,8 +24,8 @@ struct triangle_row
 /// Rows each thing takes. Mirrored by RT_NODE_ROWS, RT_BLOCK_ROWS and RT_VERTEX_ROWS in tracing/rt_world_triangles.sh.
 namespace triangle_rows
 {
-/// A node: its children's bounds, then its child words.
-constexpr uint32_t node = raytracing::gpu_tree::bounds_rows + 1;
+/// A node: its children's bounds on a grid, then its child words (packed_node in tree_rows.h).
+constexpr uint32_t node = 4;
 /// A block: its corners, then its triangles.
 constexpr uint32_t block = raytracing::gpu_tree::corner_rows + 1;
 /// A vertex: one slot of the vertices' buffer.

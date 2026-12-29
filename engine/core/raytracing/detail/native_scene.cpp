@@ -1,681 +1,105 @@
+#include "binary_tree.h"
 #include "lane_box.h"
 #include "scene_backend.h"
+
+#include <math/vec4_lanes.h>
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cassert>
-#include <cmath>
-#include <cstring>
 #include <limits>
+#include <utility>
 #include <vector>
+
+/// For the tests of a ray against a node and a block, whose rows of lanes a call would send through memory.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define RAYTRACING_FORCEINLINE __forceinline
+#else
+#define RAYTRACING_FORCEINLINE inline __attribute__((always_inline))
+#endif
 
 namespace raytracing::detail
 {
 namespace
 {
 
-/// Triangles one ray tests at once: a leaf is tested a block of this many at a time.
-constexpr uint32_t k_block_triangles = 4;
-/// Ranges of at most this many triangles are always leaves.
-constexpr uint32_t k_min_leaf_triangles = k_block_triangles;
-/// Leaves hold at most this many triangles. Up to it, the build stops splitting wherever a split would not pay.
+/// Leaves hold at most this many triangles.
 constexpr uint32_t k_max_leaf_triangles = 4 * k_block_triangles;
-/// Bins per axis an object split sorts centroids into, and a spatial split cuts a node into (Embree's NUM_OBJECT_BINS
-/// and NUM_SPATIAL_BINS).
-constexpr uint32_t k_object_bins = 32;
-constexpr uint32_t k_spatial_bins = 16;
-/// Spatial splits may add this share of the triangles again as extra references (Embree's
-/// max_spatial_split_replications, 1.2).
-constexpr float k_spatial_split_budget = 0.2f;
-/// A spatial split is searched only where the best object split's two boxes overlap by this share of the node's
-/// surface and of the root's (Embree's SPATIAL_ASPLIT_OVERLAP_THRESHOLD and SPATIAL_ASPLIT_AREA_THRESHOLD), and taken
-/// only where it costs less than this share of the object split (SPATIAL_ASPLIT_SAH_THRESHOLD).
-constexpr float k_spatial_overlap_threshold = 0.1f;
-constexpr float k_spatial_root_overlap_threshold = 0.000005f;
-constexpr float k_spatial_cost_threshold = 0.99f;
-/// Costs of a traversal step and of testing one block of triangles, for the surface area heuristic.
+/// Costs of a traversal step and of testing one triangle block, for the surface area heuristic.
 constexpr float k_traversal_cost = 1.0f;
 constexpr float k_block_cost = 1.0f;
-/// A clipped box grows by this many float steps of its coordinates, so the rounding of a clip never leaves part of a
-/// triangle outside the boxes of its references.
-constexpr float k_clip_padding_steps = 4.0f;
-/// Up to this depth the build splits by the surface area heuristic, below it at the centroid median: the median halves
-/// every range, so the tree stays shallow whatever the geometry, and with it every traversal stack.
-constexpr uint32_t k_max_heuristic_depth = 48;
 /// Children of a traversal node.
 constexpr uint32_t k_node_width = 4;
+/// Sign combinations of a direction's three components.
+constexpr uint32_t k_octants = 8;
 /// Rays a packet traces together, one per lane of a math::vec4.
 constexpr uint32_t k_packet_rays = 4;
-/// Traversal stack entries. A node pushes at most k_node_width - 1 more entries than it pops, and the build bounds the
-/// depth at k_max_heuristic_depth plus the 32 levels of median splits a 32-bit reference count can need.
+/// Traversal stack entries: a node pushes at most k_node_width - 1 more than it pops, and widening the binary tree
+/// makes no path longer.
 constexpr uint32_t k_stack_size = 256;
+static_assert(k_stack_size > (k_node_width - 1u) * (k_max_tree_depth + 1u), "the stack holds the deepest path");
 /// A box's exit distance is widened by 1 + 2 gamma(3), gamma(n) = n u / (1 - n u) for the float unit roundoff u, so
 /// rounding in the slab test never culls a box the ray touches.
 constexpr float k_unit_roundoff = 0.5f * std::numeric_limits<float>::epsilon();
 constexpr float k_box_exit_widening = 1.0f + 2.0f * (3.0f * k_unit_roundoff) / (1.0f - 3.0f * k_unit_roundoff);
-/// The smallest direction component the slab test divides by; smaller ones are taken as this, with their sign.
-constexpr float k_min_direction_component = 1e-20f;
-
-/// An axis-aligned box, local so the build's inner loops stay inline.
-struct box
-{
-    math::vec3 min{std::numeric_limits<float>::max()};
-    math::vec3 max{-std::numeric_limits<float>::max()};
-
-    void grow(const math::vec3& point)
-    {
-        min = math::min(min, point);
-        max = math::max(max, point);
-    }
-
-    void grow(const box& other)
-    {
-        min = math::min(min, other.min);
-        max = math::max(max, other.max);
-    }
-
-    auto is_empty() const -> bool
-    {
-        return min.x > max.x || min.y > max.y || min.z > max.z;
-    }
-
-    auto get_intersection(const box& other) const -> box
-    {
-        box result;
-        result.min = math::max(min, other.min);
-        result.max = math::min(max, other.max);
-        return result;
-    }
-
-    auto get_center() const -> math::vec3
-    {
-        return (min + max) * 0.5f;
-    }
-
-    /// Half the surface area, which is all the heuristic compares; zero for an empty box.
-    auto get_surface() const -> float
-    {
-        if(is_empty())
-        {
-            return 0.0f;
-        }
-        const math::vec3 size = max - min;
-        return size.x * size.y + size.y * size.z + size.z * size.x;
-    }
-};
-
-/// A triangle, or the part of one a spatial split left on one side of its plane, as the build sees it.
-struct reference
-{
-    box bounds;
-    ///< The triangle, indexed as in the input.
-    uint32_t triangle = 0;
-};
-
-/// A node of the binary tree the build makes before it is widened.
-struct build_node
-{
-    box bounds;
-    uint32_t left = 0;
-    uint32_t right = 0;
-    ///< Leaves: the first of their references in the build's leaf order.
-    uint32_t first = 0;
-    ///< Leaves: how many references they hold. Zero for an internal node.
-    uint32_t count = 0;
-};
-
-/// The blocks a leaf of @p triangles takes.
-auto get_block_count(uint32_t triangles) -> uint32_t
-{
-    return (triangles + k_block_triangles - 1u) / k_block_triangles;
-}
-
-/// The bin of @p coordinate among @p bins equal bins from @p minimum, @p scale bins per unit.
-auto get_bin(float coordinate, float minimum, float scale, uint32_t bins) -> uint32_t
-{
-    const float scaled = (coordinate - minimum) * scale;
-    return scaled > 0.0f ? std::min(bins - 1u, uint32_t(scaled)) : 0u;
-}
-
-/// @p bounds grown by k_clip_padding_steps float steps of its own coordinates.
-auto pad_clipped(const box& bounds) -> box
-{
-    const math::vec3 magnitude = math::max(math::abs(bounds.min), math::abs(bounds.max));
-    const math::vec3 padding = magnitude * (k_clip_padding_steps * std::numeric_limits<float>::epsilon());
-    box result;
-    result.min = bounds.min - padding;
-    result.max = bounds.max + padding;
-    return result;
-}
-
-/**
- * @brief The boxes of the parts of a triangle within @p bounds below and above a plane (Embree's splitPolygon). A
- *        box is empty when the triangle has no part on that side.
- */
-void split_triangle(const std::array<math::vec3, 3>& corners,
-                    const box& bounds,
-                    uint32_t axis,
-                    float position,
-                    box& below,
-                    box& above)
-{
-    below = box{};
-    above = box{};
-    for(uint32_t i = 0; i < 3; ++i)
-    {
-        const math::vec3& from = corners[i];
-        const math::vec3& to = corners[(i + 1u) % 3u];
-        const float from_coordinate = from[axis];
-        const float to_coordinate = to[axis];
-        if(from_coordinate <= position)
-        {
-            below.grow(from);
-        }
-        if(from_coordinate >= position)
-        {
-            above.grow(from);
-        }
-        const bool crosses = (from_coordinate < position && position < to_coordinate) ||
-                             (to_coordinate < position && position < from_coordinate);
-        if(crosses)
-        {
-            const float along = (position - from_coordinate) / (to_coordinate - from_coordinate);
-            const math::vec3 crossing = from + (to - from) * along;
-            below.grow(crossing);
-            above.grow(crossing);
-        }
-    }
-    if(!below.is_empty())
-    {
-        below = pad_clipped(below).get_intersection(bounds);
-    }
-    if(!above.is_empty())
-    {
-        above = pad_clipped(above).get_intersection(bounds);
-    }
-}
-
-/**
- * @brief The binary tree over a triangle soup, built by the surface area heuristic with spatial splits.
- *
- * Each node takes the cheaper of the best binned object split and, where that split's two boxes overlap, the best
- * spatial split: a plane that cuts the triangles across it into a reference on each side, each with the box of its
- * part. The extra references come out of a budget the subtrees share in proportion to their size. Costs count
- * triangles in blocks, as a leaf is tested, and a range becomes a leaf wherever splitting it does not pay. Past
- * k_max_heuristic_depth, or where no split separates anything, a range is split at the centroid median.
- */
-class binary_tree_builder
-{
-public:
-    binary_tree_builder(const std::vector<math::vec3>& positions, const std::vector<uint32_t>& indices)
-        : positions_(positions)
-        , indices_(indices)
-    {
-    }
-
-    /// Builds the tree over @p references; node 0 is the root.
-    void build(std::vector<reference> references)
-    {
-        nodes_.clear();
-        nodes_.reserve(references.size() / 2 + 1);
-        leaf_references_.clear();
-        leaf_references_.reserve(references.size() + references.size() / 4);
-        box bounds;
-        for(const reference& item : references)
-        {
-            bounds.grow(item.bounds);
-        }
-        root_surface_ = bounds.get_surface();
-        const uint32_t budget = uint32_t(k_spatial_split_budget * float(references.size()));
-        build_node_from(std::move(references), 0, budget);
-    }
-
-    auto get_nodes() const -> const std::vector<build_node>&
-    {
-        return nodes_;
-    }
-
-    /// The references in leaf order: a leaf holds [first, first + count) of this.
-    auto get_leaf_references() const -> const std::vector<reference>&
-    {
-        return leaf_references_;
-    }
-
-private:
-    /// The cheapest split found for a node: an object split by centroid bin, or a spatial split at a plane.
-    struct split_choice
-    {
-        float cost = std::numeric_limits<float>::max();
-        uint32_t axis = 0;
-        ///< Bins left of the split.
-        uint32_t position = 0;
-        bool is_spatial = false;
-        ///< A spatial split's references on each side, a triangle across the plane counted on both.
-        uint32_t left_count = 0;
-        uint32_t right_count = 0;
-        ///< An object split's boxes, for the overlap that decides whether a spatial split is worth a look.
-        box left_bounds;
-        box right_bounds;
-
-        auto is_valid() const -> bool
-        {
-            return cost < std::numeric_limits<float>::max();
-        }
-    };
-
-    struct object_bin
-    {
-        box bounds;
-        uint32_t count = 0;
-    };
-
-    struct spatial_bin
-    {
-        box bounds;
-        ///< References whose part in this bin is their first, and their last.
-        uint32_t enter = 0;
-        uint32_t exit = 0;
-    };
-
-    auto get_corners(uint32_t triangle) const -> std::array<math::vec3, 3>
-    {
-        return {positions_[indices_[size_t(triangle) * 3 + 0]],
-                positions_[indices_[size_t(triangle) * 3 + 1]],
-                positions_[indices_[size_t(triangle) * 3 + 2]]};
-    }
-
-    auto build_node_from(std::vector<reference> references, uint32_t depth, uint32_t budget) -> uint32_t
-    {
-        const uint32_t index = uint32_t(nodes_.size());
-        nodes_.emplace_back();
-        box bounds;
-        box centroid_bounds;
-        for(const reference& item : references)
-        {
-            bounds.grow(item.bounds);
-            centroid_bounds.grow(item.bounds.get_center());
-        }
-        nodes_[index].bounds = bounds;
-        const uint32_t count = uint32_t(references.size());
-        if(count <= k_min_leaf_triangles)
-        {
-            make_leaf(index, references);
-            return index;
-        }
-        std::vector<reference> left;
-        std::vector<reference> right;
-        uint32_t remaining_budget = budget;
-        if(depth < k_max_heuristic_depth)
-        {
-            const split_choice split = choose_split(references, bounds, centroid_bounds, budget);
-            const float surface = bounds.get_surface();
-            const float leaf_cost = k_block_cost * float(get_block_count(count)) * surface;
-            const float split_cost = k_traversal_cost * surface + k_block_cost * split.cost;
-            if(count <= k_max_leaf_triangles && leaf_cost <= split_cost)
-            {
-                make_leaf(index, references);
-                return index;
-            }
-            if(split.is_valid())
-            {
-                partition(references, bounds, centroid_bounds, split, left, right, remaining_budget);
-            }
-        }
-        if(left.empty() || right.empty())
-        {
-            left.clear();
-            right.clear();
-            remaining_budget = budget;
-            partition_at_median(references, centroid_bounds, left, right);
-        }
-        references = {};
-        // The budget left over is shared in proportion to what each side holds.
-        const uint32_t left_budget =
-            uint32_t(uint64_t(remaining_budget) * left.size() / std::max<size_t>(left.size() + right.size(), 1));
-        const uint32_t right_budget = remaining_budget - left_budget;
-        const uint32_t left_index = build_node_from(std::move(left), depth + 1, left_budget);
-        const uint32_t right_index = build_node_from(std::move(right), depth + 1, right_budget);
-        nodes_[index].left = left_index;
-        nodes_[index].right = right_index;
-        return index;
-    }
-
-    void make_leaf(uint32_t index, const std::vector<reference>& references)
-    {
-        nodes_[index].first = uint32_t(leaf_references_.size());
-        nodes_[index].count = uint32_t(references.size());
-        leaf_references_.insert(leaf_references_.end(), references.begin(), references.end());
-    }
-
-    auto choose_split(const std::vector<reference>& references,
-                      const box& bounds,
-                      const box& centroid_bounds,
-                      uint32_t budget) const -> split_choice
-    {
-        const split_choice object = find_object_split(references, centroid_bounds);
-        if(budget == 0 || !object.is_valid())
-        {
-            return object;
-        }
-        const float overlap = object.left_bounds.get_intersection(object.right_bounds).get_surface();
-        if(overlap < k_spatial_overlap_threshold * bounds.get_surface() ||
-           overlap < k_spatial_root_overlap_threshold * root_surface_)
-        {
-            return object;
-        }
-        const split_choice spatial = find_spatial_split(references, bounds);
-        const uint64_t extra = uint64_t(spatial.left_count) + spatial.right_count - references.size();
-        if(spatial.is_valid() && spatial.cost < k_spatial_cost_threshold * object.cost && extra <= budget)
-        {
-            return spatial;
-        }
-        return object;
-    }
-
-    /// The cheapest object split: centroids binned along each axis, the plane between two bins.
-    auto find_object_split(const std::vector<reference>& references, const box& centroid_bounds) const -> split_choice
-    {
-        split_choice best;
-        for(uint32_t axis = 0; axis < 3; ++axis)
-        {
-            const float minimum = centroid_bounds.min[axis];
-            const float extent = centroid_bounds.max[axis] - minimum;
-            if(!(extent > 0.0f))
-            {
-                continue;
-            }
-            const float scale = float(k_object_bins) / extent;
-            std::array<object_bin, k_object_bins> bins{};
-            for(const reference& item : references)
-            {
-                object_bin& target = bins[get_bin(item.bounds.get_center()[axis], minimum, scale, k_object_bins)];
-                target.bounds.grow(item.bounds);
-                ++target.count;
-            }
-            // Split s puts bins [0, s) left and [s, k_object_bins) right.
-            std::array<box, k_object_bins> right_bounds{};
-            std::array<uint32_t, k_object_bins> right_count{};
-            box right;
-            uint32_t right_total = 0;
-            for(uint32_t split = k_object_bins - 1; split > 0; --split)
-            {
-                right.grow(bins[split].bounds);
-                right_total += bins[split].count;
-                right_bounds[split] = right;
-                right_count[split] = right_total;
-            }
-            box left;
-            uint32_t left_total = 0;
-            for(uint32_t split = 1; split < k_object_bins; ++split)
-            {
-                left.grow(bins[split - 1].bounds);
-                left_total += bins[split - 1].count;
-                if(left_total == 0 || right_count[split] == 0)
-                {
-                    continue;
-                }
-                const float cost = float(get_block_count(left_total)) * left.get_surface() +
-                                   float(get_block_count(right_count[split])) * right_bounds[split].get_surface();
-                if(cost < best.cost)
-                {
-                    best.cost = cost;
-                    best.axis = axis;
-                    best.position = split;
-                    best.left_bounds = left;
-                    best.right_bounds = right_bounds[split];
-                }
-            }
-        }
-        return best;
-    }
-
-    /**
-     * @brief The cheapest spatial split: the node cut into equal bins along each axis, every reference clipped into
-     *        the bins it spans, the plane between two bins.
-     */
-    auto find_spatial_split(const std::vector<reference>& references, const box& bounds) const -> split_choice
-    {
-        split_choice best;
-        for(uint32_t axis = 0; axis < 3; ++axis)
-        {
-            const float minimum = bounds.min[axis];
-            const float extent = bounds.max[axis] - minimum;
-            if(!(extent > 0.0f))
-            {
-                continue;
-            }
-            const float scale = float(k_spatial_bins) / extent;
-            const float width = extent / float(k_spatial_bins);
-            std::array<spatial_bin, k_spatial_bins> bins{};
-            for(const reference& item : references)
-            {
-                const uint32_t first = get_bin(item.bounds.min[axis], minimum, scale, k_spatial_bins);
-                const uint32_t last = get_bin(item.bounds.max[axis], minimum, scale, k_spatial_bins);
-                ++bins[first].enter;
-                ++bins[last].exit;
-                if(first == last)
-                {
-                    bins[first].bounds.grow(item.bounds);
-                    continue;
-                }
-                const std::array<math::vec3, 3> corners = get_corners(item.triangle);
-                box rest = item.bounds;
-                for(uint32_t bin = first; bin < last; ++bin)
-                {
-                    box below;
-                    box above;
-                    split_triangle(corners, rest, axis, minimum + float(bin + 1u) * width, below, above);
-                    if(!below.is_empty())
-                    {
-                        bins[bin].bounds.grow(below);
-                    }
-                    rest = above;
-                }
-                if(!rest.is_empty())
-                {
-                    bins[last].bounds.grow(rest);
-                }
-            }
-            std::array<box, k_spatial_bins> right_bounds{};
-            std::array<uint32_t, k_spatial_bins> right_count{};
-            box right;
-            uint32_t right_total = 0;
-            for(uint32_t split = k_spatial_bins - 1; split > 0; --split)
-            {
-                right.grow(bins[split].bounds);
-                right_total += bins[split].exit;
-                right_bounds[split] = right;
-                right_count[split] = right_total;
-            }
-            box left;
-            uint32_t left_total = 0;
-            for(uint32_t split = 1; split < k_spatial_bins; ++split)
-            {
-                left.grow(bins[split - 1].bounds);
-                left_total += bins[split - 1].enter;
-                if(left_total == 0 || right_count[split] == 0)
-                {
-                    continue;
-                }
-                const float cost = float(get_block_count(left_total)) * left.get_surface() +
-                                   float(get_block_count(right_count[split])) * right_bounds[split].get_surface();
-                if(cost < best.cost)
-                {
-                    best.cost = cost;
-                    best.axis = axis;
-                    best.position = split;
-                    best.is_spatial = true;
-                    best.left_count = left_total;
-                    best.right_count = right_count[split];
-                }
-            }
-        }
-        return best;
-    }
-
-    /**
-     * @brief Sends each reference to the side of @p split it falls on. A spatial split cuts a reference across its
-     *        plane into one on each side while @p budget lasts, and sends it whole by its centre once it is spent.
-     */
-    void partition(const std::vector<reference>& references,
-                   const box& bounds,
-                   const box& centroid_bounds,
-                   const split_choice& split,
-                   std::vector<reference>& left,
-                   std::vector<reference>& right,
-                   uint32_t& budget) const
-    {
-        const uint32_t axis = split.axis;
-        if(!split.is_spatial)
-        {
-            const float minimum = centroid_bounds.min[axis];
-            const float scale = float(k_object_bins) / (centroid_bounds.max[axis] - minimum);
-            for(const reference& item : references)
-            {
-                const uint32_t bin = get_bin(item.bounds.get_center()[axis], minimum, scale, k_object_bins);
-                (bin < split.position ? left : right).push_back(item);
-            }
-            return;
-        }
-        const float minimum = bounds.min[axis];
-        const float extent = bounds.max[axis] - minimum;
-        const float scale = float(k_spatial_bins) / extent;
-        const float plane = minimum + float(split.position) * (extent / float(k_spatial_bins));
-        left.reserve(split.left_count);
-        right.reserve(split.right_count);
-        for(const reference& item : references)
-        {
-            const uint32_t first = get_bin(item.bounds.min[axis], minimum, scale, k_spatial_bins);
-            const uint32_t last = get_bin(item.bounds.max[axis], minimum, scale, k_spatial_bins);
-            if(last < split.position)
-            {
-                left.push_back(item);
-                continue;
-            }
-            if(first >= split.position)
-            {
-                right.push_back(item);
-                continue;
-            }
-            if(budget == 0)
-            {
-                (item.bounds.get_center()[axis] < plane ? left : right).push_back(item);
-                continue;
-            }
-            box below;
-            box above;
-            split_triangle(get_corners(item.triangle), item.bounds, axis, plane, below, above);
-            if(below.is_empty())
-            {
-                right.push_back(item);
-                continue;
-            }
-            if(above.is_empty())
-            {
-                left.push_back(item);
-                continue;
-            }
-            left.push_back({below, item.triangle});
-            right.push_back({above, item.triangle});
-            --budget;
-        }
-    }
-
-    /// Splits the references in half by centroid along the axis they spread most on.
-    static void partition_at_median(std::vector<reference>& references,
-                                    const box& centroid_bounds,
-                                    std::vector<reference>& left,
-                                    std::vector<reference>& right)
-    {
-        const math::vec3 spread = centroid_bounds.max - centroid_bounds.min;
-        const uint32_t axis = spread.x > spread.y ? (spread.x > spread.z ? 0u : 2u) : (spread.y > spread.z ? 1u : 2u);
-        const auto middle = references.begin() + std::ptrdiff_t(references.size() / 2);
-        std::nth_element(references.begin(),
-                         middle,
-                         references.end(),
-                         [&](const reference& lhs, const reference& rhs)
-                         {
-                             return lhs.bounds.get_center()[axis] < rhs.bounds.get_center()[axis];
-                         });
-        left.assign(references.begin(), middle);
-        right.assign(middle, references.end());
-    }
-
-    const std::vector<math::vec3>& positions_;
-    const std::vector<uint32_t>& indices_;
-    float root_surface_ = 0.0f;
-    std::vector<build_node> nodes_;
-    std::vector<reference> leaf_references_;
-};
+/// The largest inverse of a direction component the slab test takes, with its sign: a component of zero has none, and
+/// an infinite one times a distance of zero to a plane is no number.
+constexpr float k_max_inverse_direction = 1e20f;
 
 /// Rows of a wide node's bounds: the minimum and the maximum along x, then y, then z, as the GPU tree's.
 constexpr uint32_t k_bounds_rows = gpu_tree::bounds_rows;
 
-/// A child of a wide node or an entry of a traversal stack: a node's index, or a leaf's first triangle block with its
-/// block count in the top bits (Embree tags its node references alike), so a child is one 32-bit word. The GPU tree's
-/// children are the same words (gpu_tree::make_leaf).
-constexpr uint32_t k_leaf_blocks_shift = gpu_tree::leaf_blocks_shift;
-constexpr uint32_t k_child_index_mask = (1u << k_leaf_blocks_shift) - 1u;
-static_assert(k_max_leaf_triangles / k_block_triangles < (1u << (32u - k_leaf_blocks_shift)), "block count fits");
+static_assert(gpu_tree::lanes == k_node_width && gpu_tree::lanes == k_block_triangles, "as wide as the GPU tree's");
+static_assert(get_block_count(k_max_leaf_triangles) < (1u << (32u - gpu_tree::leaf_blocks_shift)), "block count fits");
 
-auto make_leaf_child(uint32_t first_block, uint32_t blocks) -> uint32_t
-{
-    return (blocks << k_leaf_blocks_shift) | first_block;
-}
-
-/// A child's leaf block count; zero for a node.
-auto get_leaf_blocks(uint32_t child) -> uint32_t
-{
-    return child >> k_leaf_blocks_shift;
-}
-
-/// A child's node index or first triangle block.
-auto get_child_index(uint32_t child) -> uint32_t
-{
-    return child & k_child_index_mask;
-}
+/// The alignment of nodes and blocks: a node is two cache lines of this size, a block three.
+constexpr size_t k_cache_line = 64;
 
 /**
  * @brief A traversal node: the bounds of up to four children, laid out so one ray tests all four at once.
  *
- * The tests run on all four lanes; only the first @ref child_count are read. Two cache lines.
+ * Lanes without a child come last. They hold a box no ray enters (k_no_box_min, k_no_box_max), so a test needs no mask.
  */
-struct wide_node
+struct alignas(k_cache_line) wide_node
 {
     ///< One row per plane, minimum x, maximum x, minimum y, ..., one lane per child: a ray reads the row it enters a
-    ///< box through and the row it leaves through by index (ray_frame::near_plane).
+    ///< box through and the row it leaves through by index (box_frame::near_plane).
     std::array<math::vec4, k_bounds_rows> bounds{};
-    ///< Each child as make_leaf_child makes a leaf, or its node index.
+    ///< Each child as the GPU tree's: its node index, a leaf by its blocks (gpu_tree::make_leaf) so that it is one word
+    ///< too, or gpu_tree::empty_child.
     std::array<uint32_t, k_node_width> child{};
-    uint32_t child_count = 0;
+    ///< Per box_frame::octant, the lanes from the nearest child to the farthest as such a ray meets them, two bits
+    ///< each, the nearest lowest. Known before the boxes are tested, so a processor can go on with the likely next
+    ///< child.
+    std::array<uint8_t, k_octants> order{};
 };
+static_assert(sizeof(wide_node) == 2 * k_cache_line, "a node is two cache lines");
+
+/// The box of a lane without a child: its minimum lies past its maximum along every axis, so a ray leaves it before it
+/// enters it, whichever way it runs.
+constexpr float k_no_box_min = std::numeric_limits<float>::infinity();
+constexpr float k_no_box_max = -std::numeric_limits<float>::infinity();
 
 /**
  * @brief Up to four triangles of a leaf, laid out so one ray tests all of them at once.
  *
- * Each corner is three rows (x, y, z) of four lanes, one triangle per lane. Lanes past @ref count repeat the last
- * triangle and are never read back.
+ * Each corner is three rows (x, y, z) of four lanes, one triangle per lane. A block of fewer than four repeats its last
+ * triangle in the lanes left over, which finds the same hits again.
  */
-struct triangle_block
+struct alignas(k_cache_line) triangle_block
 {
     std::array<math::vec4, 3> a{};
     std::array<math::vec4, 3> b{};
     std::array<math::vec4, 3> c{};
     ///< Each lane's triangle, indexed as in the input.
     std::array<uint32_t, k_block_triangles> id{};
-    uint32_t count = 0;
 };
 
-/**
- * @brief A node or leaf waiting on a traversal stack, with the distance at which the ray enters its bounds.
- *
- * Trivial on purpose: a traversal declares a stack of these per ray, and initialising them would cost more than many
- * a ray's whole traversal.
- */
+/// A node or leaf waiting on a traversal stack: its wide_node::child, and where the ray enters its bounds. Trivial, as
+/// a stack of them is not cleared.
 struct stack_entry
 {
-    ///< As wide_node::child.
     uint32_t child;
     float distance;
 };
@@ -687,122 +111,105 @@ struct packet_stack_entry
     ///< As wide_node::child.
     uint32_t child;
     uint32_t rays;
-    std::array<float, k_packet_rays> distance;
+    math::vec4 distance;
 };
 
 /// Where a ray enters each child box of a node, and the children it enters before it leaves them and within its range,
-/// one bit each.
+/// one bit each. Trivial, as stack_entry.
 struct child_entries
 {
-    math::vec4 enter{};
-    uint32_t entered = 0;
+    math::vec4 enter;
+    uint32_t entered;
 };
 
-/// Everything one ray's traversal and triangle tests precompute, each value spread across the four lanes.
-struct ray_frame
+/// What a ray's slab tests precompute, each value spread across the four lanes. Trivial, as stack_entry.
+struct box_frame
 {
     ///< The origin, one row per axis.
-    std::array<math::vec4, 3> origin{};
-    ///< One over the direction, one row per axis (get_safe_inverse).
-    std::array<math::vec4, 3> inverse{};
-    ///< Per axis, the wide_node::bounds row a ray enters a box through and the row it leaves through: the minimum then
-    ///< the maximum along a positive direction, the other way round along a negative one. Picked once per ray, so a
-    ///< node needs no minimum and maximum of the two per axis (Embree's nearX / farX).
-    std::array<uint32_t, 3> near_plane{};
-    std::array<uint32_t, 3> far_plane{};
-    ///< The axes reordered so the direction's largest component comes last.
-    uint32_t axis_x = 0;
-    uint32_t axis_y = 1;
-    uint32_t axis_z = 2;
-    ///< The shear that maps the direction onto that last axis.
-    math::vec4 shear_x{0.0f};
-    math::vec4 shear_y{0.0f};
-    math::vec4 shear_z{1.0f};
+    std::array<math::vec4, 3> origin;
+    ///< One over the direction, one row per axis (k_max_inverse_direction), and the same widened by k_box_exit_widening
+    ///< for the planes a ray leaves a box through.
+    std::array<math::vec4, 3> inverse;
+    std::array<math::vec4, 3> exit_inverse;
+    ///< Per axis, the wide_node::bounds row a ray enters a box through: the minimum along a positive direction, the
+    ///< maximum along a negative one. It leaves through the other of the two, whose index differs in the lowest bit.
+    ///< Picked once per ray, so a node needs no minimum and maximum of the two per axis (Embree's nearX / farX).
+    std::array<uint32_t, 3> near_plane;
+    ///< Per axis one bit, x lowest, set where the direction is negative.
+    uint32_t octant;
 };
 
-auto get_safe_inverse(float component) -> float
+/// What a ray's triangle tests precompute, each value spread across the four lanes. Trivial, as stack_entry.
+struct triangle_frame
 {
-    if(std::fabs(component) > k_min_direction_component)
-    {
-        return 1.0f / component;
-    }
-    return 1.0f / std::copysign(k_min_direction_component, component);
+    ///< The origin along each of the axes below.
+    math::vec4 origin_x;
+    math::vec4 origin_y;
+    math::vec4 origin_z;
+    ///< The shear that maps the direction onto axis_z.
+    math::vec4 shear_x;
+    math::vec4 shear_y;
+    math::vec4 shear_z;
+    ///< The axes reordered so the direction's largest component comes last.
+    uint32_t axis_x;
+    uint32_t axis_y;
+    uint32_t axis_z;
+};
+
+auto make_box_frame(const math::vec3& origin, const math::vec3& direction) -> box_frame
+{
+    box_frame frame;
+    // One division for the three components.
+    const math::vec4 limit(k_max_inverse_direction);
+    const math::vec4 inverses = math::min(math::max(math::vec4(1.0f) / math::vec4(direction, 1.0f), -limit), limit);
+    const std::array<float, 4> inverse = math::get_lanes(inverses);
+    frame.origin = {math::vec4(origin.x), math::vec4(origin.y), math::vec4(origin.z)};
+    frame.inverse = {math::vec4(inverse[0]), math::vec4(inverse[1]), math::vec4(inverse[2])};
+    const math::vec4 widening(k_box_exit_widening);
+    frame.exit_inverse = {frame.inverse[0] * widening, frame.inverse[1] * widening, frame.inverse[2] * widening};
+    // Not negative rather than negative, as the mask compares.
+    frame.octant = ~math::get_less_equal_mask(math::vec4(0.0f), inverses) & (k_octants - 1u);
+    frame.near_plane = {frame.octant & 1u, 2u + ((frame.octant >> 1) & 1u), 4u + (frame.octant >> 2)};
+    return frame;
 }
 
-auto make_ray_frame(const math::vec3& origin, const math::vec3& direction) -> ray_frame
+auto make_triangle_frame(const math::vec3& origin, const math::vec3& direction) -> triangle_frame
 {
-    ray_frame frame;
-    for(uint32_t axis = 0; axis < 3; ++axis)
-    {
-        const float inverse = get_safe_inverse(direction[axis]);
-        frame.origin[axis] = math::vec4(origin[axis]);
-        frame.inverse[axis] = math::vec4(inverse);
-        frame.near_plane[axis] = 2u * axis + (inverse < 0.0f ? 1u : 0u);
-        frame.far_plane[axis] = frame.near_plane[axis] ^ 1u;
-    }
+    triangle_frame frame;
     const math::vec3 magnitude = math::abs(direction);
     frame.axis_z =
         magnitude.x > magnitude.y ? (magnitude.x > magnitude.z ? 0u : 2u) : (magnitude.y > magnitude.z ? 1u : 2u);
-    frame.axis_x = (frame.axis_z + 1u) % 3u;
-    frame.axis_y = (frame.axis_x + 1u) % 3u;
-    // The largest component is never one the safe inverse replaced, so its inverse is plain 1 / component.
-    const float inverse_z = frame.inverse[frame.axis_z][0];
-    frame.shear_x = math::vec4(-direction[frame.axis_x] * inverse_z);
-    frame.shear_y = math::vec4(-direction[frame.axis_y] * inverse_z);
+    frame.axis_x = frame.axis_z == 2u ? 0u : frame.axis_z + 1u;
+    frame.axis_y = frame.axis_x == 2u ? 0u : frame.axis_x + 1u;
+    const std::array<float, 3> origins = {origin.x, origin.y, origin.z};
+    const std::array<float, 3> components = {direction.x, direction.y, direction.z};
+    frame.origin_x = math::vec4(origins[frame.axis_x]);
+    frame.origin_y = math::vec4(origins[frame.axis_y]);
+    frame.origin_z = math::vec4(origins[frame.axis_z]);
+    const float inverse_z = 1.0f / components[frame.axis_z];
+    frame.shear_x = math::vec4(-components[frame.axis_x] * inverse_z);
+    frame.shear_y = math::vec4(-components[frame.axis_y] * inverse_z);
     frame.shear_z = math::vec4(inverse_z);
     return frame;
 }
 
-/**
- * @brief One bit per lane, set where @p lanes is true. Applied to a comparison of two math::vec4, the compiler fuses
- *        the two into one vector compare and one gather of the lanes' sign bits.
- */
-auto get_mask(const math::bvec4& lanes) -> uint32_t
-{
-    return uint32_t(lanes.x) | (uint32_t(lanes.y) << 1) | (uint32_t(lanes.z) << 2) | (uint32_t(lanes.w) << 3);
-}
-
 /// One corner of each lane's triangle, relative to the ray origin in the ray's sheared frame: there the ray runs along
-/// +z from (0, 0).
+/// +z from (0, 0). Its z is @ref along times triangle_frame::shear_z, which only a hit needs.
 struct sheared_corners
 {
-    math::vec4 x{};
-    math::vec4 y{};
-    math::vec4 z{};
+    math::vec4 x;
+    math::vec4 y;
+    math::vec4 along;
 };
 
 /// One function for every corner, so a corner several triangles share lands on exactly the same point for each.
-auto shear_corners(const ray_frame& frame, const std::array<math::vec4, 3>& corner) -> sheared_corners
+RAYTRACING_FORCEINLINE auto shear_corners(const triangle_frame& frame, const std::array<math::vec4, 3>& corner)
+    -> sheared_corners
 {
-    const math::vec4 along = corner[frame.axis_z] - frame.origin[frame.axis_z];
-    return {corner[frame.axis_x] - frame.origin[frame.axis_x] + frame.shear_x * along,
-            corner[frame.axis_y] - frame.origin[frame.axis_y] + frame.shear_y * along,
-            frame.shear_z * along};
-}
-
-/**
- * @brief Decides one lane whose float edge functions included an exact zero, in double, where the products of two
- *        floats are exact. False when the ray misses the triangle; otherwise @p t is where it hits.
- */
-auto intersect_lane_in_double(const sheared_corners& a,
-                              const sheared_corners& b,
-                              const sheared_corners& c,
-                              uint32_t lane,
-                              float& t) -> bool
-{
-    const double edge_a = double(b.x[lane]) * double(c.y[lane]) - double(b.y[lane]) * double(c.x[lane]);
-    const double edge_b = double(c.x[lane]) * double(a.y[lane]) - double(c.y[lane]) * double(a.x[lane]);
-    const double edge_c = double(a.x[lane]) * double(b.y[lane]) - double(a.y[lane]) * double(b.x[lane]);
-    const bool has_negative = edge_a < 0.0 || edge_b < 0.0 || edge_c < 0.0;
-    const bool has_positive = edge_a > 0.0 || edge_b > 0.0 || edge_c > 0.0;
-    const double determinant = edge_a + edge_b + edge_c;
-    if((has_negative && has_positive) || determinant == 0.0)
-    {
-        return false;
-    }
-    const double scaled = edge_a * double(a.z[lane]) + edge_b * double(b.z[lane]) + edge_c * double(c.z[lane]);
-    t = float(scaled / determinant);
-    return true;
+    const math::vec4 along = corner[frame.axis_z] - frame.origin_z;
+    return {corner[frame.axis_x] - frame.origin_x + frame.shear_x * along,
+            corner[frame.axis_y] - frame.origin_y + frame.shear_y * along,
+            along};
 }
 
 /// A block's triangles in one ray's sheared frame, with their edge functions and the lanes that may hold a hit.
@@ -811,15 +218,14 @@ struct block_test
     sheared_corners a;
     sheared_corners b;
     sheared_corners c;
-    math::vec4 edge_a{};
-    math::vec4 edge_b{};
-    math::vec4 edge_c{};
-    math::vec4 lowest{};
-    math::vec4 highest{};
-    ///< One bit per lane: its edge functions share a sign, or one is exactly zero.
-    uint32_t candidates = 0;
-    ///< One bit per lane with an edge function of exactly zero.
-    uint32_t on_an_edge = 0;
+    math::vec4 edge_a;
+    math::vec4 edge_b;
+    math::vec4 edge_c;
+    ///< One bit per lane: no two of its edge functions have opposite signs.
+    uint32_t candidates;
+    ///< One bit per lane: an edge function is zero, or two of them have a product too small for a float, so the signs
+    ///< have not settled it.
+    uint32_t undecided;
 };
 
 /**
@@ -829,13 +235,14 @@ struct block_test
  * In the sheared frame the ray is the z axis, so the ray hits a triangle when the origin lies inside the triangle's
  * projection: when its three edge functions share a sign. Two triangles sharing an edge compute exactly opposite
  * values on it, so no ray slips between them; this file is compiled without fused multiply-adds, which would round the
- * two differently. An edge function of exactly zero is redone in double, so a ray through an edge or a corner is
- * decided alike by every triangle there. Points on an edge count as inside.
+ * two differently. An edge function rounded to zero has no sign to go by: it rules nothing out here, and the other half
+ * decides it in double. One that is not zero has the sign of the exact value, as rounding keeps the order of the two
+ * products it subtracts, so two of opposite signs rule a triangle out whatever the third is.
  *
  * Most rays miss every triangle of most leaves they reach, so this half settles that for all four lanes without a
  * branch, and stays small enough for the compiler to inline into both traversals.
  */
-auto test_block(const ray_frame& frame, const triangle_block& block) -> block_test
+RAYTRACING_FORCEINLINE auto test_block(const triangle_frame& frame, const triangle_block& block) -> block_test
 {
     block_test test;
     test.a = shear_corners(frame, block.a);
@@ -844,34 +251,71 @@ auto test_block(const ray_frame& frame, const triangle_block& block) -> block_te
     test.edge_a = test.b.x * test.c.y - test.b.y * test.c.x;
     test.edge_b = test.c.x * test.a.y - test.c.y * test.a.x;
     test.edge_c = test.a.x * test.b.y - test.a.y * test.b.x;
-    // The lowest edge function times the highest is negative exactly where the signs are mixed. A lane with an edge
-    // function of zero is decided in double whatever its other signs, as every triangle at that edge or corner is.
-    test.lowest = math::min(test.edge_a, math::min(test.edge_b, test.edge_c));
-    test.highest = math::max(test.edge_a, math::max(test.edge_b, test.edge_c));
-    const math::vec4 crossing = test.lowest * test.highest;
-    const math::vec4 product = test.edge_a * test.edge_b * test.edge_c;
-    const math::vec4 zero(0.0f);
-    test.on_an_edge = get_mask(math::equal(product, zero));
-    test.candidates = (get_mask(math::lessThanEqual(zero, crossing)) | test.on_an_edge) & ((1u << block.count) - 1u);
+    // The lowest edge function times the highest is negative exactly where two have opposite signs.
+    const math::vec4 lowest = math::min(test.edge_a, math::min(test.edge_b, test.edge_c));
+    const math::vec4 highest = math::max(test.edge_a, math::max(test.edge_b, test.edge_c));
+    const math::vec4 product = lowest * highest;
+    test.candidates = math::get_less_equal_mask(math::vec4(0.0f), product);
+    test.undecided = math::get_less_equal_mask(product, math::vec4(0.0f));
     return test;
+}
+
+/**
+ * @brief Decides one lane with a float edge function of exactly zero in double, where the products of two floats are
+ *        exact, so a ray through an edge or a corner is decided alike by every triangle there; points on an edge count
+ *        as inside. False when the ray misses the triangle; otherwise @p t is where it hits.
+ */
+auto intersect_lane_in_double(const triangle_frame& frame, const block_test& test, uint32_t lane, float& t) -> bool
+{
+    const double a_x = test.a.x[lane];
+    const double a_y = test.a.y[lane];
+    const double b_x = test.b.x[lane];
+    const double b_y = test.b.y[lane];
+    const double c_x = test.c.x[lane];
+    const double c_y = test.c.y[lane];
+    const double edge_a = b_x * c_y - b_y * c_x;
+    const double edge_b = c_x * a_y - c_y * a_x;
+    const double edge_c = a_x * b_y - a_y * b_x;
+    const bool has_negative = edge_a < 0.0 || edge_b < 0.0 || edge_c < 0.0;
+    const bool has_positive = edge_a > 0.0 || edge_b > 0.0 || edge_c > 0.0;
+    const double determinant = edge_a + edge_b + edge_c;
+    if((has_negative && has_positive) || determinant == 0.0)
+    {
+        return false;
+    }
+    const float shear_z = frame.shear_z[lane];
+    const double scaled = edge_a * double(shear_z * test.a.along[lane]) +
+                          edge_b * double(shear_z * test.b.along[lane]) +
+                          edge_c * double(shear_z * test.c.along[lane]);
+    t = float(scaled / determinant);
+    return true;
 }
 
 /**
  * @brief The second half of the watertight test, for the lanes @ref test_block could not rule out: takes a hit with t
  *        in [@p t_near, @p best.t]; a tie replaces the earlier hit, as Embree's does.
  */
-void take_block_hits(const block_test& test,
-                     const triangle_block& block,
-                     float t_near,
-                     uint32_t skip_triangle,
-                     ray_hit& best)
+RAYTRACING_FORCEINLINE void take_block_hits(const triangle_frame& frame,
+                                            const block_test& test,
+                                            const triangle_block& block,
+                                            const math::vec4& near_limit,
+                                            float t_near,
+                                            uint32_t skip_triangle,
+                                            ray_hit& best)
 {
-    const std::array<float, 4> distance =
-        get_lanes((test.edge_a * test.a.z + test.edge_b * test.b.z + test.edge_c * test.c.z) /
-                  (test.edge_a + test.edge_b + test.edge_c));
-    const std::array<float, 4> lowest_lanes = get_lanes(test.lowest);
-    const std::array<float, 4> highest_lanes = get_lanes(test.highest);
-    for(uint32_t candidates = test.candidates; candidates != 0; candidates &= candidates - 1u)
+    const math::vec4 scaled = test.edge_a * (frame.shear_z * test.a.along) +
+                              test.edge_b * (frame.shear_z * test.b.along) +
+                              test.edge_c * (frame.shear_z * test.c.along);
+    const math::vec4 distances = scaled / (test.edge_a + test.edge_b + test.edge_c);
+    const uint32_t in_range = math::get_less_equal_mask(near_limit, distances) &
+                              math::get_less_equal_mask(distances, math::vec4(best.t));
+    uint32_t candidates = test.candidates & (in_range | test.undecided);
+    if(candidates == 0)
+    {
+        return;
+    }
+    const std::array<float, 4> distance = math::get_lanes(distances);
+    for(; candidates != 0; candidates &= candidates - 1u)
     {
         const uint32_t lane = uint32_t(std::countr_zero(candidates));
         if(block.id[lane] == skip_triangle)
@@ -879,16 +323,8 @@ void take_block_hits(const block_test& test,
             continue;
         }
         float t = distance[lane];
-        if((test.on_an_edge >> lane) & 1u)
+        if(((test.undecided >> lane) & 1u) != 0 && !intersect_lane_in_double(frame, test, lane, t))
         {
-            if(!intersect_lane_in_double(test.a, test.b, test.c, lane, t))
-            {
-                continue;
-            }
-        }
-        else if(!(lowest_lanes[lane] > 0.0f || highest_lanes[lane] < 0.0f))
-        {
-            // Mixed signs, whose lowest times highest underflowed to zero.
             continue;
         }
         if(!(t >= t_near && t <= best.t))
@@ -901,14 +337,105 @@ void take_block_hits(const block_test& test,
     }
 }
 
-auto is_finite(const math::vec3& point) -> bool
-{
-    return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z);
-}
-
 auto to_lanes(const std::array<float, 4>& values) -> math::vec4
 {
     return math::vec4(values[0], values[1], values[2], values[3]);
+}
+
+/// How the subtree of a binary node becomes children of a wide one, at the least cost.
+struct child_choice
+{
+    ///< What the subtree costs as at most one, two and three children.
+    std::array<float, k_node_width - 1> cost{};
+    ///< Of two, three and four children, how many its left half makes up. Zero where fewer children cost no more.
+    std::array<uint8_t, k_node_width - 1> left_slots{};
+    ///< Whether the subtree as one child is a leaf rather than a node.
+    bool is_leaf = false;
+};
+
+/// What a leaf of @p triangles costs a ray that enters it.
+auto get_leaf_cost(uint32_t triangles) -> float
+{
+    return k_block_cost * float(get_block_count(triangles));
+}
+
+/**
+ * @brief The cheapest way to widen @p tree, by the surface area heuristic: for every subtree, from the leaves up,
+ *        whether it is best a leaf, a node of its own, or two or three children of the node above it (Ylitie, Karras
+ *        and Laine 2017).
+ */
+auto choose_children(const binary_tree& tree) -> std::vector<child_choice>
+{
+    std::vector<child_choice> choices(tree.nodes.size());
+    for(size_t index = tree.nodes.size(); index-- > 0;)
+    {
+        const binary_node& node = tree.nodes[index];
+        child_choice& choice = choices[index];
+        const float surface = node.bounds.get_surface();
+        const float leaf_cost = surface * get_leaf_cost(node.count);
+        if(node.is_leaf())
+        {
+            choice.is_leaf = true;
+            choice.cost.fill(leaf_cost);
+            continue;
+        }
+        const child_choice& left = choices[index + 1];
+        const child_choice& right = choices[node.right];
+        // The cheapest split of two, three and four children between the halves.
+        std::array<float, k_node_width - 1> split_cost;
+        for(uint32_t slots = 2; slots <= k_node_width; ++slots)
+        {
+            float best = std::numeric_limits<float>::max();
+            for(uint32_t left_slots = 1; left_slots < slots; ++left_slots)
+            {
+                const float cost = left.cost[left_slots - 1] + right.cost[slots - left_slots - 1];
+                // The first is taken whatever it costs: bounds of huge numbers have a surface past all floats.
+                if(left_slots == 1 || cost < best)
+                {
+                    best = cost;
+                    choice.left_slots[slots - 2] = uint8_t(left_slots);
+                }
+            }
+            split_cost[slots - 2] = best;
+        }
+        const float node_cost = surface * k_traversal_cost + split_cost[k_node_width - 2];
+        choice.is_leaf = node.count <= k_max_leaf_triangles && leaf_cost <= node_cost;
+        choice.cost[0] = choice.is_leaf ? leaf_cost : node_cost;
+        for(uint32_t slots = 2; slots < k_node_width; ++slots)
+        {
+            const float fewer = choice.cost[slots - 2];
+            const bool is_better = split_cost[slots - 2] < fewer;
+            choice.cost[slots - 1] = is_better ? split_cost[slots - 2] : fewer;
+            if(!is_better)
+            {
+                choice.left_slots[slots - 2] = 0;
+            }
+        }
+    }
+    return choices;
+}
+
+/// Adds the children the subtree at @p binary_index becomes where @p slots are free to @p picked.
+void pick_children(const binary_tree& tree,
+                   const std::vector<child_choice>& choices,
+                   uint32_t binary_index,
+                   uint32_t slots,
+                   std::array<uint32_t, k_node_width>& picked,
+                   uint32_t& picked_count)
+{
+    const child_choice& choice = choices[binary_index];
+    while(slots > 1 && choice.left_slots[slots - 2] == 0)
+    {
+        --slots;
+    }
+    if(slots == 1)
+    {
+        picked[picked_count++] = binary_index;
+        return;
+    }
+    const uint32_t left_slots = choice.left_slots[slots - 2];
+    pick_children(tree, choices, binary_index + 1u, left_slots, picked, picked_count);
+    pick_children(tree, choices, tree.nodes[binary_index].right, slots - left_slots, picked, picked_count);
 }
 
 /**
@@ -921,56 +448,19 @@ class native_scene final : public scene_backend
 public:
     auto build(const std::vector<math::vec3>& positions, const std::vector<uint32_t>& indices) -> bool override
     {
-        const uint32_t triangle_count = uint32_t(indices.size() / 3);
-        // Triangles with a non-finite corner cannot be hit and would poison the tree's bounds; they are left out.
-        std::vector<reference> references;
-        references.reserve(triangle_count);
-        for(uint32_t t = 0; t < triangle_count; ++t)
-        {
-            reference item;
-            item.triangle = t;
-            bool is_valid = true;
-            for(uint32_t corner = 0; corner < 3; ++corner)
-            {
-                const math::vec3& position = positions[indices[t * 3 + corner]];
-                is_valid = is_valid && is_finite(position);
-                item.bounds.grow(position);
-            }
-            if(is_valid)
-            {
-                references.push_back(item);
-            }
-        }
         blocks_.clear();
         nodes_.clear();
-        if(references.empty())
+        const binary_tree tree = build_binary_tree(positions, indices);
+        if(tree.nodes.empty())
         {
             return true;
         }
-        binary_tree_builder builder(positions, indices);
-        builder.build(std::move(references));
-        const std::vector<build_node>& binary = builder.get_nodes();
-        const std::vector<reference>& leaf_references = builder.get_leaf_references();
-        // Each leaf's triangles as consecutive blocks.
-        std::vector<uint32_t> block_of_node(binary.size(), 0u);
-        for(uint32_t node = 0; node < uint32_t(binary.size()); ++node)
-        {
-            const build_node& leaf = binary[node];
-            if(leaf.count == 0)
-            {
-                continue;
-            }
-            block_of_node[node] = uint32_t(blocks_.size());
-            for(uint32_t first = 0; first < leaf.count; first += k_block_triangles)
-            {
-                const uint32_t lanes = std::min(k_block_triangles, leaf.count - first);
-                blocks_.push_back(make_block(positions, indices, &leaf_references[leaf.first + first], lanes));
-            }
-        }
-        nodes_.reserve(binary.size() / 2 + 1);
-        widen(binary, block_of_node, 0);
+        blocks_.reserve(tree.triangles.size() / 2);
+        nodes_.reserve(tree.triangles.size() / 4 + 1);
+        widen(positions, indices, tree, choose_children(tree), 0);
         // A child carries its index in 29 bits; a scene past that cannot be addressed.
-        if(blocks_.size() > k_child_index_mask || nodes_.size() > k_child_index_mask)
+        constexpr uint32_t k_max_child_index = (1u << gpu_tree::leaf_blocks_shift) - 1u;
+        if(blocks_.size() > k_max_child_index || nodes_.size() > k_max_child_index)
         {
             blocks_.clear();
             nodes_.clear();
@@ -1019,39 +509,50 @@ private:
         {
             return best;
         }
-        const ray_frame frame = make_ray_frame(origin, direction);
+        const box_frame frame = make_box_frame(origin, direction);
         const math::vec4 near_limit(t_near);
+        math::vec4 far_limit(best.t * k_box_exit_widening);
+        // Made at the first leaf: many rays reach none.
+        triangle_frame triangles;
+        bool has_triangles = false;
         std::array<stack_entry, k_stack_size> stack;
         uint32_t stack_size = 0;
-        stack_entry current{0u, t_near};
+        uint32_t current = 0;
         while(true)
         {
-            if(const uint32_t blocks = get_leaf_blocks(current.child); blocks > 0)
+            if(const uint32_t blocks = gpu_tree::get_leaf_blocks(current); blocks > 0)
             {
-                const uint32_t first = get_child_index(current.child);
-                for(uint32_t block = first; block < first + blocks; ++block)
+                if(!has_triangles)
                 {
-                    // Only the test inlines: the hits, which few blocks have, go through a call.
-                    const block_test test = test_block(frame, blocks_[block]);
+                    triangles = make_triangle_frame(origin, direction);
+                    has_triangles = true;
+                }
+                const triangle_block* block = blocks_.data() + gpu_tree::get_child_index(current);
+                for(const triangle_block* end = block + blocks; block != end; ++block)
+                {
+                    const block_test test = test_block(triangles, *block);
                     if(test.candidates != 0)
                     {
-                        take_block_hits(test, blocks_[block], t_near, skip_triangle, best);
+                        take_block_hits(triangles, test, *block, near_limit, t_near, skip_triangle, best);
+                        far_limit = math::vec4(best.t * k_box_exit_widening);
                     }
                 }
             }
-            else if(enter_children(frame, near_limit, best.t, nodes_[current.child], current, stack, stack_size))
+            else if(enter_children(frame, near_limit, far_limit, nodes_[current], current, stack, stack_size))
             {
                 continue;
             }
             // Next from the stack, skipping whatever the hits found since lie beyond.
+            stack_entry next;
             do
             {
                 if(stack_size == 0)
                 {
                     return best;
                 }
-                current = stack[--stack_size];
-            } while(current.distance > best.t);
+                next = stack[--stack_size];
+            } while(next.distance > best.t);
+            current = next.child;
         }
     }
 
@@ -1066,25 +567,21 @@ private:
     void trace_packet(hpp::span<const ray> rays, hpp::span<ray_hit> hits) const
     {
         const uint32_t count = uint32_t(rays.size());
-        // Lanes past the rays repeat the first and never take part.
-        const auto get_ray = [&](uint32_t lane) -> const ray&
-        {
-            return rays[lane < count ? lane : 0u];
-        };
-        const std::array<ray_frame, k_packet_rays> frames = {make_ray_frame(get_ray(0).origin, get_ray(0).direction),
-                                                             make_ray_frame(get_ray(1).origin, get_ray(1).direction),
-                                                             make_ray_frame(get_ray(2).origin, get_ray(2).direction),
-                                                             make_ray_frame(get_ray(3).origin, get_ray(3).direction)};
-        std::array<float, k_packet_rays> t_near;
+        std::array<box_frame, k_packet_rays> frames;
+        std::array<triangle_frame, k_packet_rays> triangles;
+        std::array<float, k_packet_rays> t_near{};
         std::array<ray_hit, k_packet_rays> best;
-        for(uint32_t lane = 0; lane < k_packet_rays; ++lane)
+        for(uint32_t lane = 0; lane < count; ++lane)
         {
-            t_near[lane] = get_ray(lane).t_near;
-            best[lane].t = get_ray(lane).t_far;
+            const ray& source = rays[lane];
+            frames[lane] = make_box_frame(source.origin, source.direction);
+            triangles[lane] = make_triangle_frame(source.origin, source.direction);
+            t_near[lane] = source.t_near;
+            best[lane].t = source.t_far;
         }
         if(!nodes_.empty())
         {
-            walk_packet(frames, t_near, (1u << count) - 1u, best);
+            walk_packet(frames, triangles, t_near, (1u << count) - 1u, best);
         }
         for(uint32_t lane = 0; lane < count; ++lane)
         {
@@ -1093,7 +590,8 @@ private:
     }
 
     /// The traversal of @ref trace_packet, for the rays of @p lanes.
-    void walk_packet(const std::array<ray_frame, k_packet_rays>& frames,
+    void walk_packet(const std::array<box_frame, k_packet_rays>& frames,
+                     const std::array<triangle_frame, k_packet_rays>& triangles,
                      const std::array<float, k_packet_rays>& t_near,
                      uint32_t lanes,
                      std::array<ray_hit, k_packet_rays>& best) const
@@ -1108,22 +606,24 @@ private:
         packet_stack_entry current;
         current.child = 0u;
         current.rays = lanes;
-        current.distance = t_near;
+        current.distance = to_lanes(t_near);
         while(true)
         {
-            if(const uint32_t blocks = get_leaf_blocks(current.child); blocks > 0)
+            if(const uint32_t blocks = gpu_tree::get_leaf_blocks(current.child); blocks > 0)
             {
-                const uint32_t first = get_child_index(current.child);
+                const uint32_t first = gpu_tree::get_child_index(current.child);
                 for(uint32_t block = first; block < first + blocks; ++block)
                 {
                     for(uint32_t rays = current.rays; rays != 0; rays &= rays - 1u)
                     {
                         const uint32_t lane = uint32_t(std::countr_zero(rays));
-                        const block_test test = test_block(frames[lane], blocks_[block]);
+                        const block_test test = test_block(triangles[lane], blocks_[block]);
                         if(test.candidates != 0)
                         {
-                            take_block_hits(test,
+                            take_block_hits(triangles[lane],
+                                            test,
                                             blocks_[block],
+                                            near_limits[lane],
                                             t_near[lane],
                                             triangle_scene::invalid_triangle,
                                             best[lane]);
@@ -1144,7 +644,7 @@ private:
                 }
                 current = stack[--stack_size];
                 const math::vec4 limit(best[0].t, best[1].t, best[2].t, best[3].t);
-                current.rays &= get_mask(math::lessThanEqual(to_lanes(current.distance), limit));
+                current.rays &= math::get_less_equal_mask(current.distance, limit);
             } while(current.rays == 0);
         }
     }
@@ -1179,20 +679,20 @@ public:
                                                                           node.bounds[5],
                                                                           region_min,
                                                                           region_max);
-            for(uint32_t lane = 0; lane < node.child_count; ++lane)
+            for(uint32_t lane = 0; lane < k_node_width; ++lane)
             {
-                if(!(distance_squared[lane] <= reach_squared))
+                if(node.child[lane] == gpu_tree::empty_child || !(distance_squared[lane] <= reach_squared))
                 {
                     continue;
                 }
-                const uint32_t blocks = get_leaf_blocks(node.child[lane]);
+                const uint32_t blocks = gpu_tree::get_leaf_blocks(node.child[lane]);
                 if(blocks == 0)
                 {
                     assert(stack_size < stack.size());
                     stack[stack_size++] = node.child[lane];
                     continue;
                 }
-                const uint32_t first = get_child_index(node.child[lane]);
+                const uint32_t first = gpu_tree::get_child_index(node.child[lane]);
                 for(uint32_t block = first; block < first + blocks; ++block)
                 {
                     if(!collect_block(blocks_[block], region_min, region_max, reach_squared, out, count))
@@ -1207,22 +707,12 @@ public:
 
     auto export_gpu_tree(gpu_tree& out) const -> bool override
     {
-        static_assert(gpu_tree::lanes == k_node_width && gpu_tree::lanes == k_block_triangles, "four lanes");
         out.node_bounds.reserve(nodes_.size() * gpu_tree::bounds_rows);
         out.node_children.reserve(nodes_.size() * gpu_tree::lanes);
         for(const wide_node& node : nodes_)
         {
-            std::array<math::vec4, k_bounds_rows> rows = node.bounds;
-            for(uint32_t lane = 0; lane < k_node_width; ++lane)
-            {
-                const bool is_used = lane < node.child_count;
-                out.node_children.push_back(is_used ? node.child[lane] : gpu_tree::empty_child);
-                if(!is_used)
-                {
-                    gpu_tree::set_lane_bounds(rows, lane, math::bbox{});
-                }
-            }
-            out.node_bounds.insert(out.node_bounds.end(), rows.begin(), rows.end());
+            out.node_bounds.insert(out.node_bounds.end(), node.bounds.begin(), node.bounds.end());
+            out.node_children.insert(out.node_children.end(), node.child.begin(), node.child.end());
         }
         out.block_corners.reserve(blocks_.size() * gpu_tree::corner_rows);
         out.block_triangles.reserve(blocks_.size() * gpu_tree::lanes);
@@ -1258,7 +748,7 @@ private:
                             math::max(block.a[2], math::max(block.b[2], block.c[2])),
                             region_min,
                             region_max);
-        for(uint32_t lane = 0; lane < block.count; ++lane)
+        for(uint32_t lane = 0; lane < k_block_triangles; ++lane)
         {
             if(!(distance_squared[lane] <= reach_squared))
             {
@@ -1282,83 +772,77 @@ private:
      * @brief Tests a ray against a node's children: makes the nearest one it enters @p current and pushes the others,
      *        farthest first. False when the ray enters none of them.
      */
-    static auto enter_children(const ray_frame& frame,
-                               const math::vec4& near_limit,
-                               float far_limit,
-                               const wide_node& node,
-                               stack_entry& current,
-                               std::array<stack_entry, k_stack_size>& stack,
-                               uint32_t& stack_size) -> bool
+    RAYTRACING_FORCEINLINE static auto enter_children(const box_frame& frame,
+                                                      const math::vec4& near_limit,
+                                                      const math::vec4& far_limit,
+                                                      const wide_node& node,
+                                                      uint32_t& current,
+                                                      std::array<stack_entry, k_stack_size>& stack,
+                                                      uint32_t& stack_size) -> bool
     {
         const child_entries tested = test_children(frame, near_limit, far_limit, node);
-        uint32_t entered = tested.entered;
+        const uint32_t entered = tested.entered;
         if(entered == 0)
         {
             return false;
         }
-        const std::array<float, 4> enter_lanes = get_lanes(tested.enter);
-        const uint32_t first = uint32_t(std::countr_zero(entered));
-        entered &= entered - 1u;
-        const stack_entry nearest{node.child[first], enter_lanes[first]};
-        if(entered == 0)
+        const uint32_t order = node.order[frame.octant];
+        const uint32_t first = order & 3u;
+        const uint32_t second = (order >> 2) & 3u;
+        const uint32_t third = (order >> 4) & 3u;
+        const uint32_t fourth = order >> 6;
+        const std::array<float, 4> enter_lanes = math::get_lanes(tested.enter);
+        const auto push = [&](uint32_t lane)
         {
-            // Most often the ray enters just one child, which needs no stack at all.
-            current = nearest;
-            return true;
-        }
-        const uint32_t second = uint32_t(std::countr_zero(entered));
-        if((entered & (entered - 1u)) == 0)
+            stack[stack_size] = {node.child[lane], enter_lanes[lane]};
+            stack_size += (entered >> lane) & 1u;
+        };
+        assert(stack_size + k_node_width - 1u <= stack.size());
+        if((entered >> first) & 1u)
         {
-            // Two: the nearer goes on, the farther waits.
-            const stack_entry other{node.child[second], enter_lanes[second]};
-            const bool other_is_nearer = other.distance < nearest.distance;
-            assert(stack_size < stack.size());
-            stack[stack_size++] = other_is_nearer ? nearest : other;
-            current = other_is_nearer ? other : nearest;
-            return true;
+            push(fourth);
+            push(third);
+            push(second);
+            current = node.child[first];
         }
-        entered |= 1u << first;
-        std::array<stack_entry, k_node_width> sorted;
-        uint32_t sorted_count = 0;
-        for(; entered != 0; entered &= entered - 1u)
+        else if((entered >> second) & 1u)
         {
-            const uint32_t lane = uint32_t(std::countr_zero(entered));
-            const stack_entry candidate{node.child[lane], enter_lanes[lane]};
-            uint32_t position = sorted_count++;
-            while(position > 0 && sorted[position - 1].distance < candidate.distance)
-            {
-                sorted[position] = sorted[position - 1];
-                --position;
-            }
-            sorted[position] = candidate;
+            push(fourth);
+            push(third);
+            current = node.child[second];
         }
-        // Farthest first, so the nearest of the rest comes off the stack next.
-        assert(stack_size + sorted_count - 1u <= stack.size());
-        for(uint32_t i = 0; i + 1 < sorted_count; ++i)
+        else if((entered >> third) & 1u)
         {
-            stack[stack_size++] = sorted[i];
+            push(fourth);
+            current = node.child[third];
         }
-        current = sorted[sorted_count - 1];
+        else
+        {
+            current = node.child[fourth];
+        }
         return true;
     }
 
-    /// The slab test of one ray against a node's four child boxes, with the ray's range [@p near_limit, @p far_limit].
-    static auto test_children(const ray_frame& frame,
-                              const math::vec4& near_limit,
-                              float far_limit,
-                              const wide_node& node) -> child_entries
+    /// The slab test of one ray against a node's four child boxes, with the ray's range [@p near_limit, @p far_limit],
+    /// the far limit widened as the exits are (k_box_exit_widening).
+    RAYTRACING_FORCEINLINE static auto test_children(const box_frame& frame,
+                                                     const math::vec4& near_limit,
+                                                     const math::vec4& far_limit,
+                                                     const wide_node& node) -> child_entries
     {
-        const math::vec4 enter_x = (node.bounds[frame.near_plane[0]] - frame.origin[0]) * frame.inverse[0];
-        const math::vec4 enter_y = (node.bounds[frame.near_plane[1]] - frame.origin[1]) * frame.inverse[1];
-        const math::vec4 enter_z = (node.bounds[frame.near_plane[2]] - frame.origin[2]) * frame.inverse[2];
-        const math::vec4 exit_x = (node.bounds[frame.far_plane[0]] - frame.origin[0]) * frame.inverse[0];
-        const math::vec4 exit_y = (node.bounds[frame.far_plane[1]] - frame.origin[1]) * frame.inverse[1];
-        const math::vec4 exit_z = (node.bounds[frame.far_plane[2]] - frame.origin[2]) * frame.inverse[2];
+        const uint32_t near_x = frame.near_plane[0];
+        const uint32_t near_y = frame.near_plane[1];
+        const uint32_t near_z = frame.near_plane[2];
+        const math::vec4 enter_x = (node.bounds[near_x] - frame.origin[0]) * frame.inverse[0];
+        const math::vec4 enter_y = (node.bounds[near_y] - frame.origin[1]) * frame.inverse[1];
+        const math::vec4 enter_z = (node.bounds[near_z] - frame.origin[2]) * frame.inverse[2];
+        const math::vec4 exit_x = (node.bounds[near_x ^ 1u] - frame.origin[0]) * frame.exit_inverse[0];
+        const math::vec4 exit_y = (node.bounds[near_y ^ 1u] - frame.origin[1]) * frame.exit_inverse[1];
+        const math::vec4 exit_z = (node.bounds[near_z ^ 1u] - frame.origin[2]) * frame.exit_inverse[2];
         child_entries tested;
         tested.enter = math::max(math::max(enter_x, enter_y), math::max(enter_z, near_limit));
-        const math::vec4 exit =
-            math::min(math::min(exit_x, exit_y), math::min(exit_z, math::vec4(far_limit))) * k_box_exit_widening;
-        tested.entered = get_mask(math::lessThanEqual(tested.enter, exit)) & ((1u << node.child_count) - 1u);
+        const math::vec4 exit = math::min(math::min(exit_x, exit_y), math::min(exit_z, far_limit));
+        tested.entered = math::get_less_equal_mask(tested.enter, exit);
         return tested;
     }
 
@@ -1366,7 +850,7 @@ private:
      * @brief The packet form of @ref enter_children: each ray of @p current tests the children as it would alone, and
      *        the children any of them enters are walked nearest first, by the nearest entry of any ray.
      */
-    static auto enter_children_packet(const std::array<ray_frame, k_packet_rays>& frames,
+    static auto enter_children_packet(const std::array<box_frame, k_packet_rays>& frames,
                                       const std::array<math::vec4, k_packet_rays>& near_limits,
                                       const std::array<ray_hit, k_packet_rays>& best,
                                       const wide_node& node,
@@ -1382,17 +866,18 @@ private:
         for(uint32_t rays = current.rays; rays != 0; rays &= rays - 1u)
         {
             const uint32_t lane = uint32_t(std::countr_zero(rays));
-            const child_entries tested = test_children(frames[lane], near_limits[lane], best[lane].t, node);
+            const math::vec4 far_limit(best[lane].t * k_box_exit_widening);
+            const child_entries tested = test_children(frames[lane], near_limits[lane], far_limit, node);
             entered[lane] = tested.entered;
             entered_by_any |= tested.entered;
-            enter_lanes[lane] = get_lanes(tested.enter);
+            enter_lanes[lane] = math::get_lanes(tested.enter);
             nearest = math::min(nearest, tested.enter);
         }
         if(entered_by_any == 0)
         {
             return false;
         }
-        const std::array<float, k_node_width> order = get_lanes(nearest);
+        const std::array<float, k_node_width> order = math::get_lanes(nearest);
         const auto make_entry = [&](uint32_t child) -> packet_stack_entry
         {
             packet_stack_entry entry;
@@ -1401,8 +886,11 @@ private:
             for(uint32_t lane = 0; lane < k_packet_rays; ++lane)
             {
                 entry.rays |= ((entered[lane] >> child) & 1u) << lane;
-                entry.distance[lane] = enter_lanes[lane][child];
             }
+            entry.distance = math::vec4(enter_lanes[0][child],
+                                        enter_lanes[1][child],
+                                        enter_lanes[2][child],
+                                        enter_lanes[3][child]);
             return entry;
         };
         const uint32_t first = uint32_t(std::countr_zero(entered_by_any));
@@ -1445,19 +933,42 @@ private:
         return true;
     }
 
+    /// Appends the blocks of a leaf of @p triangles and returns its child word.
+    auto append_leaf(const std::vector<math::vec3>& positions,
+                     const std::vector<uint32_t>& indices,
+                     hpp::span<const uint32_t> triangles) -> uint32_t
+    {
+        // A spatial split may have left two parts of a triangle here, which are one in a leaf.
+        std::array<uint32_t, k_max_leaf_triangles> unique;
+        uint32_t count = 0;
+        for(const uint32_t triangle : triangles)
+        {
+            if(std::find(unique.begin(), unique.begin() + count, triangle) == unique.begin() + count)
+            {
+                unique[count++] = triangle;
+            }
+        }
+        const uint32_t first = uint32_t(blocks_.size());
+        for(uint32_t skipped = 0; skipped < count; skipped += k_block_triangles)
+        {
+            const uint32_t lanes = std::min(k_block_triangles, count - skipped);
+            blocks_.push_back(make_block(positions, indices, unique.data() + skipped, lanes));
+        }
+        return gpu_tree::make_leaf(first, uint32_t(blocks_.size()) - first);
+    }
+
     /// @p lanes triangles of a leaf in lanes; fewer than four repeat the last one in the lanes left over.
     static auto make_block(const std::vector<math::vec3>& positions,
                            const std::vector<uint32_t>& indices,
-                           const reference* references,
+                           const uint32_t* triangles,
                            uint32_t lanes) -> triangle_block
     {
         triangle_block block;
-        block.count = lanes;
         // Rows a.x, a.y, a.z, b.x, ... c.z, one lane per triangle.
         std::array<std::array<float, k_block_triangles>, 9> rows{};
         for(uint32_t lane = 0; lane < k_block_triangles; ++lane)
         {
-            const uint32_t id = references[std::min(lane, lanes - 1u)].triangle;
+            const uint32_t id = triangles[std::min(lane, lanes - 1u)];
             block.id[lane] = id;
             for(uint32_t corner = 0; corner < 3; ++corner)
             {
@@ -1477,74 +988,83 @@ private:
         return block;
     }
 
+    /// wide_node::order of children with bounds @p rows: sorted by where a ray along the octant's diagonal meets the
+    /// corner of each box that faces it. A lane without a child comes last.
+    static auto get_child_order(const std::array<math::vec4, k_bounds_rows>& rows) -> std::array<uint8_t, k_octants>
+    {
+        std::array<uint8_t, k_octants> order{};
+        for(uint32_t octant = 0; octant < k_octants; ++octant)
+        {
+            const auto get_facing_side = [&](uint32_t axis)
+            {
+                return ((octant >> axis) & 1u) != 0 ? -rows[2 * axis + 1] : rows[2 * axis];
+            };
+            const std::array<float, k_node_width> distance =
+                math::get_lanes(get_facing_side(0) + get_facing_side(1) + get_facing_side(2));
+            std::array<uint32_t, k_node_width> lanes = {0, 1, 2, 3};
+            const auto sort = [&](uint32_t nearer, uint32_t farther)
+            {
+                if(distance[lanes[farther]] < distance[lanes[nearer]])
+                {
+                    std::swap(lanes[nearer], lanes[farther]);
+                }
+            };
+            // A sorting network of four.
+            sort(0, 1);
+            sort(2, 3);
+            sort(0, 2);
+            sort(1, 3);
+            sort(1, 2);
+            order[octant] = uint8_t(lanes[0] | (lanes[1] << 2) | (lanes[2] << 4) | (lanes[3] << 6));
+        }
+        return order;
+    }
+
     /**
-     * @brief Turns the binary subtree at @p binary_index into wide nodes and returns the index of its top one.
-     *
-     * A wide node takes the binary node's children and keeps opening the internal one with the largest surface until
-     * it holds four, or only leaves are left (Embree fills its wide nodes the same way).
+     * @brief Turns the binary subtree at @p binary_index into wide nodes and returns the index of its top one, whose
+     *        children are those @p choices picks (choose_children).
      */
-    auto widen(const std::vector<build_node>& binary, const std::vector<uint32_t>& block_of_node, uint32_t binary_index)
-        -> uint32_t
+    auto widen(const std::vector<math::vec3>& positions,
+               const std::vector<uint32_t>& indices,
+               const binary_tree& tree,
+               const std::vector<child_choice>& choices,
+               uint32_t binary_index) -> uint32_t
     {
         std::array<uint32_t, k_node_width> picked{};
         uint32_t picked_count = 0;
-        const build_node& top = binary[binary_index];
-        if(top.count > 0)
-        {
-            picked[picked_count++] = binary_index;
-        }
-        else
-        {
-            picked[picked_count++] = top.left;
-            picked[picked_count++] = top.right;
-        }
-        while(picked_count < k_node_width)
-        {
-            uint32_t largest = k_node_width;
-            float largest_area = -1.0f;
-            for(uint32_t i = 0; i < picked_count; ++i)
-            {
-                const build_node& candidate = binary[picked[i]];
-                const float area = candidate.bounds.get_surface();
-                if(candidate.count == 0 && area > largest_area)
-                {
-                    largest = i;
-                    largest_area = area;
-                }
-            }
-            if(largest == k_node_width)
-            {
-                break;
-            }
-            const build_node& opened = binary[picked[largest]];
-            picked[largest] = opened.left;
-            picked[picked_count++] = opened.right;
-        }
+        // The root of a tree that is one leaf is a node's only child.
+        const uint32_t slots = choices[binary_index].is_leaf ? 1u : k_node_width;
+        pick_children(tree, choices, binary_index, slots, picked, picked_count);
         const uint32_t index = uint32_t(nodes_.size());
         nodes_.emplace_back();
         // Built aside: widening a child appends to nodes_, which may move this node.
         wide_node node;
-        node.child_count = picked_count;
-        std::array<std::array<float, k_node_width>, k_bounds_rows> rows{};
+        node.child.fill(gpu_tree::empty_child);
+        std::array<std::array<float, k_node_width>, k_bounds_rows> rows;
+        for(uint32_t axis = 0; axis < 3; ++axis)
+        {
+            rows[2 * axis + 0].fill(k_no_box_min);
+            rows[2 * axis + 1].fill(k_no_box_max);
+        }
         for(uint32_t lane = 0; lane < picked_count; ++lane)
         {
-            const build_node& child = binary[picked[lane]];
+            const binary_node& child = tree.nodes[picked[lane]];
+            const std::array<float, 4> minimum = math::get_lanes(child.bounds.min);
+            const std::array<float, 4> maximum = math::get_lanes(child.bounds.max);
             for(uint32_t axis = 0; axis < 3; ++axis)
             {
-                rows[2 * axis + 0][lane] = child.bounds.min[axis];
-                rows[2 * axis + 1][lane] = child.bounds.max[axis];
+                rows[2 * axis + 0][lane] = minimum[axis];
+                rows[2 * axis + 1][lane] = maximum[axis];
             }
-            if(child.count > 0)
-            {
-                node.child[lane] = make_leaf_child(block_of_node[picked[lane]], get_block_count(child.count));
-                continue;
-            }
-            node.child[lane] = widen(binary, block_of_node, picked[lane]);
+            const hpp::span<const uint32_t> triangles(tree.triangles.data() + child.first, child.count);
+            node.child[lane] = choices[picked[lane]].is_leaf ? append_leaf(positions, indices, triangles)
+                                                             : widen(positions, indices, tree, choices, picked[lane]);
         }
         for(uint32_t row = 0; row < k_bounds_rows; ++row)
         {
             node.bounds[row] = to_lanes(rows[row]);
         }
+        node.order = get_child_order(node.bounds);
         nodes_[index] = node;
         return index;
     }

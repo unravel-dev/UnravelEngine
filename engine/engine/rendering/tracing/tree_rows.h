@@ -42,33 +42,36 @@ inline auto get_tree_block_rows(const raytracing::gpu_tree& tree) -> size_t
     return tree.block_triangles.size() / raytracing::gpu_tree::lanes * triangle_rows::block;
 }
 
-/// Writes entries of @p entry_rows rows each from row @p first_row on: an entry is its rows of vec4 out of @p vectors, then
-/// its row of words out of @p words.
-inline void write_tree_entries(hpp::span<triangle_row> rows,
-                               size_t first_row,
-                               size_t entry_rows,
-                               const std::vector<math::vec4>& vectors,
-                               const std::vector<uint32_t>& words)
+/**
+ * @brief A node as its rows hold it: its children's bounds in steps of a grid over them, a byte a side.
+ *
+ * Side s of child c along an axis lies at corner + step * s, never inside the child's own bounds. A lane without a child
+ * has its low sides above its high ones and, should rounding let a far ray into it all the same, the child word of the
+ * node's first child, which the ray then only meets twice. A tree without children keeps gpu_tree::empty_child.
+ */
+struct packed_node
 {
-    const size_t vector_rows = entry_rows - 1;
-    for(size_t entry = 0; entry < words.size() / words_per_triangle_row; ++entry)
-    {
-        const size_t row = first_row + entry * entry_rows;
-        copy_row_words(rows, row, vectors.data() + entry * vector_rows, vector_rows * words_per_triangle_row);
-        copy_row_words(rows, row + vector_rows, words.data() + entry * words_per_triangle_row, words_per_triangle_row);
-    }
-}
+    /// The least corner of the children's bounds, and the grid's step along x.
+    float corner[3];
+    float step_x;
+    /// The children's low and high sides along x, then along y, a byte a lane from the lowest one on.
+    uint32_t sides_xy[4];
+    /// The same along z, then the grid's steps along y and z.
+    uint32_t sides_z[2];
+    float step_y;
+    float step_z;
+    uint32_t children[4];
+};
 
-/// Writes the nodes of @p tree from row @p first_row on.
-inline void write_tree_nodes(hpp::span<triangle_row> rows, size_t first_row, const raytracing::gpu_tree& tree)
-{
-    write_tree_entries(rows, first_row, triangle_rows::node, tree.node_bounds, tree.node_children);
-}
+/// The row of a node that holds its child words.
+constexpr size_t packed_node_children_row = offsetof(packed_node, children) / sizeof(triangle_row);
 
-/// Writes the blocks of @p tree from row @p first_row on.
-inline void write_tree_blocks(hpp::span<triangle_row> rows, size_t first_row, const raytracing::gpu_tree& tree)
-{
-    write_tree_entries(rows, first_row, triangle_rows::block, tree.block_corners, tree.block_triangles);
-}
+static_assert(sizeof(packed_node) == sizeof(triangle_row) * triangle_rows::node, "A node is its rows.");
+
+/// Writes the nodes of @p tree from row @p first_row on (packed_node).
+ENGINE_EXPORT void write_tree_nodes(hpp::span<triangle_row> rows, size_t first_row, const raytracing::gpu_tree& tree);
+
+/// Writes the blocks of @p tree from row @p first_row on: a block's rows of corners, then its triangles.
+ENGINE_EXPORT void write_tree_blocks(hpp::span<triangle_row> rows, size_t first_row, const raytracing::gpu_tree& tree);
 
 } // namespace unravel

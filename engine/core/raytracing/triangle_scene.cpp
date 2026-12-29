@@ -1,6 +1,7 @@
 #include "triangle_scene.h"
 
 #include "closest_point.h"
+#include "detail/binned_split.h"
 #include "detail/lane_box.h"
 #include "detail/scene_backend.h"
 
@@ -9,7 +10,7 @@
 #include <cassert>
 #include <cmath>
 #include <limits>
-#include <numeric>
+#include <utility>
 
 namespace raytracing
 {
@@ -124,82 +125,197 @@ auto triangle_scene::export_gpu_tree(gpu_tree& out) const -> bool
 namespace
 {
 
+/// The most bins the boxes' centres fall into along each axis. Few boxes take fewer, a base and one for every two.
+constexpr uint32_t k_box_bins = 16;
+constexpr uint32_t k_box_bins_base = 4;
+
+/// Nodes this many levels below the root and deeper split in halves by count, which bounds the tree's depth.
+constexpr uint32_t k_max_cost_split_level = 12;
+
 /// Builds a gpu_tree whose leaves are single boxes (build_gpu_box_tree).
 class gpu_box_tree_builder
 {
 public:
     gpu_box_tree_builder(hpp::span<const math::bbox> boxes, gpu_tree& out)
-        : boxes_(boxes)
-        , out_(out)
+        : out_(out)
     {
-        order_.resize(boxes.size());
-        std::iota(order_.begin(), order_.end(), 0u);
+        items_.reserve(boxes.size());
+        for(const math::bbox& box : boxes)
+        {
+            items_.push_back({{math::vec4(box.min, 0.0f), math::vec4(box.max, 0.0f)}, uint32_t(items_.size())});
+        }
     }
 
     void build()
     {
-        build_node(0, uint32_t(order_.size()));
+        build_node(make_group(0, uint32_t(items_.size())), 0);
     }
 
 private:
+    struct item
+    {
+        detail::lane_bounds bounds;
+        uint32_t box = 0;
+
+        /// Twice the box's centre.
+        auto get_center() const -> math::vec4
+        {
+            return bounds.min + bounds.max;
+        }
+    };
+
+    /// The items [first, first + count), and what holds their boxes and their centres (item::get_center).
     struct group
     {
         uint32_t first = 0;
         uint32_t count = 0;
+        detail::lane_bounds bounds;
+        detail::lane_bounds centers;
     };
 
-    /// Splits @p range in two at the median of its centres along the axis they spread most along.
-    auto split(const group& range) -> std::array<group, 2>
+    auto make_group(uint32_t first, uint32_t count) const -> group
     {
-        math::bbox centers;
-        for(uint32_t i = range.first; i < range.first + range.count; ++i)
+        group made{first, count, {}, {}};
+        for(uint32_t i = first; i < first + count; ++i)
         {
-            centers.add_point(boxes_[order_[i]].get_center());
+            made.bounds.grow(items_[i].bounds);
+            made.centers.grow(items_[i].get_center());
         }
-        const math::vec3 spread = centers.max - centers.min;
-        const int axis = spread.x >= spread.y && spread.x >= spread.z ? 0 : (spread.y >= spread.z ? 1 : 2);
-        const uint32_t half = range.count / 2;
-        const auto begin = order_.begin() + range.first;
-        std::nth_element(begin,
-                         begin + half,
-                         begin + range.count,
-                         [&](uint32_t a, uint32_t b)
-                         {
-                             return boxes_[a].get_center()[axis] < boxes_[b].get_center()[axis];
-                         });
-        return {group{range.first, half}, group{range.first + half, range.count - half}};
+        return made;
     }
 
-    /// The groups of @p range a node holds, @p count of them: each box alone when there are four or fewer, else its
-    /// quarters.
-    auto get_groups(const group& range, uint32_t& count) -> std::array<group, gpu_tree::lanes>
+    /// Splits @p range where rays pay least for its two sides, by the surface area heuristic. False where its centres
+    /// all fall into one bin.
+    auto split_by_cost(const group& range, std::array<group, 2>& sides) -> bool
     {
-        std::array<group, gpu_tree::lanes> groups{};
-        count = 0;
+        const uint32_t bin_count = std::min(k_box_bins, k_box_bins_base + range.count / 2);
+        const detail::bin_grid grid(range.centers, bin_count);
+        detail::axis_bins<k_box_bins> bins(bin_count);
+        for(uint32_t i = range.first; i < range.first + range.count; ++i)
+        {
+            const std::array<float, 4> places = grid.get_bins(items_[i].get_center());
+            for(uint32_t axis = 0; axis < 3; ++axis)
+            {
+                detail::bin& target = bins[axis][uint32_t(places[axis])];
+                target.bounds.grow(items_[i].bounds);
+                ++target.enter;
+            }
+        }
+        const auto get_cost = [](const detail::lane_bounds& bounds, uint32_t count, uint32_t)
+        {
+            return bounds.get_surface() * float(count);
+        };
+        float cost = std::numeric_limits<float>::infinity();
+        uint32_t split_axis = 0;
+        uint32_t split_bin = 0;
+        for(uint32_t axis = 0; axis < 3; ++axis)
+        {
+            detail::sweep_bins<&detail::bin::enter, k_box_bins>(bins[axis],
+                                                                bins[axis],
+                                                                bin_count,
+                                                                cost,
+                                                                get_cost,
+                                                                get_cost,
+                                                                [&](uint32_t position, uint32_t)
+                                                                {
+                                                                    split_axis = axis;
+                                                                    split_bin = position;
+                                                                });
+        }
+        if(split_bin == 0)
+        {
+            return false;
+        }
+        sides = partition(range, grid, split_axis, split_bin);
+        sides[0].bounds = bins.get_bounds(split_axis, 0, split_bin);
+        sides[1].bounds = bins.get_bounds(split_axis, split_bin, bin_count);
+        return true;
+    }
+
+    /// Moves the items of @p range before bin @p bin of @p axis to its front. The bounds of the two sides are left out.
+    auto partition(const group& range,
+                   const detail::bin_grid& grid,
+                   uint32_t axis,
+                   uint32_t bin) -> std::array<group, 2>
+    {
+        std::array<group, 2> sides;
+        uint32_t left_end = range.first;
+        uint32_t right_begin = range.first + range.count;
+        while(left_end < right_begin)
+        {
+            const math::vec4 center = items_[left_end].get_center();
+            if(grid.get_bins(center)[axis] < float(bin))
+            {
+                sides[0].centers.grow(center);
+                ++left_end;
+            }
+            else
+            {
+                sides[1].centers.grow(center);
+                std::swap(items_[left_end], items_[--right_begin]);
+            }
+        }
+        sides[0].first = range.first;
+        sides[0].count = left_end - range.first;
+        sides[1].first = left_end;
+        sides[1].count = range.count - sides[0].count;
+        return sides;
+    }
+
+    /// Splits @p range by cost or, past @ref k_max_cost_split_level levels and where that finds nothing, in halves by
+    /// count.
+    auto split(const group& range, uint32_t level) -> std::array<group, 2>
+    {
+        std::array<group, 2> sides;
+        if(range.count > 2 && level < k_max_cost_split_level && split_by_cost(range, sides))
+        {
+            return sides;
+        }
+        const uint32_t half = range.count / 2;
+        return {make_group(range.first, half), make_group(range.first + half, range.count - half)};
+    }
+
+    /// The groups of @p range a node holds, @p count of them: each box alone when there are no more than lanes, else
+    /// the range split in two, then whichever group rays meet most, until the lanes are full.
+    auto get_groups(const group& range, uint32_t level, uint32_t& count) -> std::array<group, gpu_tree::lanes>
+    {
+        std::array<group, gpu_tree::lanes> groups;
         if(range.count <= gpu_tree::lanes)
         {
-            for(uint32_t i = 0; i < range.count; ++i)
+            for(count = 0; count < range.count; ++count)
             {
-                groups[count++] = group{range.first + i, 1};
+                groups[count] = make_group(range.first + count, 1);
             }
             return groups;
         }
-        for(const group& half : split(range))
+        groups[0] = range;
+        for(count = 1; count < gpu_tree::lanes; ++count)
         {
-            if(half.count == 1)
-            {
-                groups[count++] = half;
-                continue;
-            }
-            for(const group& quarter : split(half))
-            {
-                groups[count++] = quarter;
-            }
+            group& widest = get_widest(groups, count);
+            const std::array<group, 2> sides = split(widest, level);
+            widest = sides[0];
+            groups[count] = sides[1];
         }
         return groups;
     }
 
-    auto build_node(uint32_t first, uint32_t count) -> uint32_t
+    /// Of the first @p count of @p groups, the one with the largest surface among those of more than one box: more
+    /// boxes than lanes leave one such until the lanes are full.
+    static auto get_widest(std::array<group, gpu_tree::lanes>& groups, uint32_t count) -> group&
+    {
+        group* widest = nullptr;
+        for(uint32_t i = 0; i < count; ++i)
+        {
+            const bool is_wider = widest == nullptr || groups[i].bounds.get_surface() > widest->bounds.get_surface();
+            if(groups[i].count > 1 && is_wider)
+            {
+                widest = &groups[i];
+            }
+        }
+        return *widest;
+    }
+
+    auto build_node(const group& range, uint32_t level) -> uint32_t
     {
         const uint32_t node = uint32_t(out_.node_children.size() / gpu_tree::lanes);
         out_.node_children.resize(out_.node_children.size() + gpu_tree::lanes);
@@ -207,7 +323,7 @@ private:
         std::array<math::vec4, gpu_tree::bounds_rows> rows{};
         std::array<uint32_t, gpu_tree::lanes> children{};
         uint32_t group_count = 0;
-        const auto groups = get_groups(group{first, count}, group_count);
+        const auto groups = get_groups(range, level, group_count);
         for(uint32_t lane = 0; lane < gpu_tree::lanes; ++lane)
         {
             math::bbox bounds;
@@ -215,12 +331,9 @@ private:
             if(lane < group_count)
             {
                 const group& part = groups[lane];
-                for(uint32_t i = part.first; i < part.first + part.count; ++i)
-                {
-                    bounds.add_point(boxes_[order_[i]].min);
-                    bounds.add_point(boxes_[order_[i]].max);
-                }
-                children[lane] = part.count == 1 ? gpu_tree::make_leaf(order_[part.first], 1) : build_node(part.first, part.count);
+                bounds = math::bbox(math::vec3(part.bounds.min), math::vec3(part.bounds.max));
+                children[lane] =
+                    part.count == 1 ? gpu_tree::make_leaf(items_[part.first].box, 1) : build_node(part, level + 1);
             }
             gpu_tree::set_lane_bounds(rows, lane, bounds);
         }
@@ -229,9 +342,8 @@ private:
         return node;
     }
 
-    hpp::span<const math::bbox> boxes_;
     gpu_tree& out_;
-    std::vector<uint32_t> order_;
+    std::vector<item> items_;
 };
 
 } // namespace

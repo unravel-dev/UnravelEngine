@@ -12,15 +12,14 @@
  * Three buffers of rows, four words each, floats and uints mixed (gpu_resource::make_uint4_buffer), at stages 0, 1 and 2
  * unless the includer sets RT_WORLD_TREES_STAGE, RT_WORLD_VERTICES_STAGE and RT_WORLD_INSTANCES_STAGE. The trees and the
  * vertices are apart because a device limits the size of each buffer:
- *   trees       for each submesh its nodes, seven rows each, then its blocks of four triangles, ten rows each
+ *   trees       for each submesh its nodes, four rows each, then its blocks of four triangles, ten rows each
  *   vertices    for each submesh its triangles, three vertex indices each, then its vertices, three rows each
  *   instances   a row that says where they start (rt_triangle_sections), the top tree's nodes, then eight rows per
  *               instance: its matrices, where its submesh's data starts, and its record
- * A tree is four-wide: a node is six rows of its children's bounds (a lane each: the minimum x, the maximum x, the
- * minimum y, ... the maximum z), then its child words. A child word is a node, or a leaf of blocks
- * (raytracing::gpu_tree). A block is nine rows of corners (a lane a triangle: a.x, a.y, a.z, b.x, ... c.z), then its
- * triangles. The top tree's leaves are single instances; a submesh's tree numbers its nodes and blocks from its own first
- * ones.
+ * A tree is four-wide: a node is its children's bounds in steps of a grid over them, then its child words (packed_node in
+ * tree_rows.h). A child word is a node, or a leaf of blocks (raytracing::gpu_tree). A block is nine rows of corners (a
+ * lane a triangle: a.x, a.y, a.z, b.x, ... c.z), then its triangles. The top tree's leaves are single instances; a
+ * submesh's tree numbers its nodes and blocks from its own first ones.
  *
  * What an instance says of itself (rt_triangle_instance) decides what meets it: the options' mask, the sides its material
  * keeps unless RT_FLAG_BOTH_SIDES asks for both, and with RT_FLAG_ANY_HIT whether its material decides.
@@ -45,8 +44,8 @@ BUFFER_RO(b_rt_instances, uvec4, RT_WORLD_INSTANCES_STAGE);
 
 /// Rows of a node, of a block, of an instance and of a vertex, and the rows of them that hold words: a node's children, a
 /// block's triangles, an instance's submesh and record (triangle_rows in traced_geometry.h and world_triangle_rows.h).
-#define RT_NODE_ROWS 7u
-#define RT_NODE_CHILDREN_ROW 6u
+#define RT_NODE_ROWS 4u
+#define RT_NODE_CHILDREN_ROW 3u
 #define RT_BLOCK_ROWS 10u
 #define RT_BLOCK_TRIANGLES_ROW 9u
 #define RT_INSTANCE_ROWS 8u
@@ -79,12 +78,16 @@ BUFFER_RO(b_rt_instances, uvec4, RT_WORLD_INSTANCES_STAGE);
 
 /// Pushed when a ray enters an instance: popped, the ray is back in the top tree.
 #define RT_LEAVE_INSTANCE 0xfffffffeu
-/// The traversal stack's entries: a node pushes three at most, the trees are a few dozen levels deep.
+/// The traversal stack's entries: a node pushes RT_NODE_PUSHES at most, an instance one, and the trees are a few dozen
+/// levels deep. A ray that finds no room left gives up, as one that visits too much.
 #define RT_STACK_SIZE 128u
+#define RT_NODE_PUSHES 3u
 /// A traversal that visits more nodes and leaves than this gives up, rather than hang the GPU.
 #define RT_MAX_VISITS 262144u
-/// Ray-box exit distances are widened by this to stay conservative under float rounding (raytracing native_scene).
-#define RT_BOX_EXIT_WIDENING 1.0000003576
+/// Where a ray leaves a box is widened by this share, for the rounding of the distances to its sides.
+#define RT_BOX_EXIT_WIDENING 1.0000006
+/// The share of the distance to a node's corner its sides are widened by, for the rounding of what cancels against it.
+#define RT_GRID_SLACK 3.6e-7
 /// Where a ray enters a box it misses: a distance no ray reaches.
 #define RT_BOX_MISSED 3.0e38
 /// The share of a ray's distance within which two hits of one instance are at the same place: the two sheets of a
@@ -329,10 +332,10 @@ struct rt_ray_frame
 {
 	vec3 origin;
 	vec3 inverse;
-	/// The axis the direction is longest along (axis_z), and the two after it, as unit vectors.
-	vec3 axis_x;
-	vec3 axis_y;
-	vec3 axis_z;
+	/// The axis the direction is longest along (z), and the two after it (x and y): a corner's rows in the ray's order.
+	uvec3 axes;
+	/// The origin's coordinates along them.
+	vec3 axes_origin;
 	/// The shear that turns the ray into +z: x and y components per unit z, and 1 / the direction's z.
 	vec3 shear;
 };
@@ -344,11 +347,11 @@ rt_ray_frame rt_make_ray_frame(vec3 origin, vec3 direction)
 	vec3 size = max(abs(direction), vec3_splat(1.0e-20));
 	frame.inverse = vec3(direction.x < 0.0 ? -1.0 : 1.0, direction.y < 0.0 ? -1.0 : 1.0, direction.z < 0.0 ? -1.0 : 1.0) / size;
 	vec3 a = abs(direction);
-	frame.axis_z = (a.x >= a.y && a.x >= a.z) ? vec3(1.0, 0.0, 0.0) : (a.y >= a.z ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
-	frame.axis_x = frame.axis_z.zxy;
-	frame.axis_y = frame.axis_x.zxy;
-	float dz = dot(direction, frame.axis_z);
-	frame.shear = vec3(dot(direction, frame.axis_x) / dz, dot(direction, frame.axis_y) / dz, 1.0 / dz);
+	uint longest = (a.x >= a.y && a.x >= a.z) ? 0u : (a.y >= a.z ? 1u : 2u);
+	frame.axes = longest == 0u ? uvec3(1u, 2u, 0u) : (longest == 1u ? uvec3(2u, 0u, 1u) : uvec3(0u, 1u, 2u));
+	frame.axes_origin = longest == 0u ? origin.yzx : (longest == 1u ? origin.zxy : origin);
+	vec3 along = longest == 0u ? direction.yzx : (longest == 1u ? direction.zxy : direction);
+	frame.shear = vec3(along.xy / along.z, 1.0 / along.z);
 	return frame;
 }
 
@@ -359,20 +362,33 @@ float rt_kept_side(uint sides)
 	return sides == RT_SIDES_FRONT ? 1.0 : (sides == RT_SIDES_BACK ? -1.0 : 0.0);
 }
 
-/// Where the ray enters each of the four boxes of a node's bounds @p r0 .. @p r5 within [t_near, t_far]; RT_BOX_MISSED
-/// for the boxes it misses.
-vec4 rt_enter_boxes(rt_ray_frame frame, vec4 r0, vec4 r1, vec4 r2, vec4 r3, vec4 r4, vec4 r5, float t_near, float t_far)
+/// The bytes of @p word, a lane each from the lowest one on.
+vec4 rt_unpack_lanes(uint word)
 {
-	vec4 near_x = frame.inverse.x >= 0.0 ? r0 : r1;
-	vec4 far_x = frame.inverse.x >= 0.0 ? r1 : r0;
-	vec4 near_y = frame.inverse.y >= 0.0 ? r2 : r3;
-	vec4 far_y = frame.inverse.y >= 0.0 ? r3 : r2;
-	vec4 near_z = frame.inverse.z >= 0.0 ? r4 : r5;
-	vec4 far_z = frame.inverse.z >= 0.0 ? r5 : r4;
-	vec4 enter = max(max((near_x - frame.origin.x) * frame.inverse.x, (near_y - frame.origin.y) * frame.inverse.y),
-	                 max((near_z - frame.origin.z) * frame.inverse.z, vec4_splat(t_near)));
-	vec4 leave = min(min((far_x - frame.origin.x) * frame.inverse.x, (far_y - frame.origin.y) * frame.inverse.y),
-	                 min((far_z - frame.origin.z) * frame.inverse.z, vec4_splat(t_far))) * RT_BOX_EXIT_WIDENING;
+	return vec4(uvec4(word & 255u, (word >> 8u) & 255u, (word >> 16u) & 255u, word >> 24u));
+}
+
+/**
+ * Where the ray enters the bounds of each of a node's four children within [t_near, t_far]; RT_BOX_MISSED for those it
+ * misses. @p r0 .. @p r2 are the node's rows before its child words (packed_node in tree_rows.h).
+ */
+vec4 rt_enter_boxes(rt_ray_frame frame, uvec4 r0, uvec4 r1, uvec4 r2, float t_near, float t_far)
+{
+	// Along each axis the ray reaches side s of the node's grid at start + s * step.
+	vec3 start = (uintBitsToFloat(r0.xyz) - frame.origin) * frame.inverse;
+	vec3 step_t = uintBitsToFloat(uvec3(r0.w, r2.zw)) * frame.inverse;
+	vec3 slack = abs(start) * RT_GRID_SLACK;
+	vec3 near_start = start - slack;
+	vec3 far_start = start + slack;
+	bvec3 is_forward = greaterThanEqual(frame.inverse, vec3_splat(0.0));
+	vec4 near_x = rt_unpack_lanes(is_forward.x ? r1.x : r1.y) * step_t.x + near_start.x;
+	vec4 far_x = rt_unpack_lanes(is_forward.x ? r1.y : r1.x) * step_t.x + far_start.x;
+	vec4 near_y = rt_unpack_lanes(is_forward.y ? r1.z : r1.w) * step_t.y + near_start.y;
+	vec4 far_y = rt_unpack_lanes(is_forward.y ? r1.w : r1.z) * step_t.y + far_start.y;
+	vec4 near_z = rt_unpack_lanes(is_forward.z ? r2.x : r2.y) * step_t.z + near_start.z;
+	vec4 far_z = rt_unpack_lanes(is_forward.z ? r2.y : r2.x) * step_t.z + far_start.z;
+	vec4 enter = max(max(near_x, near_y), max(near_z, vec4_splat(t_near)));
+	vec4 leave = min(min(far_x, far_y), min(far_z, vec4_splat(t_far))) * RT_BOX_EXIT_WIDENING;
 	return vec4(enter.x <= leave.x ? enter.x : RT_BOX_MISSED,
 	            enter.y <= leave.y ? enter.y : RT_BOX_MISSED,
 	            enter.z <= leave.z ? enter.z : RT_BOX_MISSED,
@@ -387,29 +403,21 @@ struct rt_block_corners
 	vec4 cx; vec4 cy; vec4 cz;
 };
 
-/// Corner rows @p x, @p y, @p z of four triangles, relative to the ray and turned into its axes.
-void rt_shear_corner(rt_ray_frame frame, vec4 x, vec4 y, vec4 z, out vec4 sx, out vec4 sy, out vec4 sz)
+/// The corner of a block's four triangles whose three rows start at @p row, relative to the ray and sheared into its space.
+void rt_load_corner(rt_ray_frame frame, uint row, out vec4 sx, out vec4 sy, out vec4 sz)
 {
-	x -= frame.origin.x;
-	y -= frame.origin.y;
-	z -= frame.origin.z;
-	vec4 px = x * frame.axis_x.x + y * frame.axis_x.y + z * frame.axis_x.z;
-	vec4 py = x * frame.axis_y.x + y * frame.axis_y.y + z * frame.axis_y.z;
-	sz = x * frame.axis_z.x + y * frame.axis_z.y + z * frame.axis_z.z;
-	sx = px - frame.shear.x * sz;
-	sy = py - frame.shear.y * sz;
+	sz = RT_LOAD_FLOATS(b_rt_trees, row + frame.axes.z) - frame.axes_origin.z;
+	sx = RT_LOAD_FLOATS(b_rt_trees, row + frame.axes.x) - frame.axes_origin.x - frame.shear.x * sz;
+	sy = RT_LOAD_FLOATS(b_rt_trees, row + frame.axes.y) - frame.axes_origin.y - frame.shear.y * sz;
 }
 
 /// The corners of the block whose rows start at @p row, sheared into the ray's space.
 rt_block_corners rt_load_block_corners(rt_ray_frame frame, uint row)
 {
 	rt_block_corners corners;
-	rt_shear_corner(frame, RT_LOAD_FLOATS(b_rt_trees, row), RT_LOAD_FLOATS(b_rt_trees, row + 1u),
-	                RT_LOAD_FLOATS(b_rt_trees, row + 2u), corners.ax, corners.ay, corners.az);
-	rt_shear_corner(frame, RT_LOAD_FLOATS(b_rt_trees, row + 3u), RT_LOAD_FLOATS(b_rt_trees, row + 4u),
-	                RT_LOAD_FLOATS(b_rt_trees, row + 5u), corners.bx, corners.by, corners.bz);
-	rt_shear_corner(frame, RT_LOAD_FLOATS(b_rt_trees, row + 6u), RT_LOAD_FLOATS(b_rt_trees, row + 7u),
-	                RT_LOAD_FLOATS(b_rt_trees, row + 8u), corners.cx, corners.cy, corners.cz);
+	rt_load_corner(frame, row, corners.ax, corners.ay, corners.az);
+	rt_load_corner(frame, row + 3u, corners.bx, corners.by, corners.bz);
+	rt_load_corner(frame, row + 6u, corners.cx, corners.cy, corners.cz);
 	return corners;
 }
 
@@ -427,14 +435,11 @@ void rt_sort_lanes(inout float near_d, inout uint near_c, inout float far_d, ino
 	}
 }
 
-/// Loads the node of @p _rows whose rows start at @p _row: its bounds into r0 .. r5, its child words into child.
+/// Loads the node of @p _rows whose rows start at @p _row: its children's bounds into r0 .. r2, its child words into child.
 #define RT_LOAD_NODE(_rows, _row)                                                                                       \
-	r0 = RT_LOAD_FLOATS(_rows, _row);                                                                               \
-	r1 = RT_LOAD_FLOATS(_rows, (_row) + 1u);                                                                        \
-	r2 = RT_LOAD_FLOATS(_rows, (_row) + 2u);                                                                        \
-	r3 = RT_LOAD_FLOATS(_rows, (_row) + 3u);                                                                        \
-	r4 = RT_LOAD_FLOATS(_rows, (_row) + 4u);                                                                        \
-	r5 = RT_LOAD_FLOATS(_rows, (_row) + 5u);                                                                        \
+	r0 = _rows[_row];                                                                                               \
+	r1 = _rows[(_row) + 1u];                                                                                        \
+	r2 = _rows[(_row) + 2u];                                                                                        \
 	child = _rows[(_row) + RT_NODE_CHILDREN_ROW]
 
 /**
@@ -484,12 +489,13 @@ rt_hit rt_march_triangles(rt_ray ray, rt_world_options options, rt_place passed)
 		BRANCH
 		if(blocks == 0u)
 		{
-			vec4 r0;
-			vec4 r1;
-			vec4 r2;
-			vec4 r3;
-			vec4 r4;
-			vec4 r5;
+			if(stack_size + RT_NODE_PUSHES > RT_STACK_SIZE)
+			{
+				break;
+			}
+			uvec4 r0;
+			uvec4 r1;
+			uvec4 r2;
 			uvec4 child;
 			BRANCH
 			if(in_instance)
@@ -500,7 +506,7 @@ rt_hit rt_march_triangles(rt_ray ray, rt_world_options options, rt_place passed)
 			{
 				RT_LOAD_NODE(b_rt_instances, RT_TOP_NODES_ROW + index * RT_NODE_ROWS);
 			}
-			vec4 enter = rt_enter_boxes(frame, r0, r1, r2, r3, r4, r5, t_from, rt_same_place_to(best));
+			vec4 enter = rt_enter_boxes(frame, r0, r1, r2, t_from, rt_same_place_to(best));
 			// Nearest first: sort the four lanes by where the ray enters them (a sorting network), push the others
 			// farthest first, and go on with the nearest.
 			float d0 = enter.x;
@@ -516,9 +522,9 @@ rt_hit rt_march_triangles(rt_ray ray, rt_world_options options, rt_place passed)
 			rt_sort_lanes(d0, c0, d2, c2);
 			rt_sort_lanes(d1, c1, d3, c3);
 			rt_sort_lanes(d1, c1, d2, c2);
-			if(d3 < RT_BOX_MISSED && stack_size < RT_STACK_SIZE) { stack[stack_size] = c3; ++stack_size; }
-			if(d2 < RT_BOX_MISSED && stack_size < RT_STACK_SIZE) { stack[stack_size] = c2; ++stack_size; }
-			if(d1 < RT_BOX_MISSED && stack_size < RT_STACK_SIZE) { stack[stack_size] = c1; ++stack_size; }
+			if(d3 < RT_BOX_MISSED) { stack[stack_size] = c3; ++stack_size; }
+			if(d2 < RT_BOX_MISSED) { stack[stack_size] = c2; ++stack_size; }
+			if(d1 < RT_BOX_MISSED) { stack[stack_size] = c1; ++stack_size; }
 			if(d0 < RT_BOX_MISSED)
 			{
 				current = c0;
@@ -531,8 +537,12 @@ rt_hit rt_march_triangles(rt_ray ray, rt_world_options options, rt_place passed)
 			// entry pushed here is popped.
 			uint instance_row = rt_instance_row(sections, index);
 			rt_triangle_instance record = rt_load_instance_record(instance_row);
-			if(stack_size < RT_STACK_SIZE && (record.mask & options.mask) != 0u)
+			if((record.mask & options.mask) != 0u)
 			{
+				if(stack_size == RT_STACK_SIZE)
+				{
+					break;
+				}
 				instance = index;
 				rt_triangle_submesh submesh = rt_load_instance_submesh(instance_row);
 				first_node_row = sections.trees + submesh.first_node_row;
@@ -567,26 +577,30 @@ rt_hit rt_march_triangles(rt_ray ray, rt_world_options options, rt_place passed)
 				vec4 smallest = min(u, min(v, w));
 				vec4 largest = max(u, max(v, w));
 				vec4 inside = step(vec4_splat(0.0), smallest) + step(largest, vec4_splat(0.0));
-				vec4 t = (u * corners.az + v * corners.bz + w * corners.cz) * frame.shear.z / det;
-				// The sign of det * shear.z is the side the ray meets: positive where the corners wind clockwise around it
-				// as it looks at them.
-				vec4 side = det * (frame.shear.z * kept_side);
-				UNROLL
-				for(uint lane = 0u; lane < 4u; ++lane)
+				BRANCH
+				if(any(greaterThan(inside, vec4_splat(0.0))))
 				{
-					if(inside[lane] > 0.0 && det[lane] != 0.0 && side[lane] >= 0.0 && t[lane] >= t_from &&
-					   t[lane] < ray.t_max && t[lane] <= rt_same_place_to(best))
+					vec4 t = (u * corners.az + v * corners.bz + w * corners.cz) * frame.shear.z / det;
+					// The sign of det * shear.z is the side the ray meets: positive where the corners wind clockwise
+					// around it as it looks at them.
+					vec4 side = det * (frame.shear.z * kept_side);
+					UNROLL
+					for(uint lane = 0u; lane < 4u; ++lane)
 					{
-						uint primitive = first_triangle +
-						                 b_rt_trees[block_row + RT_BLOCK_TRIANGLES_ROW][lane];
-						rt_place place = rt_make_place(t[lane], instance, primitive, slack);
-						// Clear of both places, the distances alone order it.
-						bool is_clear = t[lane] > rt_same_place_to(passed) && t[lane] < rt_same_place_from(best);
-						if(is_clear || (rt_is_before(passed, place) && rt_is_before(place, best)))
+						if(inside[lane] > 0.0 && det[lane] != 0.0 && side[lane] >= 0.0 && t[lane] >= t_from &&
+						   t[lane] < ray.t_max && t[lane] <= rt_same_place_to(best))
 						{
-							best = place;
-							best_barycentrics = vec2(v[lane], w[lane]) / det[lane];
-							is_done = ends_search;
+							uint primitive = first_triangle +
+							                 b_rt_trees[block_row + RT_BLOCK_TRIANGLES_ROW][lane];
+							rt_place place = rt_make_place(t[lane], instance, primitive, slack);
+							// Clear of both places, the distances alone order it.
+							bool is_clear = t[lane] > rt_same_place_to(passed) && t[lane] < rt_same_place_from(best);
+							if(is_clear || (rt_is_before(passed, place) && rt_is_before(place, best)))
+							{
+								best = place;
+								best_barycentrics = vec2(v[lane], w[lane]) / det[lane];
+								is_done = ends_search;
+							}
 						}
 					}
 				}

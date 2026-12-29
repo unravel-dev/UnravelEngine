@@ -8,6 +8,8 @@
  *
  *   - a walk of the packed rows alone, as tracing/rt_world_triangles.sh reads them, finds the hits a brute-force search
  *     of the placed triangles finds, on the same instance and triangle, with mirrored and scaled placements;
+ *   - a node's packed bounds hold its children's, and a ray that enters a child's bounds enters its packed ones with the
+ *     shader's own arithmetic, from however far away;
  *   - the row counts, bits and values in the shader are those of traced_geometry.h, world_triangle_rows.h and
  *     material_graph.h;
  *   - each LOD of each submesh packs its own triangles and only the vertices they use, and its error is the distance of
@@ -33,6 +35,7 @@
 #include <engine/rendering/tracing/triangle_pool.h>
 #include <engine/rendering/tracing/triangle_residency.h>
 #include <engine/rendering/free_ranges.h>
+#include <engine/rendering/tracing/tree_rows.h>
 #include <engine/rendering/tracing/world_triangle_rows.h>
 
 #include <raytracing/triangle_scene.h>
@@ -133,27 +136,80 @@ auto intersect_triangle(const test_ray& ray, const math::dvec3& a, const math::d
     return u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 ? t : miss;
 }
 
-/// Whether @p ray enters the box of lane @p lane of the node whose rows start at @p node before @p t_far.
-auto enters_lane(const triangle_row* node, uint32_t lane, const test_ray& ray, double t_far) -> bool
+/// The two sides of a box along one axis.
+struct axis_sides
+{
+    double low = 0.0;
+    double high = 0.0;
+};
+
+using box_sides = std::array<axis_sides, 3>;
+
+/// The bytes that hold a node's low and high sides along one axis, a lane each, and the grid they count steps of.
+struct packed_axis
+{
+    uint32_t low = 0;
+    uint32_t high = 0;
+    float corner = 0.0f;
+    float step = 0.0f;
+
+    static auto get_steps(uint32_t sides, uint32_t lane) -> uint32_t
+    {
+        return (sides >> (lane * 8)) & 255u;
+    }
+};
+
+auto get_packed_axes(const packed_node& node) -> std::array<packed_axis, 3>
+{
+    return {packed_axis{node.sides_xy[0], node.sides_xy[1], node.corner[0], node.step_x},
+            packed_axis{node.sides_xy[2], node.sides_xy[3], node.corner[1], node.step_y},
+            packed_axis{node.sides_z[0], node.sides_z[1], node.corner[2], node.step_z}};
+}
+
+/// The bounds lane @p lane of @p node packs.
+auto get_packed_sides(const packed_node& node, uint32_t lane) -> box_sides
+{
+    box_sides sides;
+    const std::array<packed_axis, 3> axes = get_packed_axes(node);
+    for(size_t axis = 0; axis < axes.size(); ++axis)
+    {
+        const packed_axis& packed = axes[axis];
+        sides[axis] = {double(packed.corner) + double(packed.step) * packed_axis::get_steps(packed.low, lane),
+                       double(packed.corner) + double(packed.step) * packed_axis::get_steps(packed.high, lane)};
+    }
+    return sides;
+}
+
+/// Whether @p ray enters the box of @p sides before @p t_far; a box whose sides are the wrong way round holds nothing.
+auto enters_sides(const box_sides& sides, const test_ray& ray, double t_far, double tolerance) -> bool
 {
     double t_near = 0.0;
     for(int axis = 0; axis < 3; ++axis)
     {
-        float low = 0.0f;
-        float high = 0.0f;
-        std::memcpy(&low, &node[axis * 2].words[lane], sizeof(float));
-        std::memcpy(&high, &node[axis * 2 + 1].words[lane], sizeof(float));
-        if(low > high)
+        if(sides[axis].low > sides[axis].high)
         {
             return false;
         }
         const double inverse = 1.0 / (std::abs(ray.direction[axis]) > 1e-12 ? ray.direction[axis] : 1e-12);
-        const double first = (double(low) - ray.origin[axis]) * inverse;
-        const double second = (double(high) - ray.origin[axis]) * inverse;
+        const double first = (sides[axis].low - ray.origin[axis]) * inverse;
+        const double second = (sides[axis].high - ray.origin[axis]) * inverse;
         t_near = std::max(t_near, std::min(first, second));
         t_far = std::min(t_far, std::max(first, second));
     }
-    return t_near <= t_far * (1.0 + 1e-6) + 1e-6;
+    return t_near <= t_far * (1.0 + tolerance) + tolerance;
+}
+
+auto load_node(const triangle_row* rows) -> packed_node
+{
+    packed_node node;
+    std::memcpy(&node, rows, sizeof(node));
+    return node;
+}
+
+/// Whether @p ray enters the box of lane @p lane of the node whose rows start at @p node before @p t_far.
+auto enters_lane(const triangle_row* node, uint32_t lane, const test_ray& ray, double t_far) -> bool
+{
+    return enters_sides(get_packed_sides(load_node(node), lane), ray, t_far, 1e-6);
 }
 
 /// The buffers as the shaders bind them.
@@ -228,7 +284,7 @@ auto walk_rows(const packed_scene& scene, const test_ray& ray) -> row_hit
         top.pop_back();
         for(uint32_t lane = 0; lane < raytracing::gpu_tree::lanes; ++lane)
         {
-            const uint32_t child = node[raytracing::gpu_tree::bounds_rows].words[lane];
+            const uint32_t child = node[packed_node_children_row].words[lane];
             if(child == raytracing::gpu_tree::empty_child || !enters_lane(node, lane, ray, best.t))
             {
                 continue;
@@ -251,7 +307,7 @@ auto walk_rows(const packed_scene& scene, const test_ray& ray) -> row_hit
                 stack.pop_back();
                 for(uint32_t inner_lane = 0; inner_lane < raytracing::gpu_tree::lanes; ++inner_lane)
                 {
-                    const uint32_t inner_child = inner[raytracing::gpu_tree::bounds_rows].words[inner_lane];
+                    const uint32_t inner_child = inner[packed_node_children_row].words[inner_lane];
                     if(inner_child == raytracing::gpu_tree::empty_child || !enters_lane(inner, inner_lane, local, best.t))
                     {
                         continue;
@@ -418,13 +474,266 @@ auto read_tracing_shader(const char* name) -> std::string
     return text.str();
 }
 
+/// The value of the float define @p name in @p source; 0, which no define here holds, when there is none.
+auto get_float_define(const std::string& source, const std::string& name) -> float
+{
+    std::smatch match;
+    const std::regex pattern("#define " + name + R"( ([0-9.]+(e-?\d+)?)\b)");
+    return std::regex_search(source, match, pattern) ? std::stof(match[1].str()) : 0.0f;
+}
+
+/// How the shader widens a node's sides (RT_GRID_SLACK) and a ray's way out of them (RT_BOX_EXIT_WIDENING).
+struct box_widening
+{
+    float slack = 0.0f;
+    float exit = 0.0f;
+};
+
+/// rt_enter_boxes in tracing/rt_world_triangles.sh for one lane, in its own order and precision: whether a ray from
+/// @p origin along @p direction enters it.
+auto enters_as_shader(const packed_node& node, uint32_t lane, const math::vec3& origin, const math::vec3& direction,
+                      const box_widening& widening) -> bool
+{
+    float enter = 0.0f;
+    float leave = std::numeric_limits<float>::max();
+    const std::array<packed_axis, 3> axes = get_packed_axes(node);
+    for(int axis = 0; axis < 3; ++axis)
+    {
+        const packed_axis& packed = axes[size_t(axis)];
+        const float inverse = (direction[axis] < 0.0f ? -1.0f : 1.0f) / std::max(std::abs(direction[axis]), 1.0e-20f);
+        const float start = (packed.corner - origin[axis]) * inverse;
+        const float step = packed.step * inverse;
+        const float slack = std::abs(start) * widening.slack;
+        const uint32_t near_sides = inverse >= 0.0f ? packed.low : packed.high;
+        const uint32_t far_sides = inverse >= 0.0f ? packed.high : packed.low;
+        enter = std::max(enter, float(packed_axis::get_steps(near_sides, lane)) * step + (start - slack));
+        leave = std::min(leave, float(packed_axis::get_steps(far_sides, lane)) * step + (start + slack));
+    }
+    return enter <= leave * widening.exit;
+}
+
+/// A node of @p children boxes about @p size large around @p center, some of them flat, as a tree of one node.
+auto make_node_tree(std::mt19937& random, uint32_t children, const math::vec3& center, float size) -> raytracing::gpu_tree
+{
+    std::uniform_real_distribution<float> place(-size, size);
+    raytracing::gpu_tree tree;
+    std::array<math::vec4, raytracing::gpu_tree::bounds_rows> rows{};
+    for(uint32_t lane = 0; lane < raytracing::gpu_tree::lanes; ++lane)
+    {
+        math::bbox bounds;
+        if(lane < children)
+        {
+            bounds.add_point(center + math::vec3(place(random), place(random), place(random)));
+            math::vec3 other = center + math::vec3(place(random), place(random), place(random));
+            if(random() % 3 == 0)
+            {
+                const auto axis = int(random() % 3);
+                other[axis] = bounds.min[axis];
+            }
+            bounds.add_point(other);
+        }
+        raytracing::gpu_tree::set_lane_bounds(rows, lane, bounds);
+        tree.node_children.push_back(lane < children ? raytracing::gpu_tree::make_leaf(lane + 7, 1)
+                                                     : raytracing::gpu_tree::empty_child);
+    }
+    tree.node_bounds.assign(rows.begin(), rows.end());
+    return tree;
+}
+
+/// What packing the nodes of make_node_tree got wrong.
+struct packing_faults
+{
+    /// A side inside the child's own bounds, or more than a step outside them.
+    uint32_t sides = 0;
+    /// A lane without a child that holds something, or names a child the node does not have.
+    uint32_t empty_lanes = 0;
+    /// A ray that enters a child's bounds and not its packed ones.
+    uint32_t lost_rays = 0;
+    /// The rays that enter a child's bounds.
+    uint32_t rays = 0;
+};
+
+void check_packed_lane(const raytracing::gpu_tree& tree, const packed_node& node, uint32_t lane, packing_faults& faults)
+{
+    const box_sides packed = get_packed_sides(node, lane);
+    const std::array<packed_axis, 3> axes = get_packed_axes(node);
+    for(size_t axis = 0; axis < packed.size(); ++axis)
+    {
+        const double low = tree.node_bounds[axis * 2][int(lane)];
+        const double high = tree.node_bounds[axis * 2 + 1][int(lane)];
+        const double step = axes[axis].step;
+        const bool holds = packed[axis].low <= low && packed[axis].high >= high;
+        const bool is_tight = packed[axis].low >= low - 1.001 * step && packed[axis].high <= high + 1.001 * step;
+        faults.sides += holds && is_tight ? 0u : 1u;
+    }
+    faults.sides += node.children[lane] == tree.node_children[lane] ? 0u : 1u;
+}
+
+/// A point on an edge of the bounds of child @p lane of the one node of @p tree: a ray through it grazes them, so rounding
+/// alone decides whether it enters.
+auto pick_edge_point(std::mt19937& random, const raytracing::gpu_tree& tree, uint32_t lane) -> math::vec3
+{
+    std::uniform_real_distribution<float> share(0.0f, 1.0f);
+    const auto edge_axis = int(random() % 3);
+    math::vec3 point;
+    for(int axis = 0; axis < 3; ++axis)
+    {
+        const float low = tree.node_bounds[size_t(axis) * 2][int(lane)];
+        const float high = tree.node_bounds[size_t(axis) * 2 + 1][int(lane)];
+        const float side = random() % 2 == 0 ? low : high;
+        point[axis] = axis == edge_axis ? math::mix(low, high, share(random)) : side;
+    }
+    return point;
+}
+
+/// Sends rays from @p distance away through the children of the one node of @p tree, most of them along their edges.
+void check_packed_rays(std::mt19937& random, const raytracing::gpu_tree& tree, const packed_node& node, uint32_t children,
+                       const math::vec3& center, float size, float distance, const box_widening& widening, packing_faults& faults)
+{
+    std::uniform_real_distribution<float> place(-1.0f, 1.0f);
+    for(uint32_t i = 0; i < 400; ++i)
+    {
+        math::vec3 away(place(random), place(random), place(random));
+        if(random() % 4 == 0)
+        {
+            away[int(random() % 3)] = 0.0f;
+        }
+        const math::vec3 target = i % 8 == 0
+                                      ? center + math::vec3(place(random), place(random), place(random)) * size
+                                      : pick_edge_point(random, tree, uint32_t(random() % children));
+        const math::vec3 origin = target + away * distance;
+        const math::vec3 direction = target - origin;
+        const test_ray exact{math::dvec3(origin), math::dvec3(direction)};
+        for(uint32_t lane = 0; lane < children; ++lane)
+        {
+            box_sides sides;
+            for(size_t axis = 0; axis < sides.size(); ++axis)
+            {
+                sides[axis] = {tree.node_bounds[axis * 2][int(lane)], tree.node_bounds[axis * 2 + 1][int(lane)]};
+            }
+            if(enters_sides(sides, exact, std::numeric_limits<double>::infinity(), 0.0))
+            {
+                ++faults.rays;
+                faults.lost_rays += enters_as_shader(node, lane, origin, direction, widening) ? 0u : 1u;
+            }
+        }
+    }
+}
+
+void test_packed_nodes_hold_their_children()
+{
+    std::printf("test_packed_nodes_hold_their_children\n");
+#if defined(ENGINE_DATA_DIR)
+    const std::string shader = read_tracing_shader("rt_world_triangles.sh");
+    const box_widening widening{get_float_define(shader, "RT_GRID_SLACK"), get_float_define(shader, "RT_BOX_EXIT_WIDENING")};
+    check(widening.slack > 0.0f && widening.exit > 1.0f, "the shader says how it widens a node's sides");
+    std::mt19937 random(41u);
+    std::uniform_real_distribution<float> place(-1.0f, 1.0f);
+    packing_faults faults;
+    for(const float size : {1e-3f, 1.0f, 300.0f})
+    {
+        for(const float offset : {0.0f, 1.0f, 5000.0f})
+        {
+            for(const float distance : {0.01f, 1.0f, 100.0f, 50000.0f})
+            {
+                for(uint32_t children = 1; children <= raytracing::gpu_tree::lanes; ++children)
+                {
+                    const math::vec3 center = math::vec3(place(random), place(random), place(random)) * offset;
+                    const raytracing::gpu_tree tree = make_node_tree(random, children, center, size);
+                    std::vector<triangle_row> rows(triangle_rows::node);
+                    write_tree_nodes(rows, 0, tree);
+                    const packed_node node = load_node(rows.data());
+                    for(uint32_t lane = 0; lane < children; ++lane)
+                    {
+                        check_packed_lane(tree, node, lane, faults);
+                    }
+                    for(uint32_t lane = children; lane < raytracing::gpu_tree::lanes; ++lane)
+                    {
+                        const std::array<packed_axis, 3> axes = get_packed_axes(node);
+                        const bool is_empty = std::all_of(axes.begin(),
+                                                          axes.end(),
+                                                          [&](const packed_axis& axis)
+                                                          {
+                                                              return packed_axis::get_steps(axis.low, lane) >
+                                                                     packed_axis::get_steps(axis.high, lane);
+                                                          });
+                        faults.empty_lanes += is_empty && node.children[lane] == tree.node_children[0] ? 0u : 1u;
+                    }
+                    check_packed_rays(random, tree, node, children, center, size, distance, widening, faults);
+                }
+            }
+        }
+    }
+    check_eq(faults.sides, 0u, "packed sides lie outside a child's bounds, by less than a step");
+    check_eq(faults.empty_lanes, 0u, "a lane without a child holds nothing and stands for the first child");
+    check(faults.rays > 1000, "the rays meaningfully enter children");
+    check_eq(faults.lost_rays, 0u, "a ray that enters a child's bounds enters its packed ones");
+#endif
+}
+
+/// The room a walk of the subtree at @p node needs, whatever order it takes a node's children in: the shader opens a node
+/// only with room for all of its lanes but one, whether they hold a child or not.
+auto get_stack_need(const raytracing::gpu_tree& tree, uint32_t node = 0) -> uint32_t
+{
+    using raytracing::gpu_tree;
+    uint32_t deepest = 0;
+    for(uint32_t lane = 0; lane < gpu_tree::lanes; ++lane)
+    {
+        const uint32_t child = tree.node_children[node * gpu_tree::lanes + lane];
+        if(child != gpu_tree::empty_child && gpu_tree::get_leaf_blocks(child) == 0)
+        {
+            deepest = std::max(deepest, get_stack_need(tree, gpu_tree::get_child_index(child)));
+        }
+    }
+    return gpu_tree::lanes - 1u + deepest;
+}
+
+/// The shader's one stack holds a walk down the instance tree and on down a mesh's, for layouts that make both deep: sizes
+/// and distances that shrink over six orders of magnitude, about what float positions tell apart.
+void test_deep_trees_fit_the_stack()
+{
+    std::printf("test_deep_trees_fit_the_stack\n");
+    std::mt19937 random(41u);
+    std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
+    constexpr uint32_t count = 30000;
+    std::vector<math::bbox> shrinking;
+    std::vector<math::bbox> same;
+    std::vector<math::vec3> positions;
+    std::vector<uint32_t> indices;
+    for(uint32_t i = 0; i < count; ++i)
+    {
+        // Each nearer the origin than the one before: a split by cost cuts off a few of the largest at a time.
+        const float scale = std::pow(10.0f, -6.0f * float(i) / float(count));
+        const math::vec3 center = scale * math::vec3(100.0f, 60.0f * unit(random), 60.0f * unit(random));
+        shrinking.emplace_back(center - math::vec3(scale), center + math::vec3(scale));
+        same.emplace_back(math::vec3(-1.0f), math::vec3(1.0f));
+        for(uint32_t corner = 0; corner < 3; ++corner)
+        {
+            indices.push_back(uint32_t(positions.size()));
+            positions.push_back(center + scale * math::vec3(unit(random), unit(random), unit(random)));
+        }
+    }
+    raytracing::triangle_scene scene;
+    raytracing::gpu_tree of_triangles;
+    check(scene.build(positions, indices, raytracing::backend::native) && scene.export_gpu_tree(of_triangles),
+          "the triangles' tree builds");
+    const uint32_t instances = std::max(get_stack_need(raytracing::build_gpu_box_tree(shrinking)),
+                                        get_stack_need(raytracing::build_gpu_box_tree(same)));
+    const uint32_t triangles = get_stack_need(of_triangles);
+    std::printf("  %u entries down the instances, %u down the triangles\n", instances, triangles);
+    // One entry more marks where the walk leaves the instance.
+    const uint32_t stack_size = get_define(read_tracing_shader("rt_world_triangles.sh"), "RT_STACK_SIZE");
+    check(instances + 1u + triangles <= stack_size, "the deepest walk fits the shader's stack");
+}
+
 void test_shader_layout_matches()
 {
     std::printf("test_shader_layout_matches\n");
 #if defined(ENGINE_DATA_DIR)
     const std::string triangles = read_tracing_shader("rt_world_triangles.sh");
     check_eq(get_define(triangles, "RT_NODE_ROWS"), triangle_rows::node, "RT_NODE_ROWS");
-    check_eq(get_define(triangles, "RT_NODE_CHILDREN_ROW"), raytracing::gpu_tree::bounds_rows, "RT_NODE_CHILDREN_ROW");
+    check_eq(get_define(triangles, "RT_NODE_CHILDREN_ROW"), uint32_t(packed_node_children_row), "RT_NODE_CHILDREN_ROW");
+    check_eq(get_define(triangles, "RT_NODE_PUSHES"), raytracing::gpu_tree::lanes - 1u, "RT_NODE_PUSHES");
     check_eq(get_define(triangles, "RT_BLOCK_ROWS"), triangle_rows::block, "RT_BLOCK_ROWS");
     check_eq(get_define(triangles, "RT_BLOCK_TRIANGLES_ROW"), raytracing::gpu_tree::corner_rows, "RT_BLOCK_TRIANGLES_ROW");
     check_eq(get_define(triangles, "RT_INSTANCE_ROWS"), triangle_rows::instance, "RT_INSTANCE_ROWS");
@@ -1547,6 +1856,8 @@ void run_world_triangles_suite(rtti::context& ctx)
     (void)ctx;
     RUN_CASE(test_packed_rows_find_the_placed_triangles());
     RUN_CASE(test_empty_scene_rows());
+    RUN_CASE(test_packed_nodes_hold_their_children());
+    RUN_CASE(test_deep_trees_fit_the_stack());
     RUN_CASE(test_shader_layout_matches());
     RUN_CASE(test_mesh_lods_are_packed());
     RUN_CASE(test_skinned_mesh_packs_nothing());
