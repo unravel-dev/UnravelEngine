@@ -22,9 +22,9 @@ jobs:
         # - { os: "macos-12", xcode: "14.0", arch: "x64" }
         # - { os: "macos-12", xcode: "14.1", arch: "x64" }
         # - { os: "macos-12", xcode: "14.2", arch: "x64" }
-        # The macos-14 and macos-15 runners are Apple silicon, and the build takes the runner's architecture.
-        - { os: "macos-14", xcode: "16.2", arch: "arm64" }
+        # The macos-15 and macos-26 runners are Apple silicon, and the build takes the runner's architecture.
         - { os: "macos-15", xcode: "16.3", arch: "arm64" }
+        - { os: "macos-26", xcode: "26.6", arch: "arm64" }
     #name: "xcode-${{matrix.config.xcode}}"
     steps:
     - name: Setup
