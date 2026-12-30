@@ -24,6 +24,7 @@
  *     its manifest as they were and no temp file behind;
  *   - every .eshader the engine and the editor ship compiles on every such renderer, and no two of a file's
  *     variants are the same binary on all of them: a define that changes nothing is what a mistyped one looks like;
+ *   - with --committed-shaders, every .eshader they ship has its compiled files and manifests in the repository;
  *   - every engine shader compiles to WGSL within the limits every WebGPU device grants (invocations per workgroup
  *     and along each axis, storage textures per stage); the global illumination's, which runs only on devices with
  *     texture-formats-tier2, within the workgroup limits and the storage textures its feature requirements declare,
@@ -1247,9 +1248,14 @@ constexpr std::array COMMITTED_RENDERERS = {bgfx::RendererType::Direct3D11,
                                             bgfx::RendererType::Vulkan};
 
 /// A shader without compiled files in the repository compiles on the first start of every fresh checkout and package.
+/// Asked for by an option, since only Windows can compile them all: a shader changed elsewhere misses some until then.
 void test_shipped_shaders_have_compiled_files()
 {
     std::printf("test_shipped_shaders_have_compiled_files\n");
+    if(!unravel::tests::wants("committed-shaders"))
+    {
+        skip("The compiled shaders in the repository are checked with --committed-shaders.");
+    }
     std::size_t source_count = 0;
     for(const auto& folder : get_shipped_data_folders())
     {

@@ -33,6 +33,7 @@ build/<Config>/bin/unravel-tests --suite "fs mirror"    # suites whose name cont
 | `--no-tools` | without the checks that run shaderc or texturec: the graph and shader checks in seconds |
 | `--bench`, `--bench-only` | the benchmarks of `ecs serialization`, `dynamic geometry`, `fs watcher`, `transform math`, `transform parity` and `navigation bench`; `mesh shapes` compiles every shape |
 | `--network` | also the checks that reach the internet (`update check`, `sample catalog`) |
+| `--committed-shaders` | `eshader files` also checks that the repository holds every shipped shader's compiled files |
 | `--single-threaded` | the engine's own option: everything runs on the main thread, as in the browser |
 
 - One suite, or `--jobs 1`, runs in this process and prints as it goes. More than one runs in
@@ -72,7 +73,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 
 | Suite | Covers |
 |-------|--------|
-| `eshader files` | the `.eshader` parser and its errors, variants, compiled files from packs, every shipped shader on every renderer and its compiled files in the repository |
+| `eshader files` | the `.eshader` parser and its errors, variants, compiled files from packs, every shipped shader on every renderer; with `--committed-shaders`, its compiled files in the repository |
 | `render feature shaders` | the feature requirement table against the committed compiled compute shaders |
 | `render feature support` | which rendering features a device runs, from its capabilities |
 | `feature limits` | project feature limits and render scale (`pipeline::apply_feature_limits`) |
