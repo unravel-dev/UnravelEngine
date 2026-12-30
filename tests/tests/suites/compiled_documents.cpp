@@ -8,7 +8,8 @@
  *   - a changed source, or a changed .meta, writes both again;
  *   - a source that is not a JSON document fails and leaves the compiled file as it was;
  *   - a source in a new folder compiles before anything else has made the folder of its compiled file;
- *   - a UI document or style sheet that cannot be read fails and leaves the compiled file as it was.
+ *   - a UI document or style sheet that cannot be read fails and leaves the compiled file as it was;
+ *   - the compiled file of a .meta file has the source's name and the renderer's extension, for every renderer.
  *
  * Every run writes into a fresh folder under app:/compiled_documents and nothing is deleted.
  */
@@ -22,6 +23,7 @@
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/ui/style_sheet.h>
 #include <engine/ui/ui_tree.h>
+#include <graphics/graphics.h>
 #include <serialization/document_convert.h>
 #include <uuid/generate_uuid.h>
 
@@ -223,11 +225,32 @@ void test_unreadable_text_keeps_compiled_file(asset_manager& am, const fs::path&
     check(compile_source<T>(am, source), "an empty source compiles");
 }
 
+void test_meta_tag_is_removed_from_names()
+{
+    const auto check_name = [](const fs::path& name, const fs::path& expected)
+    {
+        const auto result = asset_compiler::remove_meta_tag(name);
+        check(result == expected, name.generic_string() + " names " + expected.generic_string() + ", got " + result.generic_string());
+    };
+    for(int type = bgfx::RendererType::Noop + 1; type < bgfx::RendererType::Count; ++type)
+    {
+        const auto& extension = gfx::get_renderer_filename_extension(bgfx::RendererType::Enum(type));
+        check_name("shaders/vs_rock.eshader.meta.asset" + extension, "shaders/vs_rock.eshader.asset" + extension);
+        check_name("shaders/vs_rock.eshader.asset" + extension, "shaders/vs_rock.eshader.asset" + extension);
+    }
+    check_name("rock.png.meta", "rock.png");
+    check_name("rock.png.meta.asset", "rock.png.asset");
+    check_name("game.meta.old/rock.png.meta.asset", "game.meta.old/rock.png.asset");
+    check_name("rock.meta.png.meta.asset", "rock.meta.png.asset");
+    check_name("rock.metadata.png.meta.asset", "rock.metadata.png.asset");
+}
+
 void run_compiled_documents_suite(rtti::context& ctx)
 {
     auto& am = ctx.get_cached<asset_manager>();
     const auto run_root = get_run_root();
     std::printf("scratch folder %s\n", run_root.string().c_str());
+    RUN_CASE(test_meta_tag_is_removed_from_names());
     RUN_CASE(test_compile_writes_document_and_manifest<prefab>(am, run_root, "written.pfb"));
     RUN_CASE(test_compile_writes_document_and_manifest<scene_prefab>(am, run_root, "written.spfb"));
     RUN_CASE(test_unchanged_source_leaves_files_alone<prefab>(am, run_root, "unchanged.pfb"));

@@ -113,6 +113,22 @@ auto get_manifest_path(const fs::path& compiled_asset_path) -> fs::path
     return compiled_asset_path.string() + ".manifest";
 }
 
+auto remove_meta_tag(const fs::path& path) -> fs::path
+{
+    const auto tag = fs::path(ex::get_meta_format()).native();
+    auto name = path.filename().native();
+    // The last one is the .meta file's own. The ".metal" of a compiled shader only starts like it.
+    for(auto pos = name.rfind(tag); pos != fs::path::string_type::npos && pos > 0; pos = name.rfind(tag, pos - 1))
+    {
+        const auto end = pos + tag.size();
+        if(end == name.size() || name[end] == '.')
+        {
+            return path.parent_path() / name.erase(pos, tag.size());
+        }
+    }
+    return path;
+}
+
 auto save_manifest(const fs::path& manifest_path, const asset_manifest& manifest) -> bool
 {
     try

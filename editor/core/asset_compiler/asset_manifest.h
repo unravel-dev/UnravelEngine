@@ -60,6 +60,10 @@ struct asset_manifest
 /// Generate manifest file path from compiled asset path
 auto get_manifest_path(const fs::path& compiled_asset_path) -> fs::path;
 
+/// The compiled asset a path built from a .meta file's name stands for: "rock.eshader.meta.asset.metal" is
+/// "rock.eshader.asset.metal". Only a whole ".meta" of the file name goes; any other path comes back as it is.
+auto remove_meta_tag(const fs::path& path) -> fs::path;
+
 /// Save manifest to file
 auto save_manifest(const fs::path& manifest_path, const asset_manifest& manifest) -> bool;
 

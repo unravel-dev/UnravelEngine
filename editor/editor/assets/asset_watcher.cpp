@@ -210,10 +210,7 @@ auto has_depencency(const fs::path& file, const fs::path& dep_to_check) -> bool
     return false;
 }
 
-auto remove_meta_tag(const fs::path& synced_path) -> fs::path
-{
-    return fs::replace(synced_path, ".meta", "");
-}
+using asset_compiler::remove_meta_tag;
 
 auto remove_meta_tag(const std::vector<fs::path>& synced_paths) -> std::vector<fs::path>
 {

@@ -13,7 +13,8 @@ runtime folder lacks, and checks that:
 
 Output: <bin>/test_results/visual/editor_start/ holds report.txt, scene.png (with the meshes | without them),
 screen.png (the whole screen, macOS only) and the editor's logs, and for an editor that did not answer on macOS
-the stacks of its threads. Exit code 0 when every check passes, 1 when one fails, 2 when the test could not run.
+the stacks of its threads. An editor that cannot start stays on its failure page: the check reads that from its
+output and ends at once. Exit code 0 when every check passes, 1 when one fails, 2 when the test could not run.
 """
 
 import argparse
@@ -33,6 +34,12 @@ PROGRAMS = ["unravel-editor", "unravel-player", "shaderc", "texturec"]
 # Where macOS keeps the libraries every Mac has.
 SYSTEM_LIBRARY_FOLDERS = ("/usr/lib/", "/System/")
 LOG_FILES = ["Log.txt", "CrashLog.txt"]
+EDITOR_OUTPUT_FILE = "editor_output.txt"
+# How the editor's log marks the failure that ends a start, and what else tells about it.
+START_FAILURE_LEVEL = "[critical]"
+ERROR_LEVELS = ("[error]", START_FAILURE_LEVEL)
+MOST_ERROR_LINES = 20
+PROGRESS_SECONDS = 30
 # bgfx's renderer that draws nothing, which it falls back to when no other starts.
 NO_BACKEND = "Noop"
 # A start without compiled shaders compiles all of them, on three cores on GitHub's Macs.
@@ -99,9 +106,31 @@ def check_libraries(report: Report, bin_dir: Path) -> None:
         report.check(not foreign, "%s loads only libraries every Mac has%s" % (program, ": " + ", ".join(foreign) if foreign else ""))
 
 
-def retry(editor: vc.Editor, timeout: float, action):
+class StartWatch:
+    """Follows the output of an editor that starts: ends the wait when its start failed, and tells now and then
+    what it does."""
+
+    def __init__(self, report: Report, output_file: Path):
+        self.report = report
+        self.output_file = output_file
+        self.started = time.time()
+        self.next_progress = self.started + PROGRESS_SECONDS
+
+    def __call__(self) -> None:
+        lines = self.output_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        if any(START_FAILURE_LEVEL in line for line in lines):
+            for line in [line for line in lines if any(level in line for level in ERROR_LEVELS)][:MOST_ERROR_LINES]:
+                self.report.note("      %s" % line[:500])
+            raise vc.VisualTestError("the editor could not start")
+        if time.time() >= self.next_progress and lines:
+            self.next_progress += PROGRESS_SECONDS
+            self.report.note("      starting for %.0f s, last: %s" % (time.time() - self.started, lines[-1][:200]))
+
+
+def retry(editor: vc.Editor, timeout: float, action, on_wait=None):
     """The action's result. Runs it again while it fails and the editor lives, for up to timeout seconds: a tool
-    answers with an error while the editor compiles shaders or builds pipelines."""
+    answers with an error while the editor compiles shaders or builds pipelines. on_wait runs between the tries,
+    and ends them by raising."""
     deadline = time.time() + timeout
     while True:
         try:
@@ -111,6 +140,8 @@ def retry(editor: vc.Editor, timeout: float, action):
                 raise vc.VisualTestError("the editor ended with code %d" % editor.process.returncode)
             if time.time() > deadline:
                 raise vc.VisualTestError("still failing after %d s: %s" % (timeout, error))
+        if on_wait is not None:
+            on_wait()
         time.sleep(RETRY_SECONDS)
 
 
@@ -184,9 +215,10 @@ def copy_logs(bin_dir: Path, output: Path, started: float) -> None:
 
 def check_editor(report: Report, editor: vc.Editor, output: Path, wanted_backend: str) -> None:
     started = time.time()
-    editor.start(START_TIMEOUT_SECONDS)
+    watch = StartWatch(report, output / EDITOR_OUTPUT_FILE)
+    editor.start(START_TIMEOUT_SECONDS, watch)
     # The server answers before the main thread, which still compiles.
-    status = retry(editor, START_TIMEOUT_SECONDS - (time.time() - started), lambda: editor.call("editor_get_status"))
+    status = retry(editor, START_TIMEOUT_SECONDS - (time.time() - started), lambda: editor.call("editor_get_status"), watch)
     report.check(True, "the editor opened a new project after %.0f s" % (time.time() - started))
     check_graphics(report, status.get("graphics", {}), wanted_backend)
     check_scene(report, editor, output)
@@ -206,12 +238,13 @@ def run(arguments) -> int:
     if IS_MACOS:
         check_libraries(report, bin_dir)
     extra = ["--renderer", arguments.renderer] if arguments.renderer else []
-    editor = vc.Editor(bin_dir, project, arguments.port, output / "editor_output.txt", extra)
+    editor = vc.Editor(bin_dir, project, arguments.port, output / EDITOR_OUTPUT_FILE, extra)
     started = time.time()
     try:
         check_editor(report, editor, output, arguments.backend)
     except vc.VisualTestError as error:
         report.check(False, str(error))
+        take_screen_picture(report, output)
         write_stacks(report, editor, output)
     finally:
         editor.stop()

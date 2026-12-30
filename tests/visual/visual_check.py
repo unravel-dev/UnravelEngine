@@ -226,7 +226,9 @@ class Editor:
         self.stop()
         return False
 
-    def start(self, timeout: float = 300.0) -> None:
+    def start(self, timeout: float = 300.0, on_wait=None) -> None:
+        """Starts the editor and waits until its server answers. on_wait runs about once a second meanwhile, and
+        ends the wait by raising."""
         executable = self.bin_dir / EDITOR_EXECUTABLE
         if not executable.exists():
             raise VisualTestError("no editor at %s; build the editor target first" % executable)
@@ -246,6 +248,8 @@ class Editor:
                 raise VisualTestError("the editor ended with code %d before it answered; its output: %s" % (self.process.returncode, self.log_path))
             if time.time() > deadline:
                 raise VisualTestError("the editor did not answer on port %d within %d s" % (self.port, timeout))
+            if on_wait is not None:
+                on_wait()
             time.sleep(1)
 
     def stop(self) -> None:
