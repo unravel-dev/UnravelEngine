@@ -177,3 +177,9 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 add_subdirectory( assimp )
+
+if(APPLE)
+    # zlib's zutil.h takes TARGET_OS_MAC, which newer Xcode compilers define on their own, for classic Mac OS and
+    # defines fdopen as NULL, which breaks the declaration in stdio.h. It leaves an fdopen that is already defined.
+    target_compile_definitions(zlibstatic PRIVATE fdopen=fdopen)
+endif()
