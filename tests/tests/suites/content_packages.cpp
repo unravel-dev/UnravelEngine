@@ -715,30 +715,45 @@ void make_dependent_project(const fs::path& project, const std::vector<package_d
     install_script_package(project, "com.tests.base", "1.4.0", base_uid);
 }
 
-/// Builds the editor's C# API, which the check of editor scripts is built against, into an editor folder of the suite's.
-void build_editor_api(const fs::path& folder)
+/// Builds the C# API library `name` from the scripts under `scripts`, against the libraries it uses.
+void build_script_api(const std::string& name, const fs::path& scripts)
 {
-    fs::add_path_protocol("editor", folder / "editor");
-    const auto library = fs::resolve_protocol(script_system::get_lib_compiled_key(asset_compiler::EDITOR_SCRIPT_LIBRARY));
+    const auto library = fs::resolve_protocol(script_system::get_lib_compiled_key(name));
     fs::error_code ec;
     fs::create_directories(library.parent_path(), ec);
     asset_compiler::script_build build;
-    for(fs::recursive_directory_iterator it(fs::path(EDITOR_DATA_DIR) / "data/scripts", ec), end; !ec && it != end; it.increment(ec))
+    for(fs::recursive_directory_iterator it(scripts, ec), end; !ec && it != end; it.increment(ec))
     {
         if(it->path().extension() == ".cs")
         {
             build.files.push_back(it->path());
         }
     }
-    build.references = {fs::resolve_protocol(script_system::get_lib_compiled_key("engine"))};
+    for(const auto& reference : script_system::get_library_references(name))
+    {
+        build.references.push_back(fs::resolve_protocol(script_system::get_lib_compiled_key(reference)));
+    }
     build.output = library;
     const auto result = asset_compiler::build_script_files(build);
-    check(result.succeeded, "the editor's API builds (" + (result.errors.empty() ? std::string{} : result.errors.front().msg) + ")");
+    check(result.succeeded,
+          "the C# API of the " + name + " library builds (" + (result.errors.empty() ? std::string{} : result.errors.front().msg) + ")");
+}
+
+/// Builds the engine's and the editor's C# API, which the scripts of packages are checked against, into folders of the
+/// suite's: the runtime folder holds the engine's only once an editor ran from it.
+void build_script_apis(const fs::path& folder)
+{
+    fs::error_code ec;
+    fs::create_directories(folder / "engine", ec);
+    fs::create_directories(folder / "editor", ec);
+    fs::add_path_protocol("engine", folder / "engine");
+    fs::add_path_protocol("editor", folder / "editor");
+    build_script_api("engine", fs::path(ENGINE_DATA_DIR) / "data/scripts");
+    build_script_api(asset_compiler::EDITOR_SCRIPT_LIBRARY, fs::path(EDITOR_DATA_DIR) / "data/scripts");
 }
 
 void test_dependencies(const fs::path& folder)
 {
-    build_editor_api(folder);
     const auto project = folder / "dependent";
     make_dependent_project(project, {{"com.tests.base", "^1.4.0"}});
     auto plan = plan_export(make_export_source(project), "app:/data/Kit");
@@ -1625,6 +1640,8 @@ void run_content_packages_suite(rtti::context& ctx)
     fs::create_directories(target_project / "data", ec);
     test_trash trash;
     trash.root = folder / "trash";
+    const auto engine_data = fs::resolve_protocol("engine:/");
+    build_script_apis(folder);
     RUN_CASE(test_versions());
     RUN_CASE(test_paths());
     RUN_CASE(test_export(source_project, folder, ids));
@@ -1652,6 +1669,7 @@ void run_content_packages_suite(rtti::context& ctx)
     RUN_CASE(test_registry_error(folder / "kit-1.0.0.unravelpkg", folder, trash));
     RUN_CASE(test_unsafe_manifest(folder));
     RUN_CASE(test_removal(target_project, trash));
+    fs::add_path_protocol("engine", engine_data);
     fs::remove_all(folder, ec);
 }
 
