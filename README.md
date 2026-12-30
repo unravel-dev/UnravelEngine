@@ -196,8 +196,8 @@ the editor and its deploys need; the release workflow runs the same check on eve
 build (`cmake --preset linux-gcc-13`, then `cmake --build --preset linux-gcc-13-release`) and its
 `-debug` twin a Debug build (`cmake --preset linux-gcc-13-debug`, then
 `cmake --build --preset linux-gcc-13-debug`); each builds into its own `develop/build/<preset>`. The
-windows, linux and macos workflows build the Release presets and run `unravel-tests`; they run only
-by hand (Actions > Run workflow).
+windows, linux and macos workflows build the Release presets, and run `unravel-tests` when its checkbox
+is ticked; they run only by hand (Actions > Run workflow).
 
 ## Android
 

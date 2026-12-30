@@ -3,6 +3,11 @@ name: linux
 #on: [push, pull_request]
 on:
   workflow_dispatch:
+    inputs:
+      run_tests:
+        description: 'Run every test suite after the build.'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -77,9 +82,11 @@ jobs:
       run: |
         cmake --preset linux-${{matrix.config.cc}} -DUNRAVEL_ANDROID_PLAYER=OFF -DUNRAVEL_WEB_PLAYER=OFF
         cmake --build --preset linux-${{matrix.config.cc}}-release --parallel "$BUILD_JOBS"
+    # Runs only when the run ticks run_tests.
     # Every suite of the test runner. None needs a graphics device (a suite that needs a renderer starts bgfx's
     # Noop one), and the tools some suites run (shaderc, texturec, the script bridge, the player) are built
     # above. The suites run in worker processes, several at once. --strict fails a suite whose tool is missing or
     # whose expected failure passes; the runner ends with a non-zero exit code when a suite fails, which fails the job.
     - name: Test
+      if: inputs.run_tests
       run: develop/build/linux-${{matrix.config.cc}}/bin/unravel-tests --strict

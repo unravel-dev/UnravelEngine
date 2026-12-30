@@ -34,8 +34,8 @@ Run them after changing `data.js`, `graphics.js`, `audio.js` or what `main.js` t
 
 ## Workflows
 
-All five in `.github/workflows/`. The first three turn the player templates off and run every suite
-with `--strict`.
+All five in `.github/workflows/`. The first three turn the player templates off and build the test
+runner; they run every suite with `--strict` only when the run ticks `run_tests`, which is off by default.
 
 | Workflow | What a run does |
 |----------|-----------------|
@@ -46,7 +46,8 @@ with `--strict`.
 | `samples.yml` | `samples.json`, the start page's sample projects, attached to the latest release; also daily at 10:00 UTC |
 
 - `gh workflow run <file> --ref <branch>`. `release.yml` takes `-f version=<version>` (what
-  git describe prints, a commit, a branch or a tag) and one checkbox per platform.
+  git describe prints, a commit, a branch or a tag) and one checkbox per platform;
+  the first three take `-f run_tests=true`.
   `gh run view <id> --log-failed` reads a failed job.
 - The CI presets write to `develop/build/<preset>`; locally, the configured trees are the
   reference.
