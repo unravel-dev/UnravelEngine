@@ -9,7 +9,11 @@ This folder holds the sources and configs for the two API reference sites:
 
 `engine-mainpage.md` is the landing page of the C++ site. `index.md`, `toc.yml`
 and `markdown/` are the landing page and guides of the Scripting site; docfx
-builds only those files and the API pages it generates into `api/`.
+builds only those files and the API pages it generates into `api/`. `images/` holds
+the pictures of the pages, and `template/public/` what the site changes in docfx's
+modern template: `main.css` (the landing page's layout) and `main.js` (the icons in
+the navigation bar). The logo and the page icon are the editor's own files, copied
+from where `docfx.json` names them.
 
 docfx reads the C# API from the two projects in `scripting/`, one for each script
 library: `engine-script.csproj` for game scripts and `editor-script.csproj` for

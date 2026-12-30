@@ -31,16 +31,33 @@
         "files": [
           "images/**"
         ]
+      },
+      {
+        "src": "../editor_data/data/icons",
+        "files": [
+          "unravel_logo.png"
+        ],
+        "dest": "images"
+      },
+      {
+        "src": "../rc",
+        "files": [
+          "UnravelEngine.ico"
+        ],
+        "dest": "images"
       }
     ],
     "output": "_site",
     "template": [
       "default",
-      "modern"
+      "modern",
+      "template"
     ],
     "globalMetadata": {
       "_appName": "Unravel Engine Scripting API",
       "_appTitle": "Unravel Engine Scripting API",
+      "_appLogoPath": "images/unravel_logo.png",
+      "_appFaviconPath": "images/UnravelEngine.ico",
       "_enableSearch": true,
       "pdf": false
     }

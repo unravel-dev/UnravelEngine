@@ -1,0 +1,202 @@
+/* Loaded on every page, after docfx's own style sheet. The colors are docfx's, so both themes work. */
+
+#logo {
+  width: 36px;
+  height: 36px;
+  margin-right: 0.6rem;
+}
+
+/* The landing page (docs/index.md). Its text is Markdown; the home-* blocks around it are laid out here. */
+
+.home-hero {
+  display: grid;
+  gap: 2.5rem;
+  align-items: center;
+  padding: 1.5rem 0 3.5rem;
+}
+
+.home-hero h1 {
+  font-size: clamp(2.2rem, 1.4rem + 2.4vw, 3.6rem);
+  font-weight: 650;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  margin: 0 0 1.25rem;
+  text-wrap: balance;
+}
+
+.home-hero h1 + p {
+  max-width: 34rem;
+  font-size: 1.2rem;
+  color: var(--bs-secondary-color);
+}
+
+.home-hero img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 8px;
+}
+
+.home-actions p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 1.75rem 0 0;
+}
+
+.home-actions a {
+  padding: 0.6rem 1.2rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 6px;
+  color: var(--bs-body-color);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.home-actions a:hover {
+  border-color: var(--bs-body-color);
+}
+
+.home-actions a:first-child {
+  border-color: var(--bs-body-color);
+  background: var(--bs-body-color);
+  color: var(--bs-body-bg);
+}
+
+.home-actions a:first-child:hover {
+  opacity: 0.88;
+}
+
+.home-section {
+  padding: 2.75rem 0;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.home-section h2 {
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 600;
+}
+
+.home-section h2 + p {
+  max-width: 46rem;
+  margin: 0.5rem 0 0;
+  text-wrap: pretty;
+  color: var(--bs-secondary-color);
+}
+
+.home-section h3 {
+  margin: 0 0 0.4rem;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.home-section h3 a,
+.home-section li a {
+  text-decoration: none;
+}
+
+.home-section h3 a:hover,
+.home-section li a:hover {
+  text-decoration: underline;
+}
+
+.home-example,
+.home-cards,
+.home-topics {
+  margin-top: 1.75rem;
+}
+
+.home-example {
+  display: grid;
+  gap: 2rem 3rem;
+  align-items: start;
+}
+
+.home-example > * {
+  min-width: 0;
+}
+
+.home-example pre {
+  margin: 0;
+}
+
+.home-example h3 + p {
+  margin-bottom: 1.5rem;
+  color: var(--bs-secondary-color);
+}
+
+.home-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15.5rem), 1fr));
+  gap: 1rem;
+}
+
+.home-cards > div {
+  position: relative;
+  padding: 1.25rem 1.35rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 8px;
+  background: var(--bs-tertiary-bg);
+}
+
+.home-cards > div:hover,
+.home-cards > div:focus-within {
+  border-color: var(--bs-link-color);
+}
+
+.home-cards p {
+  margin: 0;
+  color: var(--bs-secondary-color);
+}
+
+/* The whole card is its heading's link. */
+.home-cards h3 a:first-child::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.home-topics {
+  display: grid;
+  gap: 2rem 2.5rem;
+}
+
+.home-topics ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-topics li {
+  padding: 0.12rem 0;
+}
+
+/* Twelve topics: every column count here leaves no row part empty. */
+@media (min-width: 576px) {
+  .home-topics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 768px) {
+  .home-topics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 992px) {
+  .home-topics {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .home-hero {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: 3.5rem;
+  }
+
+  .home-example {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+}
