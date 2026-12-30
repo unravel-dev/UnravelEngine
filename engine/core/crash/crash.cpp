@@ -30,9 +30,6 @@
 #else
 #include <fcntl.h>
 #include <unistd.h>
-#if defined(SA_SIGINFO)
-#include <ucontext.h>
-#endif
 #endif
 
 namespace unravel::crash
