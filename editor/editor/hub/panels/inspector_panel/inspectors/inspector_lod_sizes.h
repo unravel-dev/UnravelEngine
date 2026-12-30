@@ -2,6 +2,7 @@
 #include "inspectors.h"
 
 #include <engine/assets/asset_handle.h>
+#include <engine/rendering/lod_screen_sizes.h>
 
 #include <string>
 #include <vector>
@@ -29,10 +30,11 @@ struct lod_size_step
 
 /**
  * @brief The levels of detail of @p lods (one mesh with the levels its import made, or a mesh per level), as they take
- * over by @p own_sizes. Empty until the first mesh is loaded.
+ * over by @p own_sizes and @p unseen_sizes (get_lod_screen_size). Empty until the first mesh is loaded.
  */
-auto make_lod_level_steps(const std::vector<float>& own_sizes, const std::vector<asset_handle<mesh>>& lods)
-    -> std::vector<lod_size_step>;
+auto make_lod_level_steps(const std::vector<float>& own_sizes,
+                          const lod_unseen_sizes& unseen_sizes,
+                          const std::vector<asset_handle<mesh>>& lods) -> std::vector<lod_size_step>;
 
 /// The step below an object's Cull Screen Size, @p cull_screen_size, where it is hidden.
 auto make_hidden_lod_step(float cull_screen_size) -> lod_size_step;

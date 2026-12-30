@@ -41,14 +41,14 @@ runner; they run every suite with `--strict` only when the run ticks `run_tests`
 |----------|-----------------|
 | `windows.yml` | MSVC 2022 and clang GNU-driver legs |
 | `linux.yml` | Ubuntu 22.04 and 24.04, GCC and clang legs |
-| `macos.yml` | Apple silicon runners |
+| `macos.yml` | Apple silicon runners; with `start_editor` ticked it also starts the editor on the runner's Metal device (`tests/visual/editor_start.py`) and keeps pictures and logs as the artifact `editor-start-<os>` |
 | `release.yml` | editor packages for Windows and Ubuntu 20.04 to 26.04, uploaded to a GitHub release with `latest.json` and `samples.json`; then `docs.yml` |
 | `docs.yml` | the two documentation sites (`docs/README.md`), published to GitHub Pages; called by `release.yml`, or by hand |
 | `samples.yml` | `samples.json`, the start page's sample projects, attached to the latest release; also daily at 10:00 UTC |
 
 - `gh workflow run <file> --ref <branch>`. `release.yml` takes `-f version=<version>` (what
   git describe prints, a commit, a branch or a tag) and one checkbox per platform;
-  the first three take `-f run_tests=true`.
+  the first three take `-f run_tests=true`, `macos.yml` also `-f start_editor=true`.
   `gh run view <id> --log-failed` reads a failed job.
 - The CI presets write to `develop/build/<preset>`; locally, the configured trees are the
   reference.

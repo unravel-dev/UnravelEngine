@@ -255,6 +255,7 @@ void test_state()
               own_path != get_update_state_path("Linux-x86_64-Ubuntu-22.04") &&
               own_path.parent_path() == get_update_state_path("Linux-x86_64-Ubuntu-22.04").parent_path(),
           "each platform keeps its state in a file of its own, side by side: " + own_path.string());
+    check(own_path.is_absolute(), "the state does not depend on the folder the editor starts in: " + own_path.string());
 }
 
 void test_addresses()

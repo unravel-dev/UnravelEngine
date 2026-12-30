@@ -753,7 +753,10 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
         take_foliage_impostor(draw);
         const bool with_impostor = draw.impostor_color != nullptr;
         select.is_drawn = true;
-        select.lods.prepare(*draw.type, std::min(draw.mesh_ptr->get_lod_count(), FOLIAGE_MAX_LODS), with_impostor);
+        select.lods.prepare(*draw.type,
+                            std::min(draw.mesh_ptr->get_lod_count(), FOLIAGE_MAX_LODS),
+                            with_impostor,
+                            get_foliage_lod_unseen_sizes(*draw.type, *draw.mesh_ptr, mesh_entry.imported_materials));
         draw.impostor_lod = with_impostor ? select.lods.impostor_lod : FOLIAGE_NO_IMPOSTOR;
         const bool with_far_impostor = with_impostor && select.lods.far_impostor_lod < select.lods.lod_count;
         draw.far_impostor_lod = with_far_impostor ? select.lods.far_impostor_lod : FOLIAGE_NO_IMPOSTOR;

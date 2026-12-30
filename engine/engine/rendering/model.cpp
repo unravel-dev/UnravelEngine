@@ -19,7 +19,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <optional>
 #include <utility>
 
 namespace unravel
@@ -76,10 +75,11 @@ auto apply_lod_bias(uint32_t lod, float bias, uint32_t lod_count) -> uint32_t
     return static_cast<uint32_t>(math::clamp(static_cast<float>(lod) + bias, 0.0f, static_cast<float>(lod_count - 1)));
 }
 
-/// The coarsest of @p lod_count levels whose screen size (get_lod_screen_size of @p own_sizes) still contains
-/// @p screen_radius_squared. The level @p sticky_lod widens its size by @p hysteresis and every other level narrows it,
-/// so a model near a size stays on the level it is on.
+/// The coarsest of @p lod_count levels whose screen size (get_lod_screen_size of @p own_sizes and @p unseen_sizes) still
+/// contains @p screen_radius_squared. The level @p sticky_lod widens its size by @p hysteresis and every other level
+/// narrows it, so a model near a size stays on the level it is on.
 auto select_lod_by_screen_size(const std::vector<float>& own_sizes,
+                               const lod_unseen_sizes& unseen_sizes,
                                uint32_t lod_count,
                                float screen_radius_squared,
                                uint32_t sticky_lod,
@@ -89,7 +89,7 @@ auto select_lod_by_screen_size(const std::vector<float>& own_sizes,
     float size = 0.0f;
     for(uint32_t level = 0; level < lod_count; ++level)
     {
-        size = get_lod_screen_size(own_sizes, level, size);
+        size = get_lod_screen_size(own_sizes, unseen_sizes, level, size);
         const float adjusted_size = size * (sticky_lod == level ? 1.0f + hysteresis : 1.0f - hysteresis);
         if(math::square(adjusted_size * 0.5f) >= screen_radius_squared)
         {
@@ -99,11 +99,13 @@ auto select_lod_by_screen_size(const std::vector<float>& own_sizes,
     return selected;
 }
 
-/// Whether a model of @p screen_radius_squared may draw a level past the first, whatever level it is on: a larger one
-/// draws level 0 however many levels it has.
+/// Whether a model of @p screen_radius_squared may draw a level past the first, whatever level it is on and whatever
+/// sizes its mesh gives the levels: a larger one draws level 0.
 auto may_draw_coarser_lod(const std::vector<float>& own_sizes, float screen_radius_squared, float hysteresis) -> bool
 {
-    const float size = get_lod_screen_size(own_sizes, 1, get_lod_screen_size(own_sizes, 0, 0.0f));
+    // The largest size a mesh can give level 1.
+    constexpr lod_unseen_sizes largest_sizes{1.0f, 1.0f};
+    const float size = get_lod_screen_size(own_sizes, largest_sizes, 1, get_lod_screen_size(own_sizes, largest_sizes, 0, 0.0f));
     return math::square(size * (1.0f + hysteresis) * 0.5f) >= screen_radius_squared;
 }
 
@@ -275,9 +277,43 @@ auto model::get_lods() const -> const std::vector<asset_handle<mesh>>&
 
 auto model::get_lods_count() const -> uint32_t
 {
+    return get_levels().count;
+}
+
+auto model::get_lod_unseen_sizes() const -> lod_unseen_sizes
+{
+    return get_levels().unseen_sizes;
+}
+
+auto model::has_vertex_offsets() const -> bool
+{
+    bool is_moved = false;
+    if(graph_material::has_vertex_offsets())
+    {
+        for_each_loaded_render_material(
+            [&is_moved](const material& mat)
+            {
+                const auto* graph = mat.safe_cast<graph_material>();
+                is_moved = is_moved || (graph != nullptr && graph->uses_world_position_offset());
+            });
+    }
+    return is_moved;
+}
+
+auto model::read_levels(const mesh* loaded) const -> model_levels
+{
+    if(loaded == nullptr)
+    {
+        return {};
+    }
+    return {loaded->get_lod_count(), has_vertex_offsets() ? lod_unseen_sizes{} : loaded->get_lod_unseen_sizes()};
+}
+
+auto model::get_levels() const -> model_levels
+{
     if(mesh_lods_.empty())
     {
-        return 0;
+        return {};
     }
     // If there's only one mesh, it might have internal LODs (automatic generation)
     if(mesh_lods_.size() == 1)
@@ -288,20 +324,20 @@ auto model::get_lods_count() const -> uint32_t
             // Read in place (waited for while it loads, as get() does): this runs per model per
             // frame from every pool thread, and a get() counts a reference on the mesh every model
             // of it shares.
-            const std::optional<uint32_t> count = mesh_asset.visit(
-                [](mesh* loaded) -> std::optional<uint32_t>
+            const auto levels = mesh_asset.visit(
+                [this](mesh* loaded)
                 {
-                    return loaded != nullptr ? std::optional<uint32_t>(loaded->get_lod_count()) : std::nullopt;
+                    return read_levels(loaded);
                 },
                 true);
-            if(count)
+            if(levels.count != 0)
             {
-                return *count;
+                return levels;
             }
         }
     }
     // Otherwise, return the number of separate mesh LODs (manual LODs)
-    return static_cast<uint32_t>(mesh_lods_.size());
+    return {static_cast<uint32_t>(mesh_lods_.size()), {}};
 }
 
 void model::set_lods(const std::vector<asset_handle<mesh>>& lods)
@@ -461,25 +497,23 @@ auto model::calculate_lod_data(lod_data& data,
     {
         return false;
     }
-    // The LOD count is resolved on demand, because for a single mesh with internal LODs it lives
+    // The levels are resolved on demand, because for a single mesh with internal LODs they live
     // on the LOADED asset. A model too large on screen for level 1, without an override or a bias,
-    // draws level 0 whatever the count is.
-    uint32_t lod_count = 0;
-    bool lod_count_resolved = false;
-    const auto resolve_lod_count = [&]() -> uint32_t
+    // draws level 0 whatever they are.
+    hpp::optional<model_levels> levels;
+    const auto resolve_levels = [&]() -> const model_levels&
     {
-        if(!lod_count_resolved)
+        if(!levels)
         {
-            lod_count = get_lods_count();
-            lod_count_resolved = true;
+            levels = get_levels();
         }
-        return lod_count;
+        return *levels;
     };
 
     // The levels this view last drew may be gone: another model was set, or the mesh was reloaded with fewer levels.
     if(data.current_lod_index != 0 || data.target_lod_index != 0)
     {
-        const uint32_t last_lod = resolve_lod_count() - 1;
+        const uint32_t last_lod = resolve_levels().count - 1;
         data.current_lod_index = std::min(data.current_lod_index, last_lod);
         data.target_lod_index = std::min(data.target_lod_index, last_lod);
     }
@@ -505,13 +539,14 @@ auto model::calculate_lod_data(lod_data& data,
     std::size_t lod = 0;
     if(lod_override_enabled_)
     {
-        lod = math::clamp<std::size_t>(lod_override_level_, 0, resolve_lod_count() - 1);
+        lod = math::clamp<std::size_t>(lod_override_level_, 0, resolve_levels().count - 1);
     }
     else if(may_draw_coarser_lod(lod_screen_sizes_, screen_radius_squared, lod_hysteresis_))
     {
         // The current LOD (what is being displayed, accounting for transitions) holds on to its place.
         lod = select_lod_by_screen_size(lod_screen_sizes_,
-                                        resolve_lod_count(),
+                                        resolve_levels().unseen_sizes,
+                                        resolve_levels().count,
                                         screen_radius_squared,
                                         data.current_lod_index,
                                         lod_hysteresis_);
@@ -521,7 +556,7 @@ auto model::calculate_lod_data(lod_data& data,
     // the count it would need stays unresolved.
     if(lod_selection_bias_ != 0.0f)
     {
-        lod = apply_lod_bias(static_cast<uint32_t>(lod), lod_selection_bias_, resolve_lod_count());
+        lod = apply_lod_bias(static_cast<uint32_t>(lod), lod_selection_bias_, resolve_levels().count);
     }
 
     if(!fades)
@@ -559,7 +594,8 @@ auto model::calculate_lod_data(lod_data& data,
 auto model::compute_lod_index(const math::bbox& world_bounds, const camera& cam, float extra_bias) const
     -> uint32_t
 {
-    const auto lod_count = get_lods_count();
+    const auto levels = get_levels();
+    const uint32_t lod_count = levels.count;
     if(lod_count <= 1)
     {
         return 0;
@@ -576,7 +612,8 @@ auto model::compute_lod_index(const math::bbox& world_bounds, const camera& cam,
     }
 
     const float screen_radius_squared = compute_bounds_screen_radius_squared(world_bounds, cam);
-    const uint32_t lod = select_lod_by_screen_size(lod_screen_sizes_, lod_count, screen_radius_squared, 0, 0.0f);
+    const uint32_t lod =
+        select_lod_by_screen_size(lod_screen_sizes_, levels.unseen_sizes, lod_count, screen_radius_squared, 0, 0.0f);
 
     return apply_lod_bias(lod, lod_selection_bias_ + extra_bias, lod_count);
 }
@@ -584,25 +621,32 @@ auto model::compute_lod_index(const math::bbox& world_bounds, const camera& cam,
 auto model::get_lod_switches() const -> lod_switches
 {
     lod_switches switches;
+    if(lod_override_enabled_)
+    {
+        return switches;
+    }
     // Every model asks each frame, after its bounds asked for the mesh: a loaded one is only looked at.
-    const auto find_loaded_count = [&]() -> uint32_t
+    const auto find_loaded_levels = [&]() -> model_levels
     {
         const asset_detail::epoch_domain::guard guard;
-        const auto* loaded = mesh_lods_.size() == 1 ? mesh_lods_.front().look() : nullptr;
-        return loaded != nullptr ? loaded->get_lod_count() : 0;
+        return read_levels(mesh_lods_.size() == 1 ? mesh_lods_.front().look() : nullptr);
     };
-    const uint32_t loaded_count = find_loaded_count();
-    const uint32_t level_count = std::max(loaded_count != 0 ? loaded_count : get_lods_count(), 1u);
-    if(lod_override_enabled_ || level_count > lod_switches::MAX_LEVELS)
+    auto levels = find_loaded_levels();
+    if(levels.count == 0)
+    {
+        levels = get_levels();
+    }
+    const uint32_t level_count = std::max(levels.count, 1u);
+    if(level_count > lod_switches::MAX_LEVELS)
     {
         return switches;
     }
     switches.bias = lod_selection_bias_;
     switches.level_count = static_cast<uint8_t>(level_count);
-    float size = get_lod_screen_size(lod_screen_sizes_, 0, 0.0f);
+    float size = get_lod_screen_size(lod_screen_sizes_, levels.unseen_sizes, 0, 0.0f);
     for(uint32_t level = 1; level < level_count; ++level)
     {
-        size = get_lod_screen_size(lod_screen_sizes_, level, size);
+        size = get_lod_screen_size(lod_screen_sizes_, levels.unseen_sizes, level, size);
         switches.radii_squared[level - 1] = math::square(size * 0.5f);
     }
     return switches;

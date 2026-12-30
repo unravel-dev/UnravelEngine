@@ -27,7 +27,6 @@ import argparse
 import base64
 import json
 import math
-import shutil
 import struct
 import sys
 import time
@@ -37,7 +36,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import visual_check as vc  # noqa: E402
 
 REPOSITORY = Path(__file__).resolve().parents[2]
-OUTPUT_MARKER = ".visual_test_output"
 RENDER_SIZE = (800, 600)
 CASE_SPACING = 40.0
 OBJECT_HEIGHT = 1.6
@@ -388,29 +386,13 @@ def expected_global(case, origin, wrong_skew=None):
 
 # The run
 
-def prepare_output(folder: Path) -> None:
-    if folder.exists():
-        if not (folder / OUTPUT_MARKER).exists():
-            raise vc.VisualTestError("%s exists and is not a visual test's output; pass another --output" % folder)
-        shutil.rmtree(folder)
-    folder.mkdir(parents=True)
-    (folder / OUTPUT_MARKER).write_text("Written by tests/visual/transform_skew.py; deleted at its next run.\n")
-
-
-def close_scene_prompt(editor: vc.Editor) -> None:
-    status = editor.call("editor_get_status")
-    modal = status.get("modal") or {}
-    if modal.get("title") == "Create Scene":
-        editor.call("editor_answer_modal", {"button": "Cancel"})
-
-
 def prepare_scene(editor: vc.Editor) -> None:
     """A new scene from the low preset without Temporal AA and without the reflection probe.
 
     Temporal AA jitters each frame by its index, and the two captures of a pair are taken on other
     frames. The preset's probe captures the scene's objects on demand, so it would show the skewed
     meshes' state in the twins' captures."""
-    close_scene_prompt(editor)
+    editor.close_scene_prompt()
     editor.call("scene_new_from_preset", {"preset": "low", "force": True})
     for entity in editor.call("scene_find_entities", {"component": "Temporal AA"}).get("entities", []):
         editor.call("scene_remove_components_batch", {"items": [{"entity_id": entity["id"], "component": "Temporal AA"}]})
@@ -574,7 +556,7 @@ def capture_all(editor, cases, placements, skewed_roots, twins) -> dict:
 def run(arguments) -> int:
     bin_dir = vc.find_bin_dir(REPOSITORY, arguments.config)
     output = Path(arguments.output) if arguments.output else bin_dir / "test_results" / "visual" / "transform_skew"
-    prepare_output(output)
+    vc.prepare_output(output, "transform_skew.py")
     project = output / "project"
     project.mkdir()
     mesh_folder = output / "meshes"

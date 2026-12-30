@@ -3,6 +3,7 @@
 
 #include <engine/assets/asset_handle.h>
 #include <engine/foliage/foliage_impostor.h>
+#include <engine/rendering/lod_screen_sizes.h>
 
 #include <hpp/optional.hpp>
 #include <math/math.h>
@@ -329,6 +330,12 @@ ENGINE_EXPORT auto get_foliage_slot_material(const foliage_type& type,
                                              const std::vector<asset_handle<material>>& imported,
                                              size_t slot) -> const asset_handle<material>&;
 
+/// What @p mesh_ref knows of its levels (mesh::get_lod_unseen_sizes) as plants of @p type draw it, with the mesh's
+/// @p imported materials. Nothing is known where the wind, bodies or a material move the vertices.
+ENGINE_EXPORT auto get_foliage_lod_unseen_sizes(const foliage_type& type,
+                                                const mesh& mesh_ref,
+                                                const std::vector<asset_handle<material>>& imported) -> lod_unseen_sizes;
+
 /// The steepest angle (degrees) between a plant's up axis and the ground's normal that get_foliage_sink fits its base
 /// to: steeper ground sinks it as far as this angle does.
 constexpr float FOLIAGE_MAX_FIT_ANGLE = 75.0f;
@@ -408,8 +415,12 @@ struct foliage_lod_table
 
     /// Fills the table for a mesh of @p lod_count levels, and with @p with_impostor an impostor level that takes over
     /// at the type's Impostor Screen Size, after the mesh levels that draw above it (the ones below are left out), and
-    /// the impostor's far form's level after it, from the type's Far Impostor Screen Size.
-    ENGINE_EXPORT void prepare(const foliage_type& type, uint32_t lod_count, bool with_impostor = false);
+    /// the impostor's far form's level after it, from the type's Far Impostor Screen Size. @p unseen_sizes are
+    /// the mesh's (mesh::get_lod_unseen_sizes).
+    ENGINE_EXPORT void prepare(const foliage_type& type,
+                               uint32_t lod_count,
+                               bool with_impostor = false,
+                               const lod_unseen_sizes& unseen_sizes = {});
 
     /**
      * @brief The levels a plant covering @p screen_size of the view's height draws: the coarsest level whose size still

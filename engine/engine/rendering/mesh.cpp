@@ -260,6 +260,7 @@ void mesh::dispose()
     }
     lods_.clear();
     lod_count_ = 1;
+    lod_unseen_sizes_ = {};
 
     triangle_data_.clear();
 
@@ -1680,6 +1681,11 @@ auto mesh::find_submesh_index_by_stable_id(uint32_t stable_id, uint32_t lod_inde
 auto mesh::get_lod_count() const -> uint32_t
 {
     return lod_count_;
+}
+
+auto mesh::get_lod_unseen_sizes() const -> const lod_unseen_sizes&
+{
+    return lod_unseen_sizes_;
 }
 
 auto mesh::get_lod_face_count(uint32_t lod_index) const -> uint32_t
@@ -3595,6 +3601,44 @@ auto mesh::generate_lods_for_load_data(load_data& data,
     return true;
 }
 
+namespace
+{
+/// How far a level lies from full detail at most, for each unit of its simplification error: that one is a mean over the
+/// faces around a vertex, and a curved surface is cut deepest between them.
+constexpr float LOD_LARGEST_ERROR_SHARE = 3.0f;
+
+/// What turns the simplification error of a level, a share of the longest side of a submesh's box, into the share of the
+/// diameter of the submesh's bounding sphere it lies from full detail at most: the largest of @p submeshes.
+auto get_lod_error_scale(const mesh::submesh_array_t& submeshes) -> float
+{
+    float largest = 0.0f;
+    for(const auto* submesh : submeshes)
+    {
+        const math::vec3 sides = submesh->bbox.is_populated() ? submesh->bbox.get_dimensions() : math::vec3(0.0f);
+        const float diameter = math::length(sides);
+        // A submesh without a box may be as long as its sphere is wide.
+        largest = std::max(largest, diameter > 0.0f ? std::max({sides.x, sides.y, sides.z}) / diameter : 1.0f);
+    }
+    return largest * LOD_LARGEST_ERROR_SHARE;
+}
+} // namespace
+
+void mesh::update_lod_unseen_sizes()
+{
+    lod_unseen_sizes_ = {};
+    // The errors are measured at rest: they tell nothing of a surface that bones or morph targets bend.
+    if(skin_bind_data_.has_bones() || has_morph_targets())
+    {
+        return;
+    }
+    const float error_scale = get_lod_error_scale(mesh_submeshes_);
+    const size_t level_count = std::min(lods_.size() + 1, lod_unseen_sizes_.size());
+    for(size_t level = 1; level < level_count; ++level)
+    {
+        lod_unseen_sizes_[level] = get_unseen_error_screen_size(lods_[level - 1].simplification_error_ * error_scale);
+    }
+}
+
 auto mesh::restore_lods_from_load_data(const load_data& data) -> bool
 {
     if(data.lods.empty())
@@ -3669,6 +3713,7 @@ auto mesh::restore_lods_from_load_data(const load_data& data) -> bool
     }
 
     update_same_submeshes();
+    update_lod_unseen_sizes();
     return true;
 }
 

@@ -65,7 +65,7 @@ auto get_changed_value_aspects(const std::vector<Entry>& previous, const std::ve
 }
 
 /// The graph materials alive now of each live_count_kind.
-std::array<std::atomic<int>, 2> live_material_counts{};
+std::array<std::atomic<int>, 3> live_material_counts{};
 } // namespace
 
 graph_material::live_count_registration::live_count_registration(live_count_kind kind)
@@ -98,6 +98,11 @@ void graph_material::live_count_registration::set_counted(bool is_counted)
     }
     is_counted_ = is_counted;
     live_material_counts[size_t(kind_)].fetch_add(is_counted ? 1 : -1, std::memory_order_relaxed);
+}
+
+auto graph_material::has_vertex_offsets() -> bool
+{
+    return live_material_counts[size_t(live_count_kind::vertex_offset)].load(std::memory_order_relaxed) > 0;
 }
 
 auto graph_material::has_offset_bounds() -> bool
@@ -800,6 +805,7 @@ void graph_material::apply_binding(material_graph_binding binding)
 {
     binding_ = std::move(binding);
     default_registers_ = make_material_graph_parameter_registers(binding_);
+    vertex_offset_registration_.set_counted(binding_.uses_world_position_offset);
     offset_bounds_registration_.set_counted(binding_.uses_world_position_offset && binding_.max_world_position_offset > 0.0f);
     animated_shadow_registration_.set_counted(is_shadow_animated());
     cull_type_ = get_graph_cull_type(graph_);

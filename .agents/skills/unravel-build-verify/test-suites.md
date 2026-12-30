@@ -271,6 +271,7 @@ when the test could not run; `report.txt` and image sheets are in
 
 | Script | Covers |
 |--------|--------|
+| `editor_start.py` | an editor starts, opens a new project, draws the default scene preset and logs no error; on macOS also that its programs load no library another Mac lacks. `--bin` takes any runtime folder; `macos.yml` runs it |
 | `transform_skew.py` | meshes under skewed, sheared and mirrored transforms against twins with the transform baked into their vertices: normals, the lit image without GI and with it |
 
 ```bash

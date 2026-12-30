@@ -26,16 +26,22 @@
  *     scaling node, kept by a loaded mesh; a mesh without cards stands on its lower half;
  *     its hull points are a few of the vertices that reach farthest;
  *   - the sizes on screen at which levels take over: the default ones, a model's own, that they stay in order, that a
- *     mesh imported again with more levels draws them, and that a scene keeps them.
+ *     mesh imported again with more levels draws them, and that a scene keeps them;
+ *   - a level whose error covers less than a pixel takes over sooner than its default size, at one where its surface
+ *     does lie that close, for every way a level is picked; a flat mesh takes its coarsest level as soon as one may;
+ *     the errors of leaf cards that were dropped take none over sooner, nor does a surface that bones, a material or
+ *     the wind bends.
  */
 
 #include "../tests.h"
 #include "scene_asset_fixture.h"
+#include "soup_distance.h"
 
 #include <engine/foliage/foliage_renderer.h>
 #include <engine/meta/rendering/model.hpp>
 #include <engine/rendering/camera.h>
 #include <engine/rendering/lod_screen_sizes.h>
+#include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
 #include <engine/rendering/morph_targets.h>
@@ -896,18 +902,44 @@ void test_canopy()
 
 void test_lod_screen_sizes()
 {
-    check(resolve_lod_screen_sizes({}, 4) == std::vector<float>{1.0f, 0.3f, 0.15f, 0.075f} &&
-              resolve_lod_screen_sizes({}, 0).empty(),
+    check(resolve_lod_screen_sizes({}, {}, 4) == std::vector<float>{1.0f, 0.3f, 0.15f, 0.075f} &&
+              resolve_lod_screen_sizes({}, {}, 0).empty(),
           "the default sizes are the whole view, 0.3, then half of the one before");
-    check(resolve_lod_screen_sizes({1.0f, 0.5f}, 4) == std::vector<float>{1.0f, 0.5f, 0.15f, 0.075f},
+    check(resolve_lod_screen_sizes({1.0f, 0.5f}, {}, 4) == std::vector<float>{1.0f, 0.5f, 0.15f, 0.075f},
           "a level past the list's end takes its default size");
-    check(resolve_lod_screen_sizes({1.0f, 0.1f}, 4) == std::vector<float>{1.0f, 0.1f, 0.1f, 0.075f},
+    check(resolve_lod_screen_sizes({1.0f, 0.1f}, {}, 4) == std::vector<float>{1.0f, 0.1f, 0.1f, 0.075f},
           "a size above the one before it is held at that");
-    check(resolve_lod_screen_sizes({1.0f, 0.5f, 0.4f, 0.2f, 0.1f}, 2) == std::vector<float>{1.0f, 0.5f},
+    check(resolve_lod_screen_sizes({1.0f, 0.5f, 0.4f, 0.2f, 0.1f}, {}, 2) == std::vector<float>{1.0f, 0.5f},
           "sizes past the last level are left out");
     const float not_a_number = std::numeric_limits<float>::quiet_NaN();
-    check(resolve_lod_screen_sizes({1.0f, not_a_number, -1.0f}, 3) == std::vector<float>{1.0f, 0.3f, 0.0f},
+    check(resolve_lod_screen_sizes({1.0f, not_a_number, -1.0f}, {}, 3) == std::vector<float>{1.0f, 0.3f, 0.0f},
           "a size that is no number takes the default, and none is below 0");
+}
+
+/// How many pixels of a 90 degree view 1080 pixels high an error of @p error diameters covers, on the closest side of a
+/// sphere that covers @p screen_size of the view.
+auto get_error_pixels(float error, float screen_size) -> float
+{
+    return 1080.0f * error / (1.0f / screen_size - 1.0f);
+}
+
+void test_unseen_errors_give_larger_sizes()
+{
+    for(const float error : {0.0001f, 0.001f, 0.01f, 0.1f})
+    {
+        check(std::abs(get_error_pixels(error, get_unseen_error_screen_size(error)) - 1.0f) < 0.02f,
+              std::to_string(error) + ": the error covers a pixel at its size");
+    }
+    check(get_unseen_error_screen_size(0.0f) == 1.0f && get_unseen_error_screen_size(-1.0f) == 1.0f &&
+              get_unseen_error_screen_size(std::numeric_limits<float>::quiet_NaN()) == 0.0f,
+          "no error is never seen, and one that is no number says nothing");
+    const lod_unseen_sizes unseen{0.0f, 0.7f, 0.1f};
+    check(resolve_lod_screen_sizes({}, unseen, 4) == std::vector<float>{1.0f, 0.7f, 0.15f, 0.075f},
+          "a level takes over at the larger of its default size and the one its error is unseen at");
+    check(resolve_lod_screen_sizes({1.0f, 0.2f}, unseen, 3) == std::vector<float>{1.0f, 0.2f, 0.15f},
+          "a size of its own goes before both");
+    check_eq(resolve_lod_screen_sizes({}, unseen, MAX_KEPT_LOD_SIZES + 2).size(), size_t(MAX_KEPT_LOD_SIZES + 2),
+             "levels past the kept ones have sizes too");
 }
 
 /// A view at the origin where get_box_at's boxes cover their size.
@@ -944,13 +976,13 @@ auto get_next_level_at(const model& drawn, float screen_size, uint32_t last_leve
     return data.current_lod_index;
 }
 
-/// Publishes a tree as the asset @p id, with the levels an import makes or its first one alone.
-auto publish_tree(const std::string& id, bool has_lods) -> asset_handle<mesh>
+/// Publishes a tree as the asset @p id, with the levels an import with @p options makes or its first one alone.
+auto publish_tree(const std::string& id, bool has_lods, const lod_options& options = {}) -> asset_handle<mesh>
 {
     auto data = make_tree_load_data();
     if(has_lods)
     {
-        mesh::generate_lods_for_load_data(data, mesh::generate_default_lod_configs(data, 0.01f));
+        mesh::generate_lods_for_load_data(data, mesh::generate_default_lod_configs(data, 0.01f), options);
     }
     return test::publish_mesh(id, std::move(data));
 }
@@ -998,6 +1030,192 @@ void test_model_takes_a_mesh_with_more_levels()
     check(get_level_at(drawn, 0.001f) == last_level, "its own mesh loaded again with levels draws them too");
 }
 
+/// A dense mesh of one submesh with the levels an import makes: a grid whose vertex at (across, down), both 0 to 1, has
+/// the position and the normal @p place gives. With @p is_round its last column is its first one again.
+template<typename Place>
+auto make_grid_load_data(bool is_round, const Place& place) -> mesh::load_data
+{
+    constexpr uint32_t rows = 64;
+    constexpr uint32_t sides = 128;
+    const uint32_t columns = is_round ? sides : sides + 1;
+    mesh::load_data data;
+    data.vertex_format.begin(bgfx::RendererType::Noop)
+        .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
+        .add(bgfx::Attrib::Normal, 3, bgfx::AttribType::Float)
+        .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+        .end();
+    data.vertex_count = (rows + 1) * columns;
+    data.vertex_data.assign(size_t(data.vertex_count) * data.vertex_format.getStride(), 0u);
+    data.bbox.reset();
+    for(uint32_t vertex = 0; vertex < data.vertex_count; ++vertex)
+    {
+        const auto [position, normal] = place(float(vertex % columns) / float(sides), float(vertex / columns) / float(rows));
+        pack_tree_vertex(data, vertex, position, normal, 0.0f, 0.0f);
+    }
+    for(uint32_t row = 0; row < rows; ++row)
+    {
+        for(uint32_t side = 0; side < sides; ++side)
+        {
+            const uint32_t a = row * columns + side;
+            const uint32_t b = row * columns + (side + 1) % columns;
+            data.triangle_data.emplace_back().indices = {a, b, a + columns};
+            data.triangle_data.emplace_back().indices = {b, b + columns, a + columns};
+        }
+    }
+    data.triangle_count = uint32_t(data.triangle_data.size());
+    auto& whole = data.submeshes.emplace_back();
+    whole.vertex_start = 0;
+    whole.vertex_count = data.vertex_count;
+    whole.face_start = 0;
+    whole.face_count = data.triangle_count;
+    whole.bbox = data.bbox;
+    mesh::generate_lods_for_load_data(data, mesh::generate_default_lod_configs(data, 0.01f));
+    return data;
+}
+
+/// A dense sphere of the radius 1 around the origin, without a seam.
+auto make_dense_sphere_load_data() -> mesh::load_data
+{
+    return make_grid_load_data(true,
+                               [](float across, float down)
+                               {
+                                   const float turn = across * math::two_pi<float>();
+                                   const float polar = down * math::pi<float>();
+                                   const math::vec3 out(std::sin(polar) * std::cos(turn), std::cos(polar), std::sin(polar) * std::sin(turn));
+                                   return std::make_pair(out, out);
+                               });
+}
+
+/// The point of the triangles of @p indices closest to the origin.
+auto get_deepest_point(const std::vector<math::vec3>& positions, const std::vector<uint32_t>& indices) -> math::vec3
+{
+    math::vec3 deepest(std::numeric_limits<float>::max());
+    for(size_t corner = 0; corner + 2 < indices.size(); corner += 3)
+    {
+        const math::vec3 closest = closest_point_on_triangle_reference(math::vec3(0.0f),
+                                                                       positions[indices[corner]],
+                                                                       positions[indices[corner + 1]],
+                                                                       positions[indices[corner + 2]]);
+        deepest = math::length(closest) < math::length(deepest) ? closest : deepest;
+    }
+    return deepest;
+}
+
+void test_levels_take_over_unseen()
+{
+    auto sphere = make_dense_sphere_load_data();
+    require(sphere.lods.size() > 1, "the sphere has levels");
+    std::vector<math::vec3> positions(sphere.vertex_count);
+    for(uint32_t vertex = 0; vertex < sphere.vertex_count; ++vertex)
+    {
+        positions[vertex] = read_tree_position(sphere, vertex);
+    }
+    std::vector<uint32_t> full_detail;
+    for(const auto& face : sphere.triangle_data)
+    {
+        full_detail.insert(full_detail.end(), face.indices.begin(), face.indices.end());
+    }
+    // How far each level lies from full detail where it cuts deepest into the sphere, in diameters.
+    std::vector<float> cuts{0.0f};
+    for(const auto& lod : sphere.lods)
+    {
+        cuts.push_back(0.5f * get_soup_distance(positions, full_detail, get_deepest_point(positions, lod.index_data)));
+    }
+    const auto handle = test::publish_mesh("test/lod_sizes/sphere", std::move(sphere));
+    const uint32_t lod_count = handle.get()->get_lod_count();
+    const auto steps = resolve_lod_screen_sizes({}, {}, lod_count);
+    const auto sizes = resolve_lod_screen_sizes({}, handle.get()->get_lod_unseen_sizes(), lod_count);
+    check(sizes[1] > 1.2f * steps[1], "a level that looks the same as full detail takes over well before its default size");
+    for(uint32_t level = 1; level < lod_count; ++level)
+    {
+        const std::string name = "level " + std::to_string(level);
+        check(sizes[level] >= steps[level], name + " takes over no later than at its default size");
+        const float pixels = get_error_pixels(cuts[level], sizes[level]);
+        check(sizes[level] == steps[level] || pixels < 1.0f, name + " cuts " + std::to_string(pixels) + " pixels where it takes over");
+    }
+}
+
+void test_every_picker_takes_unseen_sizes()
+{
+    const auto handle = test::publish_mesh("test/lod_sizes/picked_sphere", make_dense_sphere_load_data());
+    const auto& unseen = handle.get()->get_lod_unseen_sizes();
+    const uint32_t lod_count = handle.get()->get_lod_count();
+    const auto sizes = resolve_lod_screen_sizes({}, unseen, lod_count);
+    require(lod_count > 2 && sizes[1] > 0.3f, "its first level takes over before its default size");
+    const float between = 0.5f * (sizes[1] + std::max(sizes[2], 0.3f));
+    model drawn;
+    drawn.set_lod(handle, 0);
+    check(get_level_at(drawn, between) == 1 && get_next_level_at(drawn, between, 0) == 1, "a model draws it there");
+    const float radius_squared = compute_bounds_screen_radius_squared(get_box_at(between), make_level_view());
+    check(drawn.get_lod_switches().pick(radius_squared, 0.0f) == 1, "and so does what picks a level without the model");
+    foliage_lod_table plants;
+    plants.prepare(foliage_type{}, lod_count, false, unseen);
+    check(plants.screen_sizes == sizes, "plants of the mesh draw the levels there too");
+    drawn.set_lod_screen_sizes({1.0f, 0.1f});
+    check(get_level_at(drawn, between) == 0 && get_next_level_at(drawn, between, 0) == 0, "a size of the model's own holds it back");
+}
+
+/// A dense flat mesh.
+auto make_flat_load_data() -> mesh::load_data
+{
+    return make_grid_load_data(false,
+                               [](float across, float down)
+                               {
+                                   return std::make_pair(math::vec3(across, 0.0f, down), math::vec3(0.0f, 1.0f, 0.0f));
+                               });
+}
+
+void test_bending_surfaces_keep_the_default_sizes()
+{
+    auto skinned = make_flat_load_data();
+    test::skin_to_bone(skinned, "root");
+    const auto cape = test::publish_mesh("test/lod_sizes/cape", std::move(skinned));
+    require(cape.get()->get_lod_count() > 1, "the skinned mesh has levels");
+    check(cape.get()->get_lod_unseen_sizes() == lod_unseen_sizes{}, "a mesh its bones bend");
+
+    const auto still = test::publish_mesh("test/lod_sizes/water", make_flat_load_data());
+    const auto& known = still.get()->get_lod_unseen_sizes();
+    model water;
+    water.set_lod(still, 0);
+    check(water.get_lod_unseen_sizes() == known && known != lod_unseen_sizes{}, "a still flat mesh knows its sizes");
+    material_graph waves;
+    ensure_material_graph_output(waves);
+    auto& output = waves.nodes[size_t(find_material_graph_output(waves))];
+    get_or_add_material_graph_input(output, "world_position_offset", {}).value = math::vec4(0.0f, 0.5f, 0.0f, 0.0f);
+    auto moving = std::make_shared<graph_material>();
+    moving->set_graph(waves);
+    require(moving->uses_world_position_offset(), "the material moves the vertices");
+    const auto moving_asset = test::publish_asset<material>("test/lod_sizes/waves", moving);
+    water.set_shared_material(moving_asset, 0);
+    check(water.get_lod_unseen_sizes() == lod_unseen_sizes{}, "one its material moves");
+    const auto default_radius = math::square(resolve_lod_screen_sizes({}, {}, 2)[1] * 0.5f);
+    check(water.get_lod_switches().radii_squared[0] == default_radius, "for its shadow too");
+
+    foliage_type rocks;
+    check(get_foliage_lod_unseen_sizes(rocks, *still.get(), {}) == known, "plants that stand still know the mesh's sizes");
+    foliage_type grass;
+    grass.wind_bend = 1.0f;
+    check(get_foliage_lod_unseen_sizes(grass, *still.get(), {}) == lod_unseen_sizes{}, "not those the wind bends");
+    rocks.materials = {moving_asset};
+    check(get_foliage_lod_unseen_sizes(rocks, *still.get(), {}) == lod_unseen_sizes{}, "nor those a material moves");
+}
+
+void test_unseen_sizes_of_flat_meshes_and_leaves()
+{
+    const auto flat = test::publish_mesh("test/lod_sizes/flat", make_flat_load_data());
+    const uint32_t flat_count = flat.get()->get_lod_count();
+    require(flat_count > 1, "the flat mesh has levels");
+    check(flat.get()->get_lod_unseen_sizes()[flat_count - 1] > 0.9f, "a flat mesh draws its coarsest level as soon as one may take over");
+
+    lod_options keeps_area;
+    keeps_area.preserve_area = true;
+    const auto tree = publish_tree("test/lod_sizes/canopy", true, keeps_area);
+    const uint32_t tree_count = tree.get()->get_lod_count();
+    check(tree_count > 1 && resolve_lod_screen_sizes({}, tree.get()->get_lod_unseen_sizes(), tree_count) ==
+                                resolve_lod_screen_sizes({}, {}, tree_count),
+          "levels that drop leaf cards keep the default sizes");
+}
+
 /// Saves @p saved through the archives @p Out and @p In and gives what they load.
 template<typename Out, typename In>
 auto save_and_load_model(const model& saved, std::ios::openmode mode) -> model
@@ -1038,7 +1256,12 @@ void test_model_saves_its_sizes()
 void run_mesh_lods_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_lod_screen_sizes());
+    RUN_CASE(test_unseen_errors_give_larger_sizes());
     RUN_CASE(test_model_levels_follow_their_sizes());
+    RUN_CASE(test_levels_take_over_unseen());
+    RUN_CASE(test_every_picker_takes_unseen_sizes());
+    RUN_CASE(test_bending_surfaces_keep_the_default_sizes());
+    RUN_CASE(test_unseen_sizes_of_flat_meshes_and_leaves());
     RUN_CASE(test_model_takes_a_mesh_with_more_levels());
     RUN_CASE(test_model_saves_its_sizes());
     RUN_CASE(test_small_pieces_drop());

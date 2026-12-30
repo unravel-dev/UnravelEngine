@@ -3221,7 +3221,10 @@ void add_foliage_type_notes(row_notes& notes, const foliage_type& type, float in
 /// them, and nothing below the Cull Screen Size. Empty until the mesh is loaded.
 auto make_foliage_lod_steps(const foliage_type& type) -> std::vector<lod_size_step>
 {
-    auto steps = make_lod_level_steps(type.lod_screen_sizes, {type.mesh_asset});
+    const auto drawn = type.mesh_asset.try_get();
+    const auto unseen_sizes =
+        drawn ? get_foliage_lod_unseen_sizes(type, *drawn, drawn->get_imported_materials()) : lod_unseen_sizes{};
+    auto steps = make_lod_level_steps(type.lod_screen_sizes, unseen_sizes, {type.mesh_asset});
     if(steps.empty())
     {
         return steps;

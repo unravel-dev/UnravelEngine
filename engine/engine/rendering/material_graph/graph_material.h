@@ -284,6 +284,10 @@ public:
     /// The shadow changes every frame without an edit: an animated Opacity Mask or World Position Offset.
     auto is_shadow_animated() const -> bool;
 
+    /// Whether a graph material alive now moves vertices (uses_world_position_offset): while none does, models skip
+    /// looking for one.
+    static auto has_vertex_offsets() -> bool;
+
     /// Whether a graph material alive now grows bounds by its World Position Offset (get_max_world_position_offset
     /// above zero): while none does, the bounds of models skip looking for one.
     static auto has_offset_bounds() -> bool;
@@ -328,10 +332,11 @@ private:
     /// The function at @p key: the copy where there is one (what the shader was compiled from), else its file.
     auto resolve_function(const std::string& key) const -> std::shared_ptr<const material_graph>;
 
-    /// The counts of live graph materials: those growing bounds (has_offset_bounds), and those whose shadow animates
-    /// (has_animated_shadows).
+    /// The counts of live graph materials: those moving vertices (has_vertex_offsets), those growing bounds
+    /// (has_offset_bounds), and those whose shadow animates (has_animated_shadows).
     enum class live_count_kind : uint8_t
     {
+        vertex_offset,
         offset_bounds,
         animated_shadow,
     };
@@ -364,6 +369,7 @@ private:
     std::vector<material_graph_texture> textures_;
     std::vector<graph_parameter_value> parameter_values_;
     std::vector<graph_texture_value> texture_values_;
+    live_count_registration vertex_offset_registration_{live_count_kind::vertex_offset};
     live_count_registration offset_bounds_registration_{live_count_kind::offset_bounds};
     live_count_registration animated_shadow_registration_{live_count_kind::animated_shadow};
 };

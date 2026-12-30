@@ -107,11 +107,11 @@ auto get_foliage_sink(float sink,
     return depth + fall;
 }
 
-void foliage_lod_table::prepare(const foliage_type& type, uint32_t lod_count, bool with_impostor)
+void foliage_lod_table::prepare(const foliage_type& type, uint32_t lod_count, bool with_impostor, const lod_unseen_sizes& unseen_sizes)
 {
     // The impostor takes the last level a draw can name, and its far form the one after it where one is left.
     lod_count = std::clamp(lod_count, 1u, with_impostor ? FOLIAGE_MAX_LODS - 1u : FOLIAGE_MAX_LODS);
-    screen_sizes = resolve_lod_screen_sizes(type.lod_screen_sizes, lod_count);
+    screen_sizes = resolve_lod_screen_sizes(type.lod_screen_sizes, unseen_sizes, lod_count);
     cull_screen_size = std::isfinite(type.cull_screen_size) ? std::clamp(type.cull_screen_size, 0.0f, 1.0f) : 0.01f;
     fade_width = std::isfinite(type.fade_width) ? std::clamp(type.fade_width, 0.0f, 1.0f) : 0.0f;
     // Thinning runs down to the cull size, so it needs one. It is for ground cover: a type drawing an impostor far away
@@ -224,6 +224,27 @@ auto get_foliage_slot_material(const foliage_type& type, const std::vector<asset
         return imported[slot];
     }
     return model::default_material();
+}
+
+auto get_foliage_lod_unseen_sizes(const foliage_type& type,
+                                  const mesh& mesh_ref,
+                                  const std::vector<asset_handle<material>>& imported) -> lod_unseen_sizes
+{
+    const bool bends = type.wind_bend > 0.0f || type.wind_flutter > 0.0f || type.wind_branch > 0.0f ||
+                       get_foliage_type_interaction(type, &mesh_ref) > 0.0f;
+    const auto has_vertex_offsets = [&]()
+    {
+        bool is_moved = false;
+        for(size_t slot = 0; slot < mesh_ref.get_data_groups_count() && !is_moved; ++slot)
+        {
+            const auto drawn = get_foliage_slot_material(type, imported, slot).try_get();
+            const auto* graph = drawn ? drawn->safe_cast<graph_material>() : nullptr;
+            is_moved = graph != nullptr && graph->uses_world_position_offset();
+        }
+        return is_moved;
+    };
+    const bool is_still = !bends && !(graph_material::has_vertex_offsets() && has_vertex_offsets());
+    return is_still ? mesh_ref.get_lod_unseen_sizes() : lod_unseen_sizes{};
 }
 
 auto get_foliage_impostor_layout(const foliage_type& type) -> foliage_impostor_layout

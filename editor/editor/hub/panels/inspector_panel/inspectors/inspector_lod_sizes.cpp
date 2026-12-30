@@ -358,7 +358,12 @@ void set_lod_level_size(const lod_sizes_row& row, size_t level, float size)
                                                       return step.property.empty();
                                                   }));
     auto& sizes = row.own_sizes;
-    sizes = resolve_lod_screen_sizes(sizes, uint32_t(std::max(level_count, sizes.size())));
+    sizes.resize(std::max(level_count, sizes.size()));
+    // The levels are the first steps, each with the size it takes over at now.
+    for(size_t shown = 0; shown < level_count; ++shown)
+    {
+        sizes[shown] = row.steps[shown].size;
+    }
     sizes[level] = size;
     // Level 0 draws at every size above level 1's; its own only holds the others below it.
     sizes[0] = std::max(sizes[0], size);
@@ -445,8 +450,9 @@ auto draw_lod_size_bar(const lod_sizes_row& row, hpp::optional<float> shown_size
 }
 } // namespace
 
-auto make_lod_level_steps(const std::vector<float>& own_sizes, const std::vector<asset_handle<mesh>>& lods)
-    -> std::vector<lod_size_step>
+auto make_lod_level_steps(const std::vector<float>& own_sizes,
+                          const lod_unseen_sizes& unseen_sizes,
+                          const std::vector<asset_handle<mesh>>& lods) -> std::vector<lod_size_step>
 {
     const auto base = !lods.empty() ? lods.front().try_get() : nullptr;
     if(!base || asset_handle<mesh>::is_empty(base))
@@ -455,7 +461,7 @@ auto make_lod_level_steps(const std::vector<float>& own_sizes, const std::vector
     }
     const bool is_mesh_per_level = lods.size() > 1;
     const auto level_count = is_mesh_per_level ? uint32_t(lods.size()) : base->get_lod_count();
-    const auto sizes = resolve_lod_screen_sizes(own_sizes, level_count);
+    const auto sizes = resolve_lod_screen_sizes(own_sizes, unseen_sizes, level_count);
     const auto base_faces = base->get_lod_face_count(0);
 
     std::vector<lod_size_step> steps(level_count);

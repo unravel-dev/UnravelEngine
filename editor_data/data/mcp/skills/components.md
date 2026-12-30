@@ -837,8 +837,9 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   see-through surfaces and particles: lower first; equal values far to near).
   Its levels of detail switch by size on screen: lod_screen_sizes holds the
   share of the view's height at which each level takes over from the one
-  before, level 0 first (empty: 1.0, 0.3, then half of the one before), and
-  below cull_screen_size nothing draws (0 never hides it).
+  before, level 0 first (empty: 1.0, 0.3, then half of the one before, or
+  larger where a level looks the same as full detail sooner), and below
+  cull_screen_size nothing draws (0 never hides it).
   A mesh with morph targets (blend shapes) gets one weight per target: 0 is
   the rest shape, 1 the target's full shape, values past 1 or below 0 are
   kept. Set them with scene_set_morph_weights_batch {"items":[{"entity_id":
