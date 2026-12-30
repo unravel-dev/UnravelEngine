@@ -200,8 +200,8 @@ namespace Unravel.Core
 
         /// <summary>
         /// The share of the view's height at which each level of detail takes over from the one before, level 0 first.
-        /// Empty takes the default sizes: 1, 0.3, then half of the one before. Setting null empties it. The array is a
-        /// copy: change it and set it again.
+        /// Empty takes the default sizes: 1, 0.3, then half of the one before, or larger ones where a level looks the
+        /// same as full detail sooner. Setting null empties it. The array is a copy: change it and set it again.
         /// </summary>
         public float[] lodScreenSizes
         {

@@ -6,6 +6,7 @@
 #include <engine/assets/asset_handle.h>
 
 #include "gpu_program.h"
+#include "lod_screen_sizes.h"
 #include "material.h"
 #include "material_instance.h"
 #include "mesh.h"
@@ -69,7 +70,7 @@ struct per_camera_lod_state
 struct lod_switches
 {
     /// The most levels it holds.
-    static constexpr uint32_t MAX_LEVELS = 8;
+    static constexpr uint32_t MAX_LEVELS = MAX_KEPT_LOD_SIZES;
 
     /// The squared screen radius (compute_bounds_screen_radius_squared) at which each level past the first takes over.
     std::array<float, MAX_LEVELS - 1> radii_squared{};
@@ -786,6 +787,10 @@ public:
     /// still loading, as the count of its levels does.
     auto get_lod_switches() const -> lod_switches;
 
+    /// What the model's mesh knows of its levels (mesh::get_lod_unseen_sizes), waited for while it loads. Nothing is
+    /// known of a mesh per level, nor where a material moves the vertices.
+    auto get_lod_unseen_sizes() const -> lod_unseen_sizes;
+
     /// Where the levels of @p shape, the mesh the model draws, take over for one of its submeshes, which is drawn at a
     /// coarser level than the model when it alone is that small (model_part_view). None for a model that overrides its
     /// level, whose levels are meshes of their own, or whose mesh has other submeshes at each.
@@ -956,6 +961,18 @@ public:
     static auto fallback_material() -> asset_handle<material>&;
 
 private:
+    /// How many levels of detail a model has, and the unseen sizes they draw by (get_lod_unseen_sizes).
+    struct model_levels
+    {
+        uint32_t count{0};
+        lod_unseen_sizes unseen_sizes{};
+    };
+    /// The levels inside @p loaded; none for null.
+    auto read_levels(const mesh* loaded) const -> model_levels;
+    /// Whether a loaded material the model draws with moves the vertices (graph_material::uses_world_position_offset).
+    auto has_vertex_offsets() const -> bool;
+    /// The model's levels, waited for while a single mesh loads. Nothing is known of a mesh per level.
+    auto get_levels() const -> model_levels;
 
     /**
      * @brief Resizes the materials based on the mesh.

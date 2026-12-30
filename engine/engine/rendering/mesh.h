@@ -5,6 +5,7 @@
 #include <engine/rendering/gi/gi_mesh_cards.h>
 #include <engine/rendering/gi/mesh_sdf.h>
 #include <engine/rendering/gi/mesh_sdf_baker.h>
+#include <engine/rendering/lod_screen_sizes.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/morph_targets.h>
 #include <base/basetypes.hpp>
@@ -433,7 +434,7 @@ public:
         submesh_array_map_t skinned_submesh_indices_;
         ///< Cached non-skinned submesh indices per data group
         submesh_array_map_t non_skinned_submesh_indices_;
-        ///< Error metric for this LOD (from meshoptimizer)
+        ///< See lod_load_data::simplification_error
         float simplification_error_{0.0f};
     };
 
@@ -462,7 +463,8 @@ public:
         uint32_t face_count = 0;
         ///< Submeshes for this LOD (face ranges may differ from base LOD)
         std::vector<mesh::submesh> submeshes;
-        ///< Error metric for this LOD (from meshoptimizer)
+        ///< The simplifier's error of the level, in shape and attributes: a mean around the worst vertex, the largest of
+        ///< any submesh, as a share of the longest side of that submesh's box
         float simplification_error = 0.0f;
     };
 
@@ -1274,6 +1276,10 @@ public:
      */
     auto get_lod_count() const -> uint32_t;
 
+    /// The screen sizes below which nobody sees that a level is not full detail, on the whole mesh or a submesh alone.
+    /// None is known of a mesh with bones or morph targets, nor of one whose vertices its material or the wind moves.
+    auto get_lod_unseen_sizes() const -> const lod_unseen_sizes&;
+
     /**
      * @brief Gets the face count for a specific LOD level.
      * @param lod_index LOD index (0 = base, 1+ = simplified)
@@ -1584,6 +1590,10 @@ protected:
     auto find_lod_level(uint32_t lod_index) const -> const lod_level*;
     ///< Current LOD count (including base LOD 0).
     uint32_t lod_count_ = 1;
+    /// Works the unseen sizes out of the levels' errors, whenever the levels are set.
+    void update_lod_unseen_sizes();
+    /// See get_lod_unseen_sizes.
+    lod_unseen_sizes lod_unseen_sizes_{};
 
     /// Compares the submeshes of the levels, whenever those are set.
     void update_same_submeshes();

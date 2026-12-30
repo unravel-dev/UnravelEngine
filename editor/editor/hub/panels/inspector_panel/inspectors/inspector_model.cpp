@@ -49,7 +49,10 @@ auto find_scene_view_size(rtti::context& ctx, const model_component& data) -> hp
 /// The levels of detail of @p shown and the size below which it is hidden; empty until its mesh is loaded.
 auto make_model_lod_steps(const model& shown) -> std::vector<lod_size_step>
 {
-    auto steps = make_lod_level_steps(shown.get_lod_screen_sizes(), shown.get_lods());
+    // The sizes are read off the mesh, which an inspector never waits for.
+    const bool is_loaded = !shown.get_lods().empty() && shown.get_lods().front().try_get() != nullptr;
+    const auto unseen_sizes = is_loaded ? shown.get_lod_unseen_sizes() : lod_unseen_sizes{};
+    auto steps = make_lod_level_steps(shown.get_lod_screen_sizes(), unseen_sizes, shown.get_lods());
     if(!steps.empty())
     {
         steps.push_back(make_hidden_lod_step(shown.get_cull_screen_size()));

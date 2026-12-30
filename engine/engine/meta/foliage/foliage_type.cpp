@@ -137,7 +137,7 @@ REFLECT(foliage_type)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "lod_screen_sizes"},
             entt::attribute{"pretty_name", "LOD Screen Sizes"},
-            entt::attribute{"tooltip", "The share of the view's height at which each level of detail takes over from the one before, level 0 first. Empty takes the default sizes: 1.0, 0.3, then half of the one before."},
+            entt::attribute{"tooltip", "The share of the view's height at which each level of detail takes over from the one before, level 0 first. Empty takes the default sizes: 1.0, 0.3, then half of the one before, or larger ones where a level looks the same as full detail sooner."},
             entt::attribute{"element_label", "LOD"},
         })
         .data<&foliage_type::cull_screen_size>("cull_screen_size"_hs)
