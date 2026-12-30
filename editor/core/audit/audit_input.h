@@ -486,7 +486,7 @@ struct script_message
 /// Where the code analysis finds what it needs.
 struct code_tool_paths
 {
-    /// The dotnet host the script compiler runs on.
+    /// The dotnet host the script compiler runs on (UTF-8).
     std::string dotnet;
     /// The analysis tool's assembly.
     fs::path tool;

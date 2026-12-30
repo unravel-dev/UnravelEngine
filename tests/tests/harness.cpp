@@ -3,8 +3,8 @@
 #include <concurrency/parallel.h>
 #include <concurrency/threading_mode.h>
 #include <graphics/graphics.h>
-#include <process/process.h>
-#include <subprocess/subprocess.hpp>
+#include <process/current_process.h>
+#include <process/subprocess.hpp>
 
 #include <algorithm>
 #include <atomic>

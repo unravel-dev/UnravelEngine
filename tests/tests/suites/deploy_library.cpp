@@ -43,9 +43,6 @@
  *     byte, icon images per size, and on Windows a copied executable's icon and version replaced and read
  *     back as Windows reads them; the window icon file written beside executables that carry no icon;
  *   - run arguments: split on whitespace, quoted for a device shell;
- *   - subprocess::call hands over output lines, adds environment variables and ends its process when its stop
- *     check says so; subprocess::stream stops its process at once, and reports a program that does not exist as
- *     not started;
  *   - a cancelled deploy's cooks: nothing more is cooked and the cook throws;
  *   - a protocol shipped packed, loose, packed again, as a patch over a kept release and full again,
  *     with left out assets; a script library the deploy built shipped in place of the editor's; a protocol
@@ -58,8 +55,7 @@
  *     build id and login failures read from its output;
  *   - a failed dependency scan throws every time, and is not kept (the scan itself: "binary dependencies");
  *   - folder checks: earlier deploys, a build's stamp (started, finished), Android package folders, inside /
- *     outside, an executable in use;
- *   - unravel::process::spawn_detached runs a program and reports one that does not start.
+ *     outside, an executable in use.
  * Everything lives in a temp folder.
  */
 
@@ -95,9 +91,8 @@
 #include <filesystem/filesystem.h>
 #include <filesystem/pack.h>
 #include <graphics/graphics.h>
-#include <process/process.h>
+#include <process/subprocess.hpp>
 #include <string_utils/utils.h>
-#include <subprocess/subprocess.hpp>
 
 #include <bimg/bimg.h>
 #include <bimg/decode.h>
@@ -108,12 +103,10 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <set>
 #include <string>
-#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -137,11 +130,6 @@ using unravel::deploy_settings;
 constexpr const char* TEST_PROTOCOL = "unravel-tests-deploy";
 constexpr std::size_t COMPILED_WALL_SIZE = 123;
 constexpr std::size_t COMPILED_FONT_SIZE = 77;
-constexpr auto SPAWN_WAIT = std::chrono::seconds(10);
-constexpr auto SPAWN_POLL = std::chrono::milliseconds(50);
-/// A file a process prints, larger than the output limit of the call that runs it.
-constexpr std::size_t SUBPROCESS_OUTPUT_FILE_SIZE = 256 * 1024;
-constexpr std::size_t SUBPROCESS_OUTPUT_LIMIT = 64 * 1024;
 
 auto get_temp_folder() -> fs::path
 {
@@ -1779,7 +1767,7 @@ void test_gradle_arguments()
     params.permissions_manifest = "/tmp/permissions/AndroidManifest.xml";
     params.trimmed_framework_list = "/tmp/trimmed_framework.txt";
     auto arguments = deployment::make_gradle_arguments(tools, params);
-    check(!arguments.empty() && arguments.front() == tools.java.string(), "Java runs Gradle's wrapper");
+    check(!arguments.empty() && arguments.front() == fs::to_utf8_string(tools.java), "Java runs Gradle's wrapper");
     check(contains_argument(arguments, "assembleDebug") && !contains_argument(arguments, "assembleRelease"), "a debug build");
     check(!contains_argument(arguments, "--no-daemon") && contains_argument(arguments, "-Dorg.gradle.daemon.idletimeout=600000"),
           "a debug build keeps Gradle's daemon for the next build, for ten minutes");
@@ -2447,74 +2435,8 @@ void test_run_arguments()
               with_options[plain.size() + 1] == "arguments" && with_options.back() == "'--gfx-stats --novsync'",
           "the options go in one quoted extra of the start intent");
     const auto adb_command = deployment::make_adb_command("/sdk/platform-tools/adb", "serial", {"logcat", "-c"});
-    check(adb_command == std::vector<std::string>{fs::path("/sdk/platform-tools/adb").string(), "-s", "serial", "logcat", "-c"},
+    check(adb_command == std::vector<std::string>{fs::to_utf8_string("/sdk/platform-tools/adb"), "-s", "serial", "logcat", "-c"},
           "an adb command names its device before its arguments");
-}
-
-//-----------------------------------------------------------------------------
-// subprocess
-//-----------------------------------------------------------------------------
-
-void test_subprocess(const fs::path& root)
-{
-    std::printf("test_subprocess\n");
-#ifdef _WIN32
-    const char* shell = std::getenv("ComSpec");
-    const std::vector<std::string> echo = {shell == nullptr ? "cmd.exe" : shell, "/c", "echo first&& echo %UNRAVEL_TEST_VALUE%"};
-    const std::vector<std::string> waiting = {"ping", "-n", "60", "127.0.0.1"};
-#else
-    const std::vector<std::string> echo = {"/bin/sh", "-c", "echo first; echo $UNRAVEL_TEST_VALUE"};
-    const std::vector<std::string> waiting = {"sleep", "60"};
-#endif
-    std::vector<std::string> lines;
-    const auto result = subprocess::call(echo,
-                                         {"UNRAVEL_TEST_VALUE=second"},
-                                         [&lines](const std::string& line)
-                                         {
-                                             lines.push_back(line);
-                                         });
-    check(result.started && result.retcode == 0, "a process runs with a changed environment");
-    check(lines.size() >= 2 && lines[0].rfind("first", 0) == 0 && lines[1].rfind("second", 0) == 0,
-          "its output arrives line by line, without line breaks, and sees the added variable");
-    check(result.out_output.find("second") != std::string::npos, "its whole output is kept too");
-    check(!subprocess::call({(root / "no_such_program.exe").string()}).started, "a program that does not exist does not start");
-    // Output without line breaks, so that only the byte count can end it.
-    fs::error_code err;
-    fs::create_directories(root, err);
-    const auto long_output = root / "long_output.txt";
-    std::ofstream(long_output, std::ios::binary) << std::string(SUBPROCESS_OUTPUT_FILE_SIZE, 'x');
-#ifdef _WIN32
-    // type reads a forward slash as the start of a switch.
-    const std::vector<std::string> print_file = {shell == nullptr ? "cmd.exe" : shell,
-                                                 "/c",
-                                                 "type",
-                                                 fs::path(long_output).make_preferred().string()};
-#else
-    const std::vector<std::string> print_file = {"cat", long_output.string()};
-#endif
-    const auto cut = subprocess::call(print_file, {}, {}, {}, SUBPROCESS_OUTPUT_LIMIT);
-    check(cut.started && cut.is_output_cut && cut.out_output.size() == SUBPROCESS_OUTPUT_LIMIT,
-          "output beyond the limit ends the process and only the output up to the limit is kept: " +
-              std::to_string(cut.out_output.size()) + " bytes, exit code " + std::to_string(cut.retcode) + ", " +
-              cut.out_output.substr(0, 200));
-    const auto whole = subprocess::call(print_file);
-    check(!whole.is_output_cut && whole.out_output.size() == SUBPROCESS_OUTPUT_FILE_SIZE,
-          "without a limit the whole output is kept: " + std::to_string(whole.out_output.size()) + " bytes, " +
-              whole.out_output.substr(0, 200));
-    fs::remove(long_output, err);
-    const auto call_begin = std::chrono::steady_clock::now();
-    const auto stopped = subprocess::call(waiting, {}, {}, []() { return true; });
-    check(stopped.started && std::chrono::steady_clock::now() - call_begin < std::chrono::seconds(20),
-          "a call whose stop check says so ends its process");
-    subprocess::stream stream;
-    check(stream.start(waiting, {}), "a stream starts a process");
-    check(stream.is_running(), "it runs");
-    const auto stop_begin = std::chrono::steady_clock::now();
-    stream.stop();
-    check(!stream.is_running() && std::chrono::steady_clock::now() - stop_begin < std::chrono::seconds(20),
-          "stopping ends it at once");
-    check(!stream.start({(root / "no_such_program.exe").string()}, {}) && !stream.is_running(),
-          "a stream of a program that does not exist does not start, so the next program can be tried");
 }
 
 void test_pack_inputs(const fs::path& root)
@@ -3350,38 +3272,6 @@ void test_folders(const fs::path& root)
 #endif
 }
 
-auto wait_for_file(const fs::path& file) -> bool
-{
-    const auto deadline = std::chrono::steady_clock::now() + SPAWN_WAIT;
-    while(std::chrono::steady_clock::now() < deadline)
-    {
-        if(read_text(file).find("spawned") != std::string::npos)
-        {
-            return true;
-        }
-        std::this_thread::sleep_for(SPAWN_POLL);
-    }
-    return false;
-}
-
-void test_spawn_detached(const fs::path& root)
-{
-    std::printf("test_spawn_detached\n");
-    fs::error_code ec;
-    fs::create_directories(root, ec);
-#ifdef _WIN32
-    const char* shell = std::getenv("ComSpec");
-    const std::vector<std::string> arguments = {shell == nullptr ? "cmd.exe" : shell, "/c", "echo spawned> marker.txt"};
-#else
-    const std::vector<std::string> arguments = {"/bin/sh", "-c", "echo spawned > marker.txt"};
-#endif
-    const auto error = unravel::process::spawn_detached(arguments, root.string());
-    check(!error, "a program starts: " + error.message());
-    check(!error && wait_for_file(root / "marker.txt"), "it runs in the working directory given");
-    const auto failed = unravel::process::spawn_detached({(root / "no_such_program.exe").string()}, root.string());
-    check(static_cast<bool>(failed), "a program that does not exist reports an error");
-}
-
 void run_deploy_library_suite(rtti::context&)
 {
     const auto temp = get_temp_folder();
@@ -3450,7 +3340,6 @@ void run_deploy_library_suite(rtti::context&)
         RUN_CASE(test_windows_version_resource());
         RUN_CASE(test_windows_executable_resources(temp / "windows_executable"));
         RUN_CASE(test_run_arguments());
-        RUN_CASE(test_subprocess(temp / "subprocess"));
         RUN_CASE(test_pack_inputs(temp / "inputs"));
         RUN_CASE(test_cooked_only_pack_inputs(temp / "cooked_only_inputs"));
         RUN_CASE(test_stale_binaries(temp / "binaries"));
@@ -3473,7 +3362,6 @@ void run_deploy_library_suite(rtti::context&)
         RUN_CASE(test_steamcmd_output());
         RUN_CASE(test_failed_scan_throws(temp / "dependencies"));
         RUN_CASE(test_folders(temp / "folders"));
-        RUN_CASE(test_spawn_detached(temp / "spawn"));
     }
     catch(const std::exception& ex)
     {

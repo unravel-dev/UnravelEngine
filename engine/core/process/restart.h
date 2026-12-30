@@ -1,8 +1,8 @@
 #pragma once
 
 /**
- * @file process.h
- * @brief Cross-platform process restart helpers.
+ * @file restart.h
+ * @brief Replaces the running application with a new start of itself.
  *
  * spawn_replacement picks the platform handoff and calls release_resources at the
  * right time:
@@ -22,7 +22,6 @@
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -38,16 +37,6 @@ struct restart_result
     bool resources_released{false};
     std::error_code error{};
 };
-
-/**
- * @brief Resolves the path of the currently running executable.
- */
-[[nodiscard]] auto get_executable_path() -> std::string;
-
-/**
- * @brief Returns the current process identifier.
- */
-[[nodiscard]] auto get_current_process_id() -> std::uint64_t;
 
 /**
  * @brief Whether this platform can start a replacement of the current executable (@ref spawn_replacement): Windows
@@ -79,32 +68,6 @@ struct restart_result
  * A missing or already-dead process is treated as success.
  */
 [[nodiscard]] auto wait_for_process_exit(std::uint64_t process_id) -> bool;
-
-/**
- * @brief Starts another program and returns without waiting for it.
- *
- * The child shares no pipes or files with the caller (its standard streams go nowhere, a console
- * program's console stays hidden), runs in its own process group (POSIX: its own session), and keeps
- * running when the caller exits. For launching an application, such as a built game, from a tool that
- * must stay responsive.
- *
- * @param arguments The program, by path (UTF-8; POSIX does not look it up on PATH), followed by its
- * arguments.
- * @param working_directory The child's working directory (UTF-8); empty keeps the caller's.
- * @return Empty when the program started.
- */
-[[nodiscard]] auto spawn_detached(const std::vector<std::string>& arguments, const std::string& working_directory)
-    -> std::error_code;
-
-/**
- * @brief Quotes a single argument for Windows CreateProcess command lines.
- */
-[[nodiscard]] auto quote_windows_argument(std::string_view argument) -> std::string;
-
-/**
- * @brief Builds a writable Windows command line from an argv-style vector.
- */
-[[nodiscard]] auto build_windows_command_line(const std::vector<std::string>& arguments) -> std::wstring;
 
 /**
  * @brief Builds full argv for a replacement process (exe + app args + internal flags).

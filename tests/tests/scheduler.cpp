@@ -1,7 +1,7 @@
 #include "runner.h"
 
 #include <concurrency/concurrentqueue.h>
-#include <subprocess/subprocess.hpp>
+#include <process/subprocess.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -113,7 +113,7 @@ public:
         if(!call.started)
         {
             result_.result = outcome::crashed;
-            result_.reason = "The worker did not start: " + call.out_output;
+            result_.reason = call.out_output;
         }
         else if(has_timeout_line_)
         {

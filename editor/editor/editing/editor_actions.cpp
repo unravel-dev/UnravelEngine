@@ -76,7 +76,7 @@
 #include <filesystem/filesystem.h>
 #include <ospp/message_box.h>
 #include <filesystem/watcher.h>
-#include <process/process.h>
+#include <process/spawn_detached.h>
 #include <script_editor/script_editor_command.h>
 
 

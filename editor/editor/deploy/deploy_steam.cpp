@@ -9,8 +9,8 @@
 #include <editor/system/project_manager.h>
 #include <engine/threading/threader.h>
 #include <logging/logging.h>
+#include <process/subprocess.hpp>
 #include <string_utils/utils.h>
-#include <subprocess/subprocess.hpp>
 
 #include <hpp/finally.hpp>
 
@@ -98,9 +98,9 @@ void run_upload(const steam_upload_plan& plan)
         &is_deploy_cancelled);
     if(!result.started)
     {
-        throw std::runtime_error(fmt::format("steamcmd did not start ({}). Install it, then set its path in Editor "
-                                             "Settings > External Tools, or put it on PATH.",
-                                             arguments.front()));
+        throw std::runtime_error(fmt::format("{} Install it, then set its path in Editor Settings > External Tools, "
+                                             "or put it on PATH.",
+                                             result.out_output));
     }
     // Steam commits a build when its upload finished: an ended steamcmd leaves none.
     throw_if_deploy_cancelled();

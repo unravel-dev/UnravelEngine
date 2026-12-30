@@ -69,7 +69,6 @@
 #include <imgui/imgui_internal.h>
 #include <imgui_widgets/imcoolbar.h>
 #include <logging/logging.h>
-#include <subprocess/subprocess.hpp>
 #include <editor/hub/panels/inspector_panel/inspectors/inspectors.h>
 
 namespace unravel

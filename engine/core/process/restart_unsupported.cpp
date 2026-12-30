@@ -1,4 +1,4 @@
-#include "process.h"
+#include "restart.h"
 
 #include <cerrno>
 #include <system_error>
@@ -16,16 +16,6 @@ auto make_unsupported_error() -> std::error_code
 }
 
 } // namespace
-
-auto get_executable_path() -> std::string
-{
-    return {};
-}
-
-auto get_current_process_id() -> std::uint64_t
-{
-    return 0;
-}
 
 auto can_spawn_replacement() -> bool
 {

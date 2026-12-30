@@ -38,9 +38,10 @@
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <logging/logging.h>
 #include <ospp/url.h>
-#include <process/process.h>
+#include <process/current_process.h>
+#include <process/spawn_detached.h>
+#include <process/subprocess.hpp>
 #include <string_utils/utils.h>
-#include <subprocess/subprocess.hpp>
 #include <version/version.h>
 
 // must be below all
@@ -208,7 +209,7 @@ void run_post_command(const deploy_plan& plan)
     throw_if_deploy_cancelled();
     if(!result.started)
     {
-        throw std::runtime_error("The system's command interpreter did not start.");
+        throw std::runtime_error(result.out_output);
     }
     if(result.retcode != 0)
     {

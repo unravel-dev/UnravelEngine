@@ -227,7 +227,7 @@ void test_missing_parameter()
 void test_program_help()
 {
     // A runner that ignored --help would run the selected suites, so none is selected.
-    const auto program = get_tool_path("unravel-tests").string();
+    const auto program = fs::to_utf8_string(get_tool_path("unravel-tests"));
     for(const auto* flag : {"--help", "-h"})
     {
         const auto result = run_tool({program, "--suite", "no suite has this name", flag}, std::chrono::seconds(60));
@@ -248,7 +248,7 @@ void test_program_help()
 void test_program_unknown_argument()
 {
     // A runner that took the argument would run the selected suites, so none is selected.
-    const auto program = get_tool_path("unravel-tests").string();
+    const auto program = fs::to_utf8_string(get_tool_path("unravel-tests"));
     for(const auto* argument : {"stray", "--unknown"})
     {
         const auto result =

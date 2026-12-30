@@ -9,7 +9,7 @@
 
 #include <filesystem/filesystem.h>
 #include <logging/logging.h>
-#include <process/process.h>
+#include <process/current_process.h>
 #include <reflection/reflection.h>
 #include <reflection/registration.h>
 #include <service/service.h>
@@ -120,7 +120,9 @@ auto make_worker_arguments() -> std::vector<std::string>
             }
             continue;
         }
-        arguments.push_back(argument);
+        // Windows gives main its arguments in the system code page, and a program is started with UTF-8.
+        const auto text = fs::path(argument).u8string();
+        arguments.emplace_back(text.begin(), text.end());
     }
     return arguments;
 }

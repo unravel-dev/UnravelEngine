@@ -1,18 +1,31 @@
 set(target_name process)
 
+# Everything about processes: the running one, its restart, programs started to live on their own and programs whose
+# output is read. subprocess.h is https://github.com/sheredom/subprocess.h at commit dd21826, unchanged:
+# only subprocess.cpp includes it, and what it lacks goes there.
 set(process_sources
-    process.h
+    command_line.h
+    command_line.cpp
+    current_process.h
+    current_process.cpp
+    environment.h
+    environment.cpp
+    restart.h
+    restart.cpp
+    spawn_detached.h
     startup_arguments.h
     startup_arguments.cpp
-    command_line.cpp
+    subprocess.h
+    subprocess.hpp
+    subprocess.cpp
 )
 
 if(WIN32)
-    list(APPEND process_sources process_windows.cpp)
+    list(APPEND process_sources restart_windows.cpp spawn_detached_windows.cpp windows_helpers.h)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND process_sources process_linux.cpp process_posix.cpp)
+    list(APPEND process_sources restart_linux.cpp spawn_detached_posix.cpp)
 else()
-    list(APPEND process_sources process_fallback.cpp process_posix.cpp)
+    list(APPEND process_sources restart_unsupported.cpp spawn_detached_posix.cpp)
 endif()
 
 add_library(${target_name} ${process_sources})

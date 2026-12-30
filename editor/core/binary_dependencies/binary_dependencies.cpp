@@ -4,8 +4,8 @@
 
 #include <base/platform/config.hpp>
 #include <logging/logging.h>
+#include <process/subprocess.hpp>
 #include <string_utils/utils.h>
-#include <subprocess/subprocess.hpp>
 
 #include <map>
 #include <sstream>
@@ -87,6 +87,10 @@ auto find_local_libraries(const fs::path& executable) -> std::vector<std::string
     return find_pe_local_libraries(executable);
 #else
     const auto result = subprocess::call({"ldd", executable.string()});
+    if(!result.started)
+    {
+        throw std::runtime_error(result.out_output);
+    }
     if(result.retcode != 0 || result.out_output.empty())
     {
         throw std::runtime_error(fmt::format("The dependency scan of {} failed (exit code {}): {}",

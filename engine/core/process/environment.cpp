@@ -5,13 +5,7 @@
 #include <cwchar>
 
 #if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include "windows_helpers.h"
 #else
 extern char** environ;
 #endif
@@ -41,15 +35,11 @@ auto get_current_environment() -> std::vector<std::string>
 {
     std::vector<std::string> entries;
 #if defined(_WIN32)
-    // The wide block, converted to the ANSI code page: subprocess.h starts processes with CreateProcessA.
+    // subprocess.h takes UTF-8.
     wchar_t* block = GetEnvironmentStringsW();
     for(const wchar_t* entry = block; entry != nullptr && *entry != L'\0'; entry += std::wcslen(entry) + 1)
     {
-        const int length = static_cast<int>(std::wcslen(entry));
-        const int size = WideCharToMultiByte(CP_ACP, 0, entry, length, nullptr, 0, nullptr, nullptr);
-        std::string converted(static_cast<std::size_t>(size), '\0');
-        WideCharToMultiByte(CP_ACP, 0, entry, length, converted.data(), size, nullptr, nullptr);
-        entries.push_back(std::move(converted));
+        entries.push_back(unravel::process::wide_to_utf8(entry));
     }
     if(block != nullptr)
     {

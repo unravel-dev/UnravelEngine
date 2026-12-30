@@ -17,7 +17,7 @@ target_include_directories(${target_name}
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
 )
-target_link_libraries(${target_name} PUBLIC engine PRIVATE subprocess)
+target_link_libraries(${target_name} PUBLIC engine PRIVATE process)
 if(WIN32)
     target_link_libraries(${target_name} PRIVATE winhttp)
 endif()

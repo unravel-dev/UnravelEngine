@@ -4,7 +4,7 @@
 #include <hpp/uuid.hpp>
 #include <logging/logging.h>
 #include <ser20/external/simdjson/simdjson.h>
-#include <subprocess/subprocess.hpp>
+#include <process/subprocess.hpp>
 
 #include <fstream>
 
@@ -169,14 +169,14 @@ auto run_code_analysis(const code_tool_paths& paths, const std::function<bool()>
         return result;
     }
     const auto output = fs::temp_directory_path(ec) / ("unravel-code-audit-" + hpp::to_string(generate_uuid()) + ".json");
-    std::vector<std::string> args{paths.dotnet, "exec", paths.tool.string(), "--assembly", paths.assembly.string()};
+    std::vector<std::string> args{paths.dotnet, "exec", fs::to_utf8_string(paths.tool), "--assembly", fs::to_utf8_string(paths.assembly)};
     for(const auto& folder : paths.reference_folders)
     {
         args.emplace_back("--references");
-        args.push_back(folder.string());
+        args.push_back(fs::to_utf8_string(folder));
     }
     args.emplace_back("--out");
-    args.push_back(output.string());
+    args.push_back(fs::to_utf8_string(output));
     const auto call = subprocess::call(args, {}, {}, should_stop, TOOL_OUTPUT_LIMIT);
     std::string text;
     const bool has_output = read_whole_text(output, text);
@@ -188,7 +188,7 @@ auto run_code_analysis(const code_tool_paths& paths, const std::function<bool()>
     }
     if(!call.started)
     {
-        result.error = fmt::format("The .NET host could not start ({}).", paths.dotnet);
+        result.error = call.out_output;
         return result;
     }
     if(call.retcode != 0 || !has_output)

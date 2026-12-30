@@ -9,8 +9,8 @@
 #include <editor/system/project_manager.h>
 #include <engine/threading/threader.h>
 #include <logging/logging.h>
+#include <process/subprocess.hpp>
 #include <string_utils/utils.h>
-#include <subprocess/subprocess.hpp>
 #include <hpp/finally.hpp>
 #include <version/version.h>
 
@@ -353,7 +353,13 @@ void symbolize_crash(const android_package_plan& plan, const std::vector<std::st
             stream << line << '\n';
         }
     }
-    std::vector<std::string> arguments{ndk_stack.string(), "-sym", symbols.string(), "-i", report_file.string()};
+    // cmd runs the tool on Windows, so its name keeps the separators cmd writes.
+    const auto tool = fs::path(ndk_stack).make_preferred().u8string();
+    std::vector<std::string> arguments{std::string(tool.begin(), tool.end()),
+                                       "-sym",
+                                       fs::to_utf8_string(symbols),
+                                       "-i",
+                                       fs::to_utf8_string(report_file)};
 #if defined(_WIN32)
     arguments.insert(arguments.begin(), {"cmd", "/c"});
 #endif
@@ -561,7 +567,7 @@ private:
 
     static auto install_package(const android_package_plan& plan) -> subprocess::call_result
     {
-        return run_adb(plan.tools, plan.device, {"install", "-r", plan.output.string()});
+        return run_adb(plan.tools, plan.device, {"install", "-r", fs::to_utf8_string(plan.output)});
     }
 
     static void uninstall(const android_package_plan& plan)
@@ -747,9 +753,9 @@ auto has_ready_device(const std::vector<android_device>& devices) -> bool
                        });
 }
 
-auto read_devices(const std::string& adb) -> std::vector<android_device>
+auto read_devices(const fs::path& adb) -> std::vector<android_device>
 {
-    return parse_android_devices(subprocess::call({adb, "devices", "-l"}).out_output);
+    return parse_android_devices(subprocess::call({fs::to_utf8_string(adb), "devices", "-l"}).out_output);
 }
 
 /**
@@ -757,7 +763,7 @@ auto read_devices(const std::string& adb) -> std::vector<android_device>
  * and no longer than WIRELESS_CONNECTED_GRACE after the first one connected: the other phones answer as fast,
  * and the rest are services nothing answers at anymore.
  */
-void connect_wireless_services(const std::string& adb, const std::vector<wireless_debugging_service>& services)
+void connect_wireless_services(const fs::path& adb, const std::vector<wireless_debugging_service>& services)
 {
     // Shared with the streams' reader threads, which may outlive this call's loop by a line.
     auto has_connected = std::make_shared<std::atomic<bool>>(false);
@@ -772,7 +778,7 @@ void connect_wireless_services(const std::string& adb, const std::vector<wireles
                 *has_connected = true;
             }
         };
-        if(connect->start({adb, "connect", service.address}, on_line))
+        if(connect->start({fs::to_utf8_string(adb), "connect", service.address}, on_line))
         {
             connects.push_back(std::move(connect));
         }
@@ -800,7 +806,7 @@ void connect_wireless_services(const std::string& adb, const std::vector<wireles
 }
 
 /// The devices once an adb server that was just started has discovered a ready one, or ADB_DISCOVERY_WAIT passed.
-auto wait_for_discovery(const std::string& adb) -> std::vector<android_device>
+auto wait_for_discovery(const fs::path& adb) -> std::vector<android_device>
 {
     const auto deadline = std::chrono::steady_clock::now() + ADB_DISCOVERY_WAIT;
     std::vector<android_device> devices;
@@ -815,7 +821,7 @@ auto wait_for_discovery(const std::string& adb) -> std::vector<android_device>
 /// One entry per phone: each ready device's own serial number tells the connections to one phone apart
 /// from other phones. The same call reads what the device list shows of each: its name, model and Android
 /// version.
-auto merge_connections(const std::string& adb, std::vector<android_device> devices) -> std::vector<android_device>
+auto merge_connections(const fs::path& adb, std::vector<android_device> devices) -> std::vector<android_device>
 {
     const auto command = get_android_device_properties_command();
     for(auto& device : devices)
@@ -840,12 +846,12 @@ auto list_devices(const android_toolchain& tools) -> std::vector<android_device>
     {
         return {};
     }
-    const auto adb = tools.adb.string();
-    const auto first = subprocess::call({adb, "devices", "-l"});
+    const auto& adb = tools.adb;
+    const auto first = subprocess::call({fs::to_utf8_string(adb), "devices", "-l"});
     auto devices = parse_android_devices(first.out_output);
     if(!has_ready_device(devices))
     {
-        connect_wireless_services(adb, parse_wireless_debugging_services(subprocess::call({adb, "mdns", "services"}).out_output));
+        connect_wireless_services(adb, parse_wireless_debugging_services(subprocess::call({fs::to_utf8_string(adb), "mdns", "services"}).out_output));
         devices = read_devices(adb);
     }
     if(!has_ready_device(devices) && first.out_output.find(ADB_SERVER_STARTED) != std::string::npos)
@@ -1282,7 +1288,7 @@ void build_android_package(const android_package_plan& plan)
     throw_if_deploy_cancelled();
     if(!result.started)
     {
-        throw std::runtime_error(fmt::format("Java did not start ({}).", plan.tools.java.generic_string()));
+        throw std::runtime_error(result.out_output);
     }
     if(result.retcode != 0)
     {

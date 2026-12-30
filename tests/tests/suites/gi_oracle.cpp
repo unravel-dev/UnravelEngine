@@ -24,6 +24,7 @@
 #include <engine/rendering/gi/gi_pass_constants.h>
 #include <engine/rendering/gi/mesh_sdf_baker.h>
 #include <engine/rendering/gi/mesh_sdf_source.h>
+#include <graphics/graphics.h>
 
 #include <algorithm>
 #include <cctype>
@@ -171,18 +172,19 @@ void test_gi_pass_constants_match_cpp()
 /// constraint - and for GLSL 440 and SPIR-V. An editor-side compile failure silently keeps the
 /// previous shader binary, so it presents as wrong RENDERING (black GI, dead debug views)
 /// rather than as an error anywhere; this is the harness's job to catch pre-ship. Skips when
-/// shaderc is not built alongside the tests.
+/// shaderc is not built alongside the tests, and skips SM 5.0 outside Windows, which Direct3D 11's
+/// compiler is a part of.
 void test_gi_shaders_compile_sm50()
 {
     std::printf("test_gi_shaders_compile_sm50\n");
-#if !defined(GI_TESTS_SHADERC) || !defined(GI_TESTS_SHADER_DIR)
-    skipped("The build does not configure the shaderc location, so the GI shaders do not compile here.");
+#if !defined(GI_TESTS_SHADER_DIR)
+    skipped("The build does not configure the shader directory, so the GI shaders do not compile here.");
 #else
     if(!use_tool("shaderc"))
     {
         return;
     }
-    const fs::path shaderc = GI_TESTS_SHADERC;
+    const fs::path shaderc = get_tool_path("shaderc");
     const fs::path include_dir = GI_TESTS_SHADER_DIR;
     namespace ac = unravel::asset_compiler;
     const fs::path out_dir = temp_path("gi_shader_compile_test");
@@ -207,15 +209,28 @@ void test_gi_shaders_compile_sm50()
     // runtime compile reported.
     struct profile_case
     {
+        bgfx::RendererType::Enum renderer;
         const char* platform;
         const char* profile;
         const char* label;
     };
-    const profile_case profiles[] = {
-        {"windows", "s_5_0", "SM 5.0"},
-        {"linux", "440", "GLSL 440"},
-        {"windows", "spirv", "SPIR-V"},
+    const profile_case tested_profiles[] = {
+        {bgfx::RendererType::Direct3D11, "windows", "s_5_0", "SM 5.0"},
+        {bgfx::RendererType::OpenGL, "linux", "440", "GLSL 440"},
+        {bgfx::RendererType::Vulkan, "windows", "spirv", "SPIR-V"},
     };
+    std::vector<profile_case> profiles;
+    for(const auto& profile : tested_profiles)
+    {
+        if(get_shaderc_renderer_extensions().contains(gfx::get_renderer_filename_extension(profile.renderer)))
+        {
+            profiles.push_back(profile);
+        }
+        else
+        {
+            skipped(std::string("No GI shader is compiled for ") + profile.label + ": this system's shaderc cannot.");
+        }
+    }
     struct compile_job
     {
         std::string variant_name;
@@ -263,15 +278,15 @@ void test_gi_shaders_compile_sm50()
                 const fs::path out_bin = out_dir / (variant_name + "." + profile.profile + ".bin");
                 jobs.push_back({variant_name,
                                 profile.label,
-                                {shaderc.string(),
+                                {fs::to_utf8_string(shaderc),
                                  "-f",
-                                 source.string(),
+                                 fs::to_utf8_string(source),
                                  "-o",
-                                 out_bin.string(),
+                                 fs::to_utf8_string(out_bin),
                                  "-i",
-                                 entry.path().parent_path().string() + ";" + include_dir.string(),
+                                 fs::to_utf8_string(entry.path().parent_path()) + ";" + fs::to_utf8_string(include_dir),
                                  "--varyingdef",
-                                 varying.string(),
+                                 fs::to_utf8_string(varying),
                                  "--type",
                                  compute ? "compute" : (vertex ? "vertex" : "fragment"),
                                  "--define",

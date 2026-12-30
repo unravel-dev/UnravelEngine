@@ -1,8 +1,16 @@
 #include "subprocess.hpp"
+#include "environment.h"
+#include "subprocess.h"
+
+#if defined(_WIN32)
+#include "windows_helpers.h"
+#endif
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
-#include <cstring>
+#include <cstdio>
+#include <system_error>
 
 namespace subprocess
 {
@@ -28,19 +36,36 @@ auto to_pointers(const std::vector<std::string>& strings) -> std::vector<const c
     return pointers;
 }
 
-/// Starts `args_array` with this process's environment plus `changes`; 0 on success.
+/// Why subprocess.h did not start a process, which it leaves as the system's last error; empty when it did.
+auto get_start_error(int result) -> std::error_code
+{
+    if(result == subprocess_error_success)
+    {
+        return {};
+    }
+#if defined(_WIN32)
+    const auto error = unravel::process::make_windows_error(GetLastError());
+#else
+    const std::error_code error(errno, std::generic_category());
+#endif
+    return error ? error : std::make_error_code(std::errc::io_error);
+}
+
+/// Starts `args_array` with this process's environment plus `changes`; empty on success.
 auto start_process(const std::vector<std::string>& args_array, const std::vector<std::string>& changes, subprocess_s& process)
-    -> int
+    -> std::error_code
 {
     const auto arguments = to_pointers(args_array);
     if(changes.empty())
     {
-        return subprocess_create(arguments.data(), CREATE_OPTIONS | subprocess_option_inherit_environment, &process);
+        return get_start_error(
+            subprocess_create(arguments.data(), CREATE_OPTIONS | subprocess_option_inherit_environment, &process));
     }
     // A given environment cannot be combined with inheriting one, so the merge happens here.
     const auto merged = merge_environment(changes);
     const auto environment = to_pointers(merged);
-    return subprocess_create_ex(arguments.data(), CREATE_OPTIONS, environment.data(), &process);
+    return get_start_error(
+        subprocess_create_ex(arguments.data(), CREATE_OPTIONS, environment.data(), nullptr, &process));
 }
 
 /// Nothing here writes to a process: with its input closed, a tool that asks a question reads the end of input
@@ -54,21 +79,32 @@ void close_input(subprocess_s& process)
     }
 }
 
-/// Starts `args_array` with this process's environment plus `changes` and no input; 0 on success.
+/// Starts `args_array` with this process's environment plus `changes` and no input; empty on success.
 auto create(const std::vector<std::string>& args_array, const std::vector<std::string>& changes, subprocess_s& process)
-    -> int
+    -> std::error_code
 {
-    std::memset(&process, 0, sizeof(process));
     if(args_array.empty())
     {
-        return -1;
+        return std::make_error_code(std::errc::invalid_argument);
     }
-    const int result = start_process(args_array, changes, process);
-    if(result == 0)
+    const auto error = start_process(args_array, changes, process);
+    if(!error)
     {
         close_input(process);
     }
-    return result;
+    return error;
+}
+
+/// Says that the program of `args_array` did not start, and why.
+auto describe_failed_start(const std::vector<std::string>& args_array, const std::error_code& error) -> std::string
+{
+    const bool has_name = !args_array.empty() && !args_array.front().empty();
+    auto text = (has_name ? args_array.front() : std::string("A program without a name")) + " did not start. " + error.message();
+    if(text.back() != '.')
+    {
+        text += '.';
+    }
+    return text;
 }
 
 /// Splits output into lines for a callback.
@@ -210,10 +246,10 @@ auto call(const std::vector<std::string>& args_array,
           std::size_t max_output_size) -> call_result
 {
     call_result result;
-    subprocess_s process;
-    if(0 != create(args_array, environment_array, process))
+    subprocess_s process{};
+    if(const auto error = create(args_array, environment_array, process))
     {
-        result.out_output = "Failed to create subprocess for " + (args_array.empty() ? std::string() : args_array.front());
+        result.out_output = describe_failed_start(args_array, error);
         return result;
     }
     result.started = true;
@@ -245,7 +281,7 @@ auto stream::start(const std::vector<std::string>& args_array, line_callback on_
     stop();
     auto started = std::make_shared<state>();
     started->on_line = std::move(on_line);
-    if(0 != create(args_array, {}, started->process))
+    if(create(args_array, {}, started->process))
     {
         return false;
     }

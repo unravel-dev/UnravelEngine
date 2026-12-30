@@ -201,8 +201,8 @@ ambient_occlusion, scene, distance_field; the quality knobs follow UE's quality 
   in the variant and its base.
 - A change to a refresh cadence (placement, cache budget, card lighting budgets, fast update triggers) or to
   where rays hand off (near field, cache start) passes the sealed-room checks before it lands.
-- Suites: "gi constants" (it also compiles every GI shader for SM 5.0 and GLSL), "gi bake", "eshader files", "render
-  feature shaders", "shader constant tables"; "render change" when capture keys change.
+- Suites: "gi constants" (it also compiles every GI shader for GLSL, SPIR-V and, on Windows, SM 5.0), "gi bake",
+  "eshader files", "render feature shaders", "shader constant tables"; "render change" when capture keys change.
 
 ## Measuring GI changes
 

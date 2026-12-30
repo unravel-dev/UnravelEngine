@@ -12,7 +12,7 @@
 #include <entt/core/hashed_string.hpp>
 
 #include <base/platform/config.hpp>
-#include <process/process.h>
+#include <process/restart.h>
 #include <process/startup_arguments.h>
 
 #if UNRAVEL_PLATFORM_EMSCRIPTEN

@@ -79,7 +79,7 @@
 #include <regex>
 #include <sstream>
 #include <hpp/string_view.hpp>
-#include <subprocess/subprocess.hpp>
+#include <process/subprocess.hpp>
 #include <string_utils/utils.h>
 
 #include <core/base/platform/config.hpp>
@@ -299,6 +299,19 @@ auto run_process(const std::string& process,
     }
 
     return result.retcode == 0;
+}
+
+/// Runs the script compiler; @p output receives what it printed. Its command names files as path::string() does, on
+/// Windows in the system code page, and a program is started with UTF-8.
+auto run_script_compiler(const dotnet::compile_cmd& command, std::string& output) -> bool
+{
+    std::vector<std::string> arguments;
+    arguments.reserve(command.args.size());
+    for(const auto& argument : command.args)
+    {
+        arguments.push_back(fs::to_utf8_string(fs::path(argument)));
+    }
+    return run_process(fs::to_utf8_string(fs::path(command.cmd)), arguments, true, output);
 }
 
 struct input_texture_info
@@ -811,9 +824,9 @@ auto compile_texture_to_file(const fs::path& input_path,
         // unless --linear is passed, so the flag below must mirror resolved_srgb.
         std::vector<std::string> args_array = {
             "-f",
-            str_input,
+            fs::to_utf8_string(compile_input),
             "-o",
-            str_output,
+            fs::to_utf8_string(output_path),
             "--as",
             "ktx2",
         };
@@ -890,7 +903,7 @@ auto compile_texture_to_file(const fs::path& input_path,
         auto texturec = fs::resolve_protocol("binary:/texturec");
         
         // Run the texture compiler directly to the temporary output location
-        bool compiled = run_process(texturec.string(), args_array, false, error);
+        bool compiled = run_process(fs::to_utf8_string(texturec), args_array, false, error);
         if(!compiled)
         {
             APPLOG_ERROR("Failed compilation of {0} with error: {1}", str_input, error);
@@ -927,7 +940,7 @@ struct shader_compile_input
     std::string name;
     /// The file holding the varyings.
     fs::path varying;
-    /// The include folders, separated by ';'.
+    /// The include folders (UTF-8), separated by ';'.
     std::string include_dirs;
     /// Defines beside the engine's own, each NAME or NAME=VALUE.
     std::vector<std::string> defines;
@@ -939,11 +952,11 @@ auto run_shaderc(const shader_compile_input& input,
                  bgfx::RendererType::Enum renderer,
                  std::string& error) -> bool
 {
-    std::string str_input = input.source.string();
-    std::string str_output = output_path.string();
+    std::string str_input = fs::to_utf8_string(input.source);
+    std::string str_output = fs::to_utf8_string(output_path);
 
     const std::string& file = input.name;
-    std::string str_varying = input.varying.string();
+    std::string str_varying = fs::to_utf8_string(input.varying);
 
     std::string str_platform;
     std::string str_profile;
@@ -1072,13 +1085,13 @@ auto run_shaderc(const shader_compile_input& input,
 
     // Create an empty file at the output location
     {
-        std::ofstream output_file(str_output);
+        std::ofstream output_file(output_path);
         (void)output_file;
     }
 
     auto shaderc = fs::resolve_protocol("binary:/shaderc");
 
-    return run_process(shaderc.string(), args_array, true, error);
+    return run_process(fs::to_utf8_string(shaderc), args_array, true, error);
 }
 
 /// The manifest of the source at `input_path` as it is now, with its dependencies' fingerprints.
@@ -1419,7 +1432,7 @@ auto compile_eshader_to_file(const fs::path& source_path, const fs::path& output
     std::vector<compiled_shader_variant> compiled;
     // The code compiles from a temp folder, so the source's own folder comes first in the include list: what the code
     // includes relative to itself is there.
-    const auto include_dirs = source_path.parent_path().string() + ";" + get_engine_shader_folder().string();
+    const auto include_dirs = fs::to_utf8_string(source_path.parent_path()) + ";" + fs::to_utf8_string(get_engine_shader_folder());
     if(!compile_eshader_variants(source_path, file, output.parent_path(), renderer, include_dirs, compiled))
     {
         return false;
@@ -2014,7 +2027,7 @@ auto compile_shader_text(const fs::path& shader_name,
         return false;
     }
     // Generated code lives in no folder: its includes are the engine's, never a project file of the same name.
-    return compile_eshader_variants(shader_name, file, temp_dir, renderer, get_engine_shader_folder().string(), variants, error);
+    return compile_eshader_variants(shader_name, file, temp_dir, renderer, fs::to_utf8_string(get_engine_shader_folder()), variants, error);
 }
 
 auto compile_graph_material_shader(const fs::path& key, const fs::path& output, material_graph_quality quality) -> bool
@@ -3828,7 +3841,7 @@ auto check_script_files(const std::vector<fs::path>& files, std::vector<script_c
     params.suppress_unassigned_field_warnings = true;
     std::string output;
     const auto cmd = dotnet::create_compile_command_detailed_rsp(params, (folder / "check.rsp").string());
-    const bool builds = run_process(cmd.cmd, cmd.args, true, output);
+    const bool builds = run_script_compiler(cmd, output);
     if(!builds)
     {
         errors = parse_compilation_errors(output);
@@ -3988,7 +4001,7 @@ auto build_script_library_in(asset_manager& am,
 
     // APPLOG_TRACE("Script Compile : \n {0} {1}", cmd.cmd, cmd.args);
 
-    if(!run_process(cmd.cmd, cmd.args, true, error))
+    if(!run_script_compiler(cmd, error))
     {
         auto parsed_errors = parse_compilation_errors(error);
         if(!parsed_errors.empty())

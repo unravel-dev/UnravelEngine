@@ -122,7 +122,7 @@ auto make_code_tool_paths(const fs::path& project_root) -> audit::code_tool_path
 {
     audit::code_tool_paths paths;
     // The dotnet host the script compiler runs on; the compile command names it first.
-    paths.dotnet = dotnet::create_compile_command_detailed(dotnet::compiler_params{}).cmd;
+    paths.dotnet = fs::to_utf8_string(fs::path(dotnet::create_compile_command_detailed(dotnet::compiler_params{}).cmd));
     paths.tool = fs::resolve_protocol(AUDIT_CODE_TOOL);
     paths.assembly = fs::resolve_protocol(script_system::get_lib_compiled_key(deployment::CONTENT_PROTOCOL));
     paths.reference_folders = find_reference_folders();

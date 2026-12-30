@@ -1,6 +1,4 @@
 #pragma once
-#include "environment.h"
-#include "subprocess.h"
 #include <cstddef>
 #include <functional>
 #include <limits>
@@ -23,7 +21,8 @@ struct call_result
 {
     /// The exit code; 1 when the process did not start.
     int retcode{1};
-    /// Everything it printed, stdout and stderr together; the reason when it did not start.
+    /// Everything it printed, stdout and stderr together. When it did not start, sentences that name the program and
+    /// the reason.
     std::string out_output;
     std::string err_output;
     /// Whether the process started.
@@ -37,7 +36,8 @@ struct call_result
  * @brief Runs a process to completion and returns what it printed. The process has no input: a question it asks
  * reads the end of input.
  *
- * @param args_array The program, then its arguments.
+ * @param args_array The program, by path or by its name on PATH, then its arguments. UTF-8
+ * (fs::to_utf8_string gives a path so): on Windows a program does not start with text that is not.
  * @param environment_array "NAME=value" entries that add to or replace this process's environment.
  * @param on_line Gets every output line as it arrives, on this thread; may be empty.
  * @param should_stop Ends the process early when it returns true; may be empty. The result then has the exit

@@ -16,7 +16,7 @@ target_link_libraries(${target_name}
         deploy
         asset_compiler
     PRIVATE
-        subprocess
+        process
 )
 
 set_target_properties(${target_name} PROPERTIES

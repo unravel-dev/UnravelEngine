@@ -1,4 +1,4 @@
-#include "process.h"
+#include "restart.h"
 
 #include <cerrno>
 #include <chrono>
@@ -38,29 +38,6 @@ auto make_argv_pointers(std::vector<std::string>& command_arguments) -> std::vec
 
 } // namespace
 
-auto get_executable_path() -> std::string
-{
-    std::vector<char> buffer(1024);
-    for(;;)
-    {
-        const ssize_t length = readlink("/proc/self/exe", buffer.data(), buffer.size());
-        if(length < 0)
-        {
-            return {};
-        }
-        if(static_cast<std::size_t>(length) < buffer.size())
-        {
-            return std::string(buffer.data(), static_cast<std::size_t>(length));
-        }
-        buffer.resize(buffer.size() * 2);
-    }
-}
-
-auto get_current_process_id() -> std::uint64_t
-{
-    return static_cast<std::uint64_t>(getpid());
-}
-
 auto can_spawn_replacement() -> bool
 {
     return true;
@@ -72,7 +49,7 @@ auto spawn_replacement(const std::vector<std::string>& arguments,
 {
     // In-place exec: shell keeps this PID as the foreground job (Ctrl+C works).
     // Sibling spawn + parent exit makes waitpid return and the shell reclaim the TTY.
-    // Do not use setsid() — that detaches from the controlling terminal.
+    // Do not use setsid(): it detaches from the controlling terminal.
     restart_result result{};
     if(!release_resources)
     {

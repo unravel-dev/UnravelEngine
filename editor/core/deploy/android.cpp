@@ -5,7 +5,7 @@
 
 #include <engine/permissions/permission_requests.h>
 #include <logging/logging.h>
-#include <subprocess/subprocess.hpp>
+#include <process/subprocess.hpp>
 
 #include <algorithm>
 #include <array>
@@ -901,7 +901,7 @@ auto get_java_version(const fs::path& java) -> int
     {
         return version;
     }
-    const auto report = subprocess::call({java.string(), "-version"});
+    const auto report = subprocess::call({fs::to_utf8_string(java), "-version"});
     return report.started ? parse_java_version(report.out_output) : 0;
 }
 
@@ -1074,28 +1074,28 @@ auto make_gradle_arguments(const android_toolchain& tools, const android_package
 {
     const auto& player = params.player;
     std::vector<std::string> arguments{
-        tools.java.string(),
+        fs::to_utf8_string(tools.java),
         "-classpath",
-        (params.project_dir / "gradle" / "wrapper" / "gradle-wrapper.jar").string(),
+        fs::to_utf8_string(params.project_dir / "gradle" / "wrapper" / "gradle-wrapper.jar"),
         GRADLE_WRAPPER_MAIN,
         "--project-dir",
-        params.project_dir.string(),
+        fs::to_utf8_string(params.project_dir),
         params.is_release ? GRADLE_NO_DAEMON : GRADLE_DAEMON_IDLE_TIMEOUT,
         params.is_release ? "assembleRelease" : "assembleDebug",
-        "-Punravel.player=" + player.get_player_dir().generic_string(),
-        "-Punravel.symbols=" + player.get_symbols_dir().generic_string(),
-        "-Punravel.sdlJava=" + player.get_sdl_java_dir().generic_string(),
-        "-Punravel.dotnet=" + player.get_dotnet_dir().generic_string(),
+        "-Punravel.player=" + fs::to_utf8_string(player.get_player_dir()),
+        "-Punravel.symbols=" + fs::to_utf8_string(player.get_symbols_dir()),
+        "-Punravel.sdlJava=" + fs::to_utf8_string(player.get_sdl_java_dir()),
+        "-Punravel.dotnet=" + fs::to_utf8_string(player.get_dotnet_dir()),
         "-Punravel.dotnetVersion=" + player.dotnet_runtime,
-        "-Punravel.content=" + params.content_dir.generic_string(),
+        "-Punravel.content=" + fs::to_utf8_string(params.content_dir),
         "-Punravel.applicationId=" + params.application_id,
         "-Punravel.appName=" + params.name,
         "-Punravel.versionCode=" + std::to_string(params.version_code),
         "-Punravel.versionName=" + params.version_name,
         "-Punravel.orientation=" + get_screen_orientation(params.orientation),
-        "-Punravel.icon=" + params.icon_dir.generic_string(),
-        "-Punravel.permissions=" + params.permissions_manifest.generic_string(),
-        "-Punravel.trimmedFramework=" + params.trimmed_framework_list.generic_string(),
+        "-Punravel.icon=" + fs::to_utf8_string(params.icon_dir),
+        "-Punravel.permissions=" + fs::to_utf8_string(params.permissions_manifest),
+        "-Punravel.trimmedFramework=" + fs::to_utf8_string(params.trimmed_framework_list),
     };
     if(params.is_release)
     {
@@ -1104,12 +1104,12 @@ auto make_gradle_arguments(const android_toolchain& tools, const android_package
     }
     if(params.is_release && !params.keystore.empty())
     {
-        arguments.push_back("-Punravel.keystore=" + params.keystore.generic_string());
+        arguments.push_back("-Punravel.keystore=" + fs::to_utf8_string(params.keystore));
         arguments.push_back("-Punravel.keyAlias=" + params.key_alias);
     }
     if(!params.additions.empty())
     {
-        arguments.push_back("-Punravel.additions=" + params.additions.generic_string());
+        arguments.push_back("-Punravel.additions=" + fs::to_utf8_string(params.additions));
     }
     return arguments;
 }
@@ -1166,7 +1166,7 @@ auto get_native_symbols_path(const fs::path& package) -> fs::path
 auto make_adb_command(const fs::path& adb, const std::string& device, std::vector<std::string> arguments)
     -> std::vector<std::string>
 {
-    arguments.insert(arguments.begin(), {adb.string(), "-s", device});
+    arguments.insert(arguments.begin(), {fs::to_utf8_string(adb), "-s", device});
     return arguments;
 }
 

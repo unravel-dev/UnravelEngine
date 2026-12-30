@@ -45,7 +45,7 @@
 #include <engine/meta/video/video_clip.hpp>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <filesystem/filesystem.h>
-#include <subprocess/subprocess.hpp>
+#include <process/subprocess.hpp>
 #include <uuid/uuid.h>
 
 #include <algorithm>
@@ -2661,8 +2661,11 @@ void test_code_tool(const fs::path& folder)
     params.debug_symbols = true;
     // The compiler alone: dotnet::compile also weaves the library, which needs the script bridge running.
     const auto command = dotnet::create_compile_command_detailed_rsp(params, (folder / "audit-probe.rsp").string());
-    std::vector<std::string> arguments{command.cmd};
-    arguments.insert(arguments.end(), command.args.begin(), command.args.end());
+    std::vector<std::string> arguments{fs::to_utf8_string(fs::path(command.cmd))};
+    for(const auto& argument : command.args)
+    {
+        arguments.push_back(fs::to_utf8_string(fs::path(argument)));
+    }
     const auto compiled = subprocess::call(arguments);
     require(compiled.retcode == 0 && fs::exists(params.output_name, ec),
             "the probe script compiles against the engine's library: " + compiled.out_output);
