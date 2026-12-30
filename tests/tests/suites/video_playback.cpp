@@ -545,8 +545,9 @@ void test_decode_problems()
 
     gfx::device_caps none = caps;
     none.has_video_decode = false;
-    none.renderer = bgfx::RendererType::OpenGL;
-    check_eq(get_video_decode_problem(clip, none), "This device decodes no video with OpenGL 4.3.", "no decoder");
+    // bgfx names Vulkan the same on every platform; its name for OpenGL holds the version the platform builds.
+    none.renderer = bgfx::RendererType::Vulkan;
+    check_eq(get_video_decode_problem(clip, none), "This device decodes no video with Vulkan.", "no decoder");
 
     clip.codec = video_codec::h265;
     check_eq(get_video_decode_problem(clip, caps), "This device does not decode H.265 video.", "another codec");

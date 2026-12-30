@@ -2007,7 +2007,8 @@ void test_desktop_graphics()
     profile.name = "Desktop";
     profile.platform = unravel::target_platform::desktop;
     check(deployment::resolve_settings(base, profile).build.renderers.empty(), "an unrestricted build names no API in its settings");
-    profile.desktop.graphics.opengl = false;
+    // Vulkan is the API every desktop platform has beside another: OpenGL off restricts nothing on macOS.
+    profile.desktop.graphics.vulkan = false;
     const auto resolved = deployment::resolve_settings(base, profile);
     check(resolved.build.renderers == deployment::get_desktop_renderers(profile.desktop.graphics, unravel::get_current_renderer_platform()) &&
               !resolved.build.renderers.empty(),

@@ -38,6 +38,7 @@
 #include <engine/animation/animation_controller.h>
 #include <engine/assets/asset_load.h>
 #include <engine/assets/asset_manager.h>
+#include <engine/assets/impl/asset_reader.h>
 #include <engine/ecs/components/id_component.h>
 #include <engine/ecs/components/prefab_component.h>
 #include <engine/ecs/components/tag_component.h>
@@ -49,6 +50,7 @@
 #include <engine/engine.h>
 #include <engine/frame_times.h>
 #include <engine/meta/ecs/entity.hpp>
+#include <engine/meta/ui/style_sheet.hpp>
 #include <engine/threading/threader.h>
 #include <engine/ui/style_sheet.h>
 #include <engine/ui/ui_tree.h>
@@ -381,6 +383,19 @@ auto publish_text_asset(const std::string& id, const std::string& content) -> as
     return publish_asset(id, data);
 }
 
+/// Makes the style sheet @p key an asset the asset database knows, as a project's assets are, with its compiled file,
+/// which is all that a load of it reads.
+void add_compiled_sheet(const std::string& key, const std::string& content)
+{
+    engine::context().get_cached<asset_manager>().add_asset(key);
+    auto sheet = std::make_shared<style_sheet>();
+    sheet->content = content;
+    const fs::path compiled = asset_reader::resolve_compiled_path<style_sheet>(key);
+    fs::error_code err;
+    fs::create_directories(compiled.parent_path(), err);
+    save_to_file(compiled.string(), sheet);
+}
+
 /// Publishes a controller whose one state plays @p clip.
 auto publish_controller(const std::string& id, const asset_handle<animation_clip>& clip)
     -> asset_handle<animation_controller>
@@ -701,12 +716,13 @@ void test_other_roots_start_what_they_name()
 void test_start_does_not_wait_for_what_it_names()
 {
     std::printf("[the start strategy is ready before what the root names loads; the all strategy waits for it]\n");
-    // A style sheet the engine ships: its load reads the file in a pool job and needs no renderer.
-    const std::string sheet_key = "engine:/data/ui/rml.rcss";
+    // A style sheet's load reads the compiled file in a pool job and needs no renderer.
+    const std::string sheet_key = "app:/data/asset_load_sheet.rcss";
+    add_compiled_sheet(sheet_key, "body { color: #fff; }");
     auto& am = engine::context().get_cached<asset_manager>();
     const auto document = publish_text_asset<ui_tree>(
-        "test:/ui/asset_load_engine_sheet.rhtml",
-        R"(<rml><head><link type="text/rcss" href="engine:/data/ui/rml.rcss"/></head><body/></rml>)");
+        "test:/ui/asset_load_linked_sheet.rhtml",
+        R"(<rml><head><link type="text/rcss" href="app:/data/asset_load_sheet.rcss"/></head><body/></rml>)");
     require(document && document.get() != nullptr, "the document is published");
     am.unload_asset<style_sheet>(sheet_key);
 

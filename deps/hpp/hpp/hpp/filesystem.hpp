@@ -39,6 +39,12 @@ inline file_time_type now()
 //-----------------------------------------------------------------------------
 path executable_path(const char* argv0);
 
+//-----------------------------------------------------------------------------
+//  Name : executable_extension()
+/// <summary>
+/// What the file name of a program ends with: ".exe" on Windows and nothing elsewhere.
+/// </summary>
+//-----------------------------------------------------------------------------
 std::string executable_extension();
 //-----------------------------------------------------------------------------
 //  Name : show_in_graphical_env ()
@@ -268,7 +274,7 @@ inline path executable_path(const char* argv0)
 }
 inline std::string executable_extension()
 {
-	return ".app";
+	return "";
 }
 inline void show_in_graphical_env(const path& _path)
 {
