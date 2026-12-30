@@ -4,13 +4,15 @@
     {
       "src": [
         {
-          "src": "../engine_data/data/scripts",
+          "src": "scripting",
           "files": [
-            "**/*.cs"
+            "*.csproj"
           ]
         }
       ],
-      "dest": "api"
+      "dest": "api",
+      "filter": "scripting/filter.yml",
+      "globalNamespaceId": "Global"
     }
   ],
   "build": {

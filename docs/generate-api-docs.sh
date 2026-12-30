@@ -3,7 +3,7 @@
 #   - Engine C++ API: Doxygen with Engine-Doxyfile -> docs/engine-api/html
 #   - Scripting C# API: docfx with docfx.json -> docs/_site
 #
-# Prerequisites: doxygen (Engine docs); docfx (Scripting docs):
+# Prerequisites: doxygen (Engine docs); Python 3 and docfx (Scripting docs):
 # dotnet tool install -g docfx
 #
 # Usage (from repo root):
@@ -55,10 +55,13 @@ fi
 
 if [[ "${RUN_SCRIPT}" -eq 1 ]]; then
   need_cmd docfx
+  need_cmd python3
   echo "=== docfx docfx.json ==="
   rm -rf "${DOCS}/api" "${DOCS}/_site"
   # docfx resolves the paths in docfx.json against the file's own folder.
-  docfx "${DOCS}/docfx.json"
+  docfx metadata "${DOCS}/docfx.json"
+  python3 "${DOCS}/scripting/name_global_namespace.py" "${DOCS}/api" Global
+  docfx build "${DOCS}/docfx.json"
 fi
 
 echo "Done."

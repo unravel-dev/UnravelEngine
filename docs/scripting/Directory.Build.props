@@ -1,0 +1,15 @@
+<Project>
+  <!-- Shared by the projects docfx reads the C# API from. Nothing else builds them: the editor compiles
+       the scripts itself (editor/core/asset_compiler/). -->
+  <PropertyGroup>
+    <!-- A gitignored folder, so docs/ stays free of build output. -->
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../_generated/obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../_generated/bin/$(MSBuildProjectName)/</BaseOutputPath>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+</Project>

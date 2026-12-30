@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The library game scripts use. -->
+  <ItemGroup>
+    <Compile Include="../../engine_data/data/scripts/**/*.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,8 @@
+# Public types the reference leaves out: the samples, which are read as source, and a binding the tests use.
+apiRules:
+- exclude:
+    uidRegex: ^Unravel\.Samples
+- exclude:
+    uidRegex: ^(Global\.)?Sample[A-Z]
+- exclude:
+    uidRegex: ^Unravel\.Core\.Tests$

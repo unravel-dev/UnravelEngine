@@ -1,0 +1,123 @@
+# Builds the two documentation sites (docs/README.md) and publishes them to this repository's GitHub Pages:
+#
+#   https://unravel-dev.github.io/UnravelEngine/script-api/html/   the C# scripting API and the guides
+#   https://unravel-dev.github.io/UnravelEngine/engine-api/html/   the C++ API
+#
+# The release workflow runs it once a release has its packages. It also runs by hand (Actions > docs > Run
+# workflow), to publish a change to the documentation between releases or, with publish unticked, to see that
+# the sites build.
+#
+# Publishing needs two settings of the repository, made once: Settings > Pages > Source is GitHub Actions, and
+# Settings > Environments > github-pages lets the tags v* deploy as well as the main branch, because a new
+# version's release runs on its tag.
+name: docs
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish the sites. Unchecked, they are only built and stay a workflow artifact for a day.'
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      ref:
+        description: 'The commit to document.'
+        type: string
+        required: true
+      publish:
+        description: 'Publish the sites.'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_VERSION: '10.0.x'
+  DOCFX_VERSION: '2.82.0'
+
+jobs:
+  build:
+    name: Build the documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # Without the submodules: the sites are made from the engine's, the editor's and the scripts' own sources.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      # In a folder of its own: the runner has newer SDKs too, and docfx and its restore must use the same one.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      # Python 3, which the Scripting site needs too, is part of the runner.
+      - name: Install Doxygen and docfx
+        run: |
+          set -euo pipefail
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends doxygen
+          dotnet tool install docfx --version "$DOCFX_VERSION" --tool-path "${RUNNER_TEMP}/docfx"
+          echo "${RUNNER_TEMP}/docfx" >> "$GITHUB_PATH"
+      - name: Show the tools
+        run: |
+          set -euo pipefail
+          dotnet --version
+          docfx --version
+          doxygen --version
+          python3 --version
+      # DOCFX_SOURCE_BRANCH_NAME: the checkout is of a commit, and the pages link to their sources on this branch.
+      - name: Build the sites
+        env:
+          DOCFX_SOURCE_BRANCH_NAME: main
+        run: bash docs/generate-api-docs.sh
+      # The folders are the paths of the published addresses. manifest.json is docfx's record of the build.
+      - name: Lay out the sites
+        run: |
+          set -euo pipefail
+          mkdir -p site/script-api site/engine-api
+          mv docs/_site site/script-api/html
+          mv docs/engine-api/html site/engine-api/html
+          rm -f site/script-api/html/manifest.json
+          for page in \
+            script-api/html/index.html \
+            script-api/html/api/Global.Vector3.html \
+            script-api/html/api/Unravel.Core.ScriptComponent.html \
+            script-api/html/api/Unravel.EditorTools.EditorWindow.html \
+            script-api/html/markdown/getting-started.html \
+            engine-api/html/index.html \
+            engine-api/html/annotated.html \
+            engine-api/html/navtree.js \
+            engine-api/html/search/search.js; do
+            if [ ! -s "site/${page}" ]; then
+              echo "::error::The build wrote no ${page}."
+              exit 1
+            fi
+          done
+          echo "Built $(find site -type f | wc -l) files, $(du -sm site | cut -f1) MB." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  publish:
+    name: Publish the documentation
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}script-api/html/
+    # One deployment at a time; one that has started is finished.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deployment

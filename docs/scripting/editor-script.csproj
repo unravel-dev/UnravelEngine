@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The library editor scripts use: custom editors, property drawers and windows. -->
+  <ItemGroup>
+    <Compile Include="../../editor_data/data/scripts/**/*.cs" />
+    <ProjectReference Include="engine-script.csproj" />
+  </ItemGroup>
+</Project>

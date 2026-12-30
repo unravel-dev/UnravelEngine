@@ -5,6 +5,7 @@
 # Prerequisites:
 #   - doxygen on PATH (Engine docs)
 #   - docfx on PATH (Scripting docs): dotnet tool install -g docfx
+#   - Python 3 on PATH as python (Scripting docs)
 #
 # Usage (from repo root):
 #   powershell -ExecutionPolicy Bypass -File docs/generate-api-docs.ps1
@@ -70,14 +71,25 @@ if ($runEngine)
 if ($runScript)
 {
     Assert-Command "docfx"
+    Assert-Command "python"
     Write-Host "=== docfx docfx.json ==="
     Clear-Output (Join-Path $docs "api")
     Clear-Output (Join-Path $docs "_site")
     # docfx resolves the paths in docfx.json against the file's own folder.
-    & docfx (Join-Path $docs "docfx.json")
+    & docfx metadata (Join-Path $docs "docfx.json")
     if ($LASTEXITCODE -ne 0)
     {
-        throw "docfx failed with exit code $LASTEXITCODE"
+        throw "docfx metadata failed with exit code $LASTEXITCODE"
+    }
+    & python (Join-Path $docs "scripting/name_global_namespace.py") (Join-Path $docs "api") "Global"
+    if ($LASTEXITCODE -ne 0)
+    {
+        throw "name_global_namespace.py failed with exit code $LASTEXITCODE"
+    }
+    & docfx build (Join-Path $docs "docfx.json")
+    if ($LASTEXITCODE -ne 0)
+    {
+        throw "docfx build failed with exit code $LASTEXITCODE"
     }
 }
 

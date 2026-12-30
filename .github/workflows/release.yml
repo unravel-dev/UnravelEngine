@@ -19,6 +19,9 @@
 # default each player is built once, on Windows, and every package takes that copy. With its share checkbox
 # unticked, each platform builds its own. Ubuntu 20.04's Python is older than the browser player's Emscripten
 # needs, so its job then builds that player with a prebuilt standalone Python.
+#
+# Once the release has its packages, the documentation sites are built from the same commit and published
+# (docs.yml). Untick that when building an older version, or the sites go back to it.
 name: release
 
 on:
@@ -62,6 +65,10 @@ on:
         default: true
       publish:
         description: 'Upload to the release. Unchecked, the packages stay workflow artifacts only.'
+        type: boolean
+        default: true
+      publish_docs:
+        description: 'Build and publish the documentation sites after the upload. Untick it when building an older version.'
         type: boolean
         default: true
 
@@ -668,3 +675,17 @@ jobs:
             gh release upload "$latest_tag" catalog/samples.json --clobber
             echo "Attached samples.json to ${latest_tag}, the latest release." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  # Last, so a problem with the documentation never holds back the packages.
+  docs:
+    name: Documentation
+    needs: [resolve, publish]
+    if: ${{ !cancelled() && inputs.publish_docs && needs.publish.result == 'success' }}
+    # What docs.yml's jobs ask for: a called workflow gets no more than its caller grants.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}

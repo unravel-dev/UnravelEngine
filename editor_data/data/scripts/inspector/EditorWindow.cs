@@ -5,7 +5,7 @@ namespace Unravel.EditorTools
 {
     /// <summary>
     /// A panel of the editor that an editor script draws: it docks, tabs and undocks as the editor's own panels do.
-    /// Open it with <see cref="GetWindow{T}(string)"/>, from a static <see cref="MenuItem"/> method under "Windows/"
+    /// Open it with <see cref="GetWindow{T}(string)"/>, from a static <see cref="MenuItemAttribute"/> method under "Windows/"
     /// most often.
     /// </summary>
     /// <remarks>
