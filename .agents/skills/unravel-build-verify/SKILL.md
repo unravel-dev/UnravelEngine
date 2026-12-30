@@ -67,7 +67,7 @@ Running and testing
   lines ("N suites: ... crashed", "N checks, ..."): with more than one suite a result line starts with `[ n/m]`,
   so a filter for lines that start with PASS or FAIL hides a crash.
 - A runner whose own CPU time stays flat while `shaderc` children run is working, not hung.
-- A test that asserts a duration waits on the clock it checks (loop on `steady_clock::now()`
+- A test that needs an amount of time to pass waits on the clock that is read (loop on `steady_clock::now()`
   with short sleeps); one `sleep_for` can end early by part of a timer tick (15.6 ms on
   Windows).
 - Shipped editors are always Release; Debug and RelWithDebInfo trees exist only to develop

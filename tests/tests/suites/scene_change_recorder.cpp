@@ -12,8 +12,7 @@
  *   - an entity made during the record and then given children that existed before comes back on redo;
  *   - a record that only reads changes nothing;
  *   - the whole-scene check finds nothing when every change was reached, and names a change that was not;
- *   - the record's cost follows what it touches: 10 entities of a 100k-entity scene cost what they cost in a
- *     100-entity scene, and only they are saved.
+ *   - a record saves only what it touches: 10 entities of a 100k-entity scene, as in a 100-entity scene.
  */
 
 #include "../tests.h"
@@ -27,7 +26,6 @@
 #include <engine/scripting/scene_change_recorder.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -424,12 +422,8 @@ void test_second_record_is_refused()
     second.stop();
 }
 
-using seconds_t = std::chrono::duration<double>;
-
-struct timed_record
+struct touch_record
 {
-    double record_seconds{};
-    double undo_redo_seconds{};
     size_t saved{};
     size_t changed{};
 };
@@ -453,37 +447,25 @@ auto build_scene(scene& world, size_t count) -> std::vector<entt::handle>
     return children;
 }
 
-/// Records a change of @p touched entities spread over @p entities; the fastest of a few runs.
-auto time_touching(scene& world, const std::vector<entt::handle>& entities, size_t touched) -> timed_record
+/// Records a change of @p touched entities spread over @p entities, then undoes and redoes it.
+auto record_touching(scene& world, const std::vector<entt::handle>& entities, size_t touched) -> touch_record
 {
-    timed_record best{1e9, 1e9, 0, 0};
     const size_t stride = std::max<size_t>(1, entities.size() / touched);
-    for(int run = 0; run < 5; ++run)
+    scene_change_recorder recorder(*world.registry);
+    recorder.start();
+    for(size_t i = 0; i < touched; ++i)
     {
-        scene_change_recorder recorder(*world.registry);
-        const auto start = std::chrono::steady_clock::now();
-        recorder.start();
-        for(size_t i = 0; i < touched; ++i)
-        {
-            auto entity = entities[(i * stride) % entities.size()];
-            recorder.reach_component(entity, test_component_type());
-            entity.get<test_component>().u64 += 1;
-        }
-        auto changes = recorder.stop();
-        const auto recorded = std::chrono::steady_clock::now();
-        changes.restore_before();
-        changes.restore_after();
-        const auto restored = std::chrono::steady_clock::now();
-        best.record_seconds = std::min(best.record_seconds, seconds_t(recorded - start).count());
-        best.undo_redo_seconds = std::min(best.undo_redo_seconds, seconds_t(restored - recorded).count());
-        best.saved = recorder.get_saved_entity_count();
-        best.changed = changes.changes.size();
-        note_progress();
+        auto entity = entities[(i * stride) % entities.size()];
+        recorder.reach_component(entity, test_component_type());
+        entity.get<test_component>().u64 += 1;
     }
-    return best;
+    auto changes = recorder.stop();
+    changes.restore_before();
+    changes.restore_after();
+    return {recorder.get_saved_entity_count(), changes.changes.size()};
 }
 
-void test_cost_follows_what_is_touched()
+void test_only_what_is_touched_is_saved()
 {
     scene small_world("recorder_small");
     const auto small_entities = build_scene(small_world, 100);
@@ -491,42 +473,24 @@ void test_cost_follows_what_is_touched()
     const auto large_entities = build_scene(large_world, 100000);
     note_progress();
 
-    const auto small_run = time_touching(small_world, small_entities, 10);
-    const auto large_run = time_touching(large_world, large_entities, 10);
-    std::printf("  10 of 100 entities: record %.3f ms, undo and redo %.3f ms\n",
-                small_run.record_seconds * 1000.0,
-                small_run.undo_redo_seconds * 1000.0);
-    std::printf("  10 of 100000 entities: record %.3f ms, undo and redo %.3f ms\n",
-                large_run.record_seconds * 1000.0,
-                large_run.undo_redo_seconds * 1000.0);
-    check_eq(large_run.saved, 10, "the record on the large scene saved only the 10 entities it touched");
-    check_eq(large_run.changed, 10, "the large scene's undo step holds only the 10 changed entities");
-    check(large_run.record_seconds < small_run.record_seconds * 5.0 + 0.002,
-          "recording 10 entities of 100000 costs what it costs in a scene of 100");
-    check(large_run.undo_redo_seconds < small_run.undo_redo_seconds * 5.0 + 0.002,
-          "undo and redo of 10 entities of 100000 cost what they cost in a scene of 100");
+    const auto small_run = record_touching(small_world, small_entities, 10);
+    const auto large_run = record_touching(large_world, large_entities, 10);
+    check_eq(small_run.saved, 10, "the record on the small scene saved only the 10 entities it touched");
+    check_eq(large_run.saved, 10, "and so did the record on the large scene");
+    check_eq(small_run.changed, 10, "the small scene's undo step holds only the 10 changed entities");
+    check_eq(large_run.changed, 10, "and so does the large scene's");
 
-    // A record that reaches every entity, against one save of the whole scene.
     scene walked_world("recorder_walked");
     const auto walked_entities = build_scene(walked_world, 10000);
-    const auto save_start = std::chrono::steady_clock::now();
-    const auto saved_text = save_scene_text(walked_world);
-    const double save_seconds = seconds_t(std::chrono::steady_clock::now() - save_start).count();
     scene_change_recorder recorder(*walked_world.registry);
-    const auto record_start = std::chrono::steady_clock::now();
     recorder.start();
     for(const auto& entity : walked_entities)
     {
         recorder.reach_component(entity, transform_type());
         recorder.reach_component(entity, test_component_type());
     }
-    auto changes = recorder.stop();
-    const double record_seconds = seconds_t(std::chrono::steady_clock::now() - record_start).count();
-    std::printf("  reading every one of 10000 entities: record %.1f ms, one scene save %.1f ms (%zu bytes)\n",
-                record_seconds * 1000.0,
-                save_seconds * 1000.0,
-                saved_text.size());
-    check(changes.empty(), "a walk that only reads records no change");
+    const auto changes = recorder.stop();
+    check(changes.empty(), "a walk that reads every entity records no change");
 }
 
 } // namespace
@@ -543,7 +507,7 @@ void run_scene_change_recorder_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_merged_records_keep_what_either_reached());
     RUN_CASE(test_whole_scene_check_names_missed_changes());
     RUN_CASE(test_second_record_is_refused());
-    RUN_CASE(test_cost_follows_what_is_touched());
+    RUN_CASE(test_only_what_is_touched_is_saved());
 }
 
 REGISTER_TEST_SUITE("scene change recorder", run_scene_change_recorder_suite)

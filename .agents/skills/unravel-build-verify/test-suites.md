@@ -193,7 +193,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `ecs serialization / binary documents` | the same cases with every prefab and scene asset compiled to a binary document, as a shipped game loads them |
 | `binary archive` | packed lists and vectors in compiled documents, floats in JSON, converted JSON, refused and damaged files, reading a document's start alone |
 | `scene groups` | additive loads, group unloads, persistent roots |
-| `scene change recorder` | the record a script command's undo step is made from: undo and redo give byte-equal scene saves; its cost follows what it touches |
+| `scene change recorder` | the record a script command's undo step is made from: undo and redo give byte-equal scene saves; it saves only what it touches |
 | `transform math` | `math::transform_t` and the rotation helpers |
 | `transform parity` | `math::transform_t` against `math::transform_legacy_t` and double references, far from the origin included |
 | `curve` | `math::curve` and `math::gradient` |
@@ -303,8 +303,12 @@ python tests/visual/transform_skew.py --config RelWithDebInfo --port 27419
   the rest of the case needs.
 - A known defect is a `check_xfail` with its reason; once it holds it reports XPASS and becomes a
   `check()`.
-- Waits are bounded: `wait_until`, or a spin with a deadline that fails a check. Programs run
+- Waits are bounded: `wait_until`, or a spin with a deadline that fails a check. The deadline only ends a
+  hung wait, so it is many times what the step needs. Programs run
   through `run_tool`, never `std::system`.
+- A check gives the same result on every run and every machine. It never compares how long something took,
+  or two such times: whatever else the machine runs changes the answer. Check the work instead (what was
+  read, how many entries were saved, that the data is the same). A time worth knowing is printed, not checked.
 - Temporary files go to `temp_path(name)`, never a fixed name under the temp folder.
 - Independent slow steps (compiles) run in `run_parallel`; check the results after, in order.
   `note_progress()` keeps the watchdog quiet through a long step without checks.

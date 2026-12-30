@@ -1924,58 +1924,48 @@ auto make_stretched_clipmap_instance(const mesh_sdf& sdf, const math::vec3& tran
     return instance;
 }
 
-void test_sampling_cost_does_not_scale_with_field_size()
+void test_a_sample_reads_its_own_brick_alone()
 {
-    std::printf("test_sampling_cost_does_not_scale_with_field_size\n");
-    // A field lookup resolves ONE brick, so its cost must not depend on how many bricks the field
-    // has. This exists because it did: sample_mesh_sdf guarded itself with is_valid(), which walks
-    // the whole indirection array, so every sample paid a scan proportional to the field's size.
-    //
-    // Nothing looked wrong. The function was not obviously slow, the counts around it were
-    // healthy, and the visible symptom was a clipmap composition that stayed expensive no matter
-    // how much work was culled from it -- because the work that survived was hundreds of times
-    // more expensive than it should have been.
+    std::printf("test_a_sample_reads_its_own_brick_alone\n");
+    // A clipmap composition samples fields millions of times, so a lookup reads the one indirection entry its point
+    // falls in and no other. One that also walks the rest, as is_valid() does, costs more the larger the field is
+    // while every value it returns is still right. Here every other entry is broken, so a lookup that takes notice of
+    // one returns a different value.
     const auto geometry = make_sphere(1.0f, 32, 48);
-    const auto measure = [&](uint32_t resolution, uint32_t& out_bricks) -> double
+    mesh_sdf_bake_settings settings;
+    settings.resolution = 48;
+    settings.min_voxel_size = 0.0001f;
+    mesh_sdf sdf;
+    require(bake_mesh_sdf(geometry, settings, sdf), "bake succeeds");
+    // References storage no field has.
+    const uint32_t broken_entry = make_sdf_surface_entry(mesh_sdf::indirection_max_distance);
+    mesh_sdf isolated = sdf;
+    std::fill(isolated.indirection.begin(), isolated.indirection.end(), broken_entry);
+    uint32_t empty_bricks = 0;
+    uint32_t surface_bricks = 0;
+    uint32_t valid_fields = 0;
+    uint32_t different_samples = 0;
+    for(uint32_t brick = 0; brick < uint32_t(sdf.indirection.size()); ++brick)
     {
-        mesh_sdf_bake_settings settings;
-        settings.resolution = resolution;
-        settings.min_voxel_size = 0.0001f;
-        mesh_sdf sdf;
-        check(bake_mesh_sdf(geometry, settings, sdf), "bake succeeds");
-        out_bricks = uint32_t(sdf.indirection.size());
-        constexpr int sample_count = 400000;
-        // Accumulated so the compiler cannot discard the calls.
-        float sink = 0.0f;
-        const auto start = std::chrono::steady_clock::now();
-        for(int i = 0; i < sample_count; ++i)
+        isolated.indirection[brick] = sdf.indirection[brick];
+        ++(is_sdf_empty_entry(sdf.indirection[brick]) ? empty_bricks : surface_bricks);
+        valid_fields += isolated.is_valid() ? 1u : 0u;
+        const math::vec3 brick_position(float(brick % sdf.brick_dim.x),
+                                        float((brick / sdf.brick_dim.x) % sdf.brick_dim.y),
+                                        float(brick / (sdf.brick_dim.x * sdf.brick_dim.y)));
+        // In voxels from the brick's corner: near one end, in the middle and near the other end.
+        for(const float offset : {0.5f, 3.75f, 7.5f})
         {
-            const float t = float(i) * 0.001f;
-            const math::vec3 p(1.4f * std::sin(t * 7.0f), 1.4f * std::cos(t * 3.0f), 1.4f * std::sin(t * 5.0f));
-            sink += sample_mesh_sdf(sdf, p);
+            const math::vec3 grid_position = brick_position * float(mesh_sdf::brick_size) + math::vec3(offset);
+            const math::vec3 p = sdf.bounds.min + grid_position * sdf.voxel_size;
+            different_samples += sample_mesh_sdf(isolated, p) != sample_mesh_sdf(sdf, p) ? 1u : 0u;
         }
-        const double ns =
-            std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() /
-            double(sample_count);
-        check(sink != 0.0f, "samples were actually taken");
-        std::printf("  %3u resolution: %5u indirection entries, %6.1f ns per sample\n",
-                    resolution,
-                    out_bricks,
-                    ns);
-        return ns;
-    };
-    uint32_t small_bricks = 0;
-    uint32_t large_bricks = 0;
-    const double small_ns = measure(16, small_bricks);
-    const double large_ns = measure(96, large_bricks);
-    const double brick_ratio = double(large_bricks) / double(math::max(small_bricks, 1u));
-    const double cost_ratio = large_ns / math::max(small_ns, 1e-3);
-    std::printf("  %.0fx the bricks cost %.2fx per sample\n", brick_ratio, cost_ratio);
-    check(brick_ratio > 8.0, "the two fields really do differ a lot in brick count");
-    // A bigger field is legitimately a little slower per sample -- it spans more memory, so its
-    // bricks are colder. What must NOT happen is cost tracking brick COUNT, which is what a scan
-    // over the indirection array produces; that measured many times this bound.
-    check(cost_ratio < 4.0, "sampling cost is independent of the field's brick count");
+        isolated.indirection[brick] = broken_entry;
+    }
+    std::printf("  %u empty and %u surface bricks sampled\n", empty_bricks, surface_bricks);
+    check(empty_bricks > 0 && surface_bricks > 0, "the field has bricks with and without a surface");
+    check_eq(valid_fields, 0u, "a check of the whole field sees the broken entries");
+    check_eq(different_samples, 0u, "a sample does not depend on any brick but its own");
 }
 
 /// A GPU-composed cascade holds no CPU copy of its voxels, yet plans exactly as the CPU-composed one does: the same
@@ -4387,9 +4377,11 @@ void test_submesh_extraction_selects_only_its_own_submesh()
     constexpr uint32_t material_count = 4;
     const auto data = make_multi_submesh_load_data(submesh_count, material_count);
     const uint32_t expected_triangles = data.submeshes[0].face_count;
+    const uint32_t expected_vertices = data.submeshes[0].vertex_count;
     size_t extracted_triangles = 0;
     bool all_extracted = true;
     bool all_own_triangle_count = true;
+    bool all_own_vertex_count = true;
     bool all_own_bounds = true;
     for(uint32_t s = 0; s < submesh_count; ++s)
     {
@@ -4401,16 +4393,18 @@ void test_submesh_extraction_selects_only_its_own_submesh()
         }
         extracted_triangles += g.get_triangle_count();
         all_own_triangle_count = all_own_triangle_count && g.get_triangle_count() == expected_triangles;
+        all_own_vertex_count = all_own_vertex_count && g.positions.size() == expected_vertices;
         const math::vec3 center = (g.bounds.min + g.bounds.max) * 0.5f;
         all_own_bounds = all_own_bounds && std::fabs(center.x - float(s) * submesh_spacing) < 1e-3f;
     }
     check(all_extracted, "every submesh extracts");
     check(all_own_triangle_count, "each submesh extracts only its own triangles");
     check(all_own_bounds, "each submesh's bounds are its own, not its material group's");
-    // The complexity assertion, stated as data rather than as a timing threshold so it holds
-    // on any machine: the whole per-submesh pass must touch each triangle exactly once. Any
-    // selection that widens to a material -- or that rescans the model per submesh -- makes
-    // this superlinear, which is what turned a seconds-long bake into a minutes-long one.
+    // The baker's per-vertex passes are linear in the vertices they are handed, so a submesh that brings the whole
+    // shared buffer makes baking a model quadratic.
+    check(all_own_vertex_count, "each submesh brings only its own vertices, not the model's");
+    // The whole per-submesh pass takes each triangle exactly once. A selection that widens to a material makes it
+    // superlinear in the model.
     check(extracted_triangles == data.triangle_count,
           "the per-submesh pass extracts each model triangle exactly once");
     std::printf("  %u submeshes over %u materials, %zu triangles extracted (model has %u)\n",
@@ -4450,54 +4444,6 @@ void test_unmapped_submesh_reports_no_transforms()
     check(mapped.get_transform(0, 0) != nullptr, "an active instance resolves to a transform");
     check(mapped.has_transforms(1), "an inactive instance is still mapped");
     check(mapped.get_transform(1, 0) == nullptr, "but resolves to null, so it places no field");
-}
-
-void test_submesh_bake_pass_cost_is_linear()
-{
-    std::printf("test_submesh_bake_pass_cost_is_linear\n");
-    // Times the extract-and-bake pass the asset compiler runs, at two submesh counts over a
-    // FIXED material count. Per-submesh work is constant here (every submesh is the same
-    // box), so linear scaling means the pass is O(model); anything that widens selection to
-    // the material group or rescans the model per submesh shows up as a growing ratio.
-    mesh_sdf_bake_settings settings;
-    settings.resolution = 16;
-    const auto run = [&](uint32_t submesh_count) -> double
-    {
-        const auto data = make_multi_submesh_load_data(submesh_count, 4);
-        const auto start = std::chrono::steady_clock::now();
-        uint32_t baked = 0;
-        for(uint32_t s = 0; s < submesh_count; ++s)
-        {
-            sdf_source_geometry g;
-            if(!extract_sdf_source_geometry(data, data.submeshes[s], g))
-            {
-                continue;
-            }
-            mesh_sdf field;
-            if(bake_mesh_sdf(g, settings, field))
-            {
-                ++baked;
-            }
-        }
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        std::printf("  %4u submeshes: %8.1f ms (%u baked, %.3f ms each)\n",
-                    submesh_count,
-                    ms,
-                    baked,
-                    ms / double(submesh_count));
-        check(baked == submesh_count, "every submesh bakes a field");
-        return ms;
-    };
-    // Not named `small` / `large`: <rpcndr.h> defines `small` as a macro on Windows.
-    const double few_submeshes = run(64);
-    const double many_submeshes = run(256);
-    // Four times the submeshes must not cost much more than four times the time. The bound is
-    // loose because it competes with whatever else the machine is doing; it is here to catch a
-    // change of COMPLEXITY (the observed failure was ~16x for 4x the submeshes), not to police
-    // a constant factor.
-    const double ratio = many_submeshes / math::max(few_submeshes, 1e-3);
-    std::printf("  4x the submeshes cost %.2fx the time\n", ratio);
-    check(ratio < 8.0, "the per-submesh bake pass scales linearly with submesh count");
 }
 
 void test_bake_grid_scales_with_world_size()
@@ -4667,46 +4613,22 @@ void test_mip_chain_is_coarser_cheaper_and_conservative()
                     slack);
         check(over_estimates == 0, "the level never over-estimates the distance to the surface");
     }
-    // What the chain COSTS, on triangle-heavy geometry where the answer is not obvious. Voxel work
-    // shrinks by about four per level, so the extra levels should add roughly a third -- but the
-    // accelerator build and the component scan are linear in TRIANGLES and do not shrink at all.
-    // Rebuilding them per level made the chain cost about twice a single bake (measured on Bistro:
-    // 11.1 s -> 21.7 s) until they were hoisted, and nothing else in the suite would have caught
-    // that, because every level was still correct.
+    // A coarser level is not automatically a cheaper one. The padding is encode_range voxels per side and grows WITH the
+    // voxel, so once it dominates the mesh's own extent the grid stops shrinking and a "coarse" level costs exactly what
+    // the fine one did. This fixture is in that regime, and the chain must decline to build there.
     {
-        // Many triangles, few voxels. That ratio is what makes the per-geometry work visible:
-        // a voxel-dominated fixture hides it completely, and an earlier version of this test
-        // measured 1.35x whether the work was shared or repeated -- it asserted nothing.
-        const auto heavy = make_sphere(1.0f, 128, 192);
-        mesh_sdf_bake_settings heavy_settings;
-        heavy_settings.resolution = 8;
-        heavy_settings.min_voxel_size = 0.001f;
+        const auto padded = make_sphere(1.0f, 32, 48);
+        mesh_sdf_bake_settings padded_settings;
+        padded_settings.resolution = 8;
+        padded_settings.min_voxel_size = 0.001f;
         mesh_sdf single;
-        const auto single_start = std::chrono::steady_clock::now();
-        check(bake_mesh_sdf(heavy, heavy_settings, single, sdf_bake_threading::serial), "single bake");
-        const double single_ms =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - single_start).count();
+        check(bake_mesh_sdf(padded, padded_settings, single, sdf_bake_threading::serial), "single bake");
         std::vector<mesh_sdf> chain;
-        const auto chain_start = std::chrono::steady_clock::now();
-        check(bake_mesh_sdf_mips(heavy, heavy_settings, chain, mesh_sdf::mip_count, sdf_bake_threading::serial),
+        check(bake_mesh_sdf_mips(padded, padded_settings, chain, mesh_sdf::mip_count, sdf_bake_threading::serial),
               "chain bake");
-        const double chain_ms =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - chain_start).count();
-        const double ratio = chain_ms / math::max(single_ms, 1e-3);
-        std::printf("  %u triangles: single %.1f ms, %zu-level chain %.1f ms (%.2fx)\n",
-                    heavy.get_triangle_count(),
-                    single_ms,
-                    chain.size(),
-                    chain_ms,
-                    ratio);
-        // A coarser level is not automatically a cheaper one. The padding is encode_range voxels
-        // per side and grows WITH the voxel, so once it dominates the mesh's own extent the grid
-        // stops shrinking and a "coarse" level costs exactly what the fine one did. This fixture
-        // is deliberately in that regime, and the chain must decline to build there: without the
-        // prediction it bakes three identical-cost levels at 2.5x a single bake and stores all
-        // three, which is how a 1591-submesh scene doubled its bake time for nothing.
-        check(chain.size() == 1, "a padding-dominated field is given no levels to fall back to");
-        check(ratio < 1.3, "and therefore costs no more than the single bake it is");
+        require(chain.size() == 1, "a padding-dominated field is given no levels to fall back to");
+        check(chain[0].indirection == single.indirection && chain[0].brick_voxels == single.brick_voxels,
+              "and is the field a single bake makes");
     }
     // The COST PROFILE of a chain, printed rather than asserted because it is a machine timing --
     // but printed because it is the opposite of what the brick counts suggest, and anyone tuning
@@ -5441,54 +5363,34 @@ void test_lod_extraction_keeps_each_submesh_to_its_own_bounds()
     check(all_own_bounds, "every LOD of every submesh keeps its own bounds, not a sibling's");
 }
 
-void test_bake_cost_is_dominated_by_voxels_not_triangles()
+void test_triangle_count_does_not_change_the_voxel_work()
 {
-    std::printf("test_bake_cost_is_dominated_by_voxels_not_triangles\n");
-    // Settles what baking from a lower LOD can and cannot buy. Both spheres have the same radius,
-    // so they produce an IDENTICAL grid and identical voxel work; only the triangle count differs,
-    // by 16x. Whatever separates the two timings is all a simplified mesh could ever recover.
-    //
-    // The expectation is that it recovers little: the accelerator build is linear-ish and tiny
-    // next to the voxel passes, and a closest-point query is logarithmic in triangles, so 16x the
-    // triangles is a couple of extra BVH levels rather than 16x the work.
+    std::printf("test_triangle_count_does_not_change_the_voxel_work\n");
+    // What baking from a lower LOD can and cannot save. Both spheres have the same bounds and differ 16x in triangles:
+    // the grid comes from the bounds alone, and the bricks that store voxels from where the surface runs, so a
+    // simplified mesh saves on its closest-point queries and on no voxel.
     mesh_sdf_bake_settings settings;
     settings.resolution = 48;
     settings.min_voxel_size = 0.001f;
-    const auto measure = [&](int rings, int sectors) -> double
+    const auto bake = [&](int rings, int sectors) -> mesh_sdf
     {
         const auto geometry = make_sphere(1.0f, rings, sectors);
         mesh_sdf sdf;
-        const auto start = std::chrono::steady_clock::now();
-        const bool baked = bake_mesh_sdf(geometry, settings, sdf, sdf_bake_threading::serial);
-        const double ms =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        check(baked, "sphere bakes");
-        std::printf("  %6u triangles: %7.1f ms (%ux%ux%u voxels, %u surface bricks)\n",
+        check(bake_mesh_sdf(geometry, settings, sdf), "sphere bakes");
+        std::printf("  %6u triangles: %ux%ux%u voxels, %u surface bricks\n",
                     geometry.get_triangle_count(),
-                    ms,
                     sdf.grid_dim.x,
                     sdf.grid_dim.y,
                     sdf.grid_dim.z,
                     sdf.get_surface_brick_count());
-        return ms;
+        return sdf;
     };
-    const double coarse = measure(16, 24);
-    const double fine = measure(64, 96);
-    const double ratio = fine / math::max(coarse, 1e-3);
-    // 16x, from 16 x 24 to 64 x 96 rings and sectors.
-    const double triangle_ratio = 16.0;
-    std::printf("  %.0fx the triangles cost %.2fx the time\n", triangle_ratio, ratio);
-    // Strongly sublinear in triangles. Stated loosely because it competes with whatever else the
-    // machine is doing; the point is the ORDER -- if this ever approached 16x, the query would
-    // have stopped pruning and the BVH would be the thing to fix, not the resolution.
-    //
-    // Expressed against the triangle multiplier rather than as a constant, because this is a RATIO
-    // of two timings and both ends move when the query cost changes. Bounding each closest-point
-    // query by a Lipschitz estimate from the previous voxel cut both measurements by about a
-    // quarter, yet raised the ratio from ~3.8 to ~4.1: a shallow BVH has proportionally more of its
-    // traversal to give up than a deep one. A constant just under the old number turned a 24%
-    // speedup into a failure, which is the opposite of what this is here to detect.
-    check(ratio < 0.5 * triangle_ratio, "bake time is sublinear in triangle count");
+    const mesh_sdf coarse = bake(16, 24);
+    const mesh_sdf fine = bake(64, 96);
+    check(coarse.grid_dim == fine.grid_dim, "16x the triangles get the same grid");
+    // The coarse sphere's flat faces run a little inside the fine one's, so a few bricks differ.
+    const float brick_ratio = float(fine.get_surface_brick_count()) / float(math::max(coarse.get_surface_brick_count(), 1u));
+    check(brick_ratio > 0.8f && brick_ratio < 1.25f, "and about as many bricks that store voxels");
 }
 
 void test_bake_cost_estimate_reads_the_baked_grid()
@@ -6404,7 +6306,7 @@ void run_gi_bake_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_determinism());
     RUN_CASE(test_brick_borders_replicate_neighbours());
     RUN_CASE(test_sign_vote_matches_reference_rays());
-    RUN_CASE(test_sampling_cost_does_not_scale_with_field_size());
+    RUN_CASE(test_a_sample_reads_its_own_brick_alone());
     RUN_CASE(test_clipmap_is_conservative());
     RUN_CASE(test_gpu_composed_clipmap_keeps_no_cpu_copy());
     RUN_CASE(test_slanted_instance_distance_is_conservative());
@@ -6432,7 +6334,6 @@ void run_gi_bake_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_raw_buffer_extraction_matches_direct_geometry());
     RUN_CASE(test_submesh_extraction_selects_only_its_own_submesh());
     RUN_CASE(test_unmapped_submesh_reports_no_transforms());
-    RUN_CASE(test_submesh_bake_pass_cost_is_linear());
     RUN_CASE(test_bake_grid_scales_with_world_size());
     RUN_CASE(test_voxel_size_is_honoured_and_scale_free());
     RUN_CASE(test_mip_chain_is_coarser_cheaper_and_conservative());
@@ -6445,7 +6346,7 @@ void run_gi_bake_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_degenerate_triangles_do_not_size_the_field());
     RUN_CASE(test_scattered_parts_are_detected_and_cannot_be_resolved());
     RUN_CASE(test_surface_test_keeps_ordinary_tessellation());
-    RUN_CASE(test_bake_cost_is_dominated_by_voxels_not_triangles());
+    RUN_CASE(test_triangle_count_does_not_change_the_voxel_work());
     RUN_CASE(test_bake_cost_estimate_reads_the_baked_grid());
     RUN_CASE(test_parallel_submesh_bake_matches_serial());
     RUN_CASE(test_degenerate_inputs());

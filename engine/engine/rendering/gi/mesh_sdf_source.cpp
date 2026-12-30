@@ -158,9 +158,8 @@ auto compact_submesh_geometry(const mesh::load_data& data,
         // contribute to the bounds depends on the other two: a corner of a sliver must not widen
         // the field even though the corner itself is a perfectly ordinary position.
         //
-        // This unpacks a shared vertex once per incident face rather than once overall. The bake is
-        // dominated by voxel work by a wide margin (test_bake_cost_is_dominated_by_voxels_not_triangles),
-        // and test_submesh_bake_pass_cost_is_linear guards the pass staying O(model).
+        // This unpacks a shared vertex once per incident face rather than once overall: the bake is
+        // dominated by voxel work by a wide margin, and the pass stays linear in the submesh's faces.
         std::array<uint32_t, 3> source{0u, 0u, 0u};
         std::array<math::vec3, 3> corners{};
         bool addressable = true;
