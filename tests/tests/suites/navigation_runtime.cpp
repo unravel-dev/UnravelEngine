@@ -294,7 +294,9 @@ void test_door_carves_and_uncarves()
     const auto& stats = play.system.get_runtime().get_stats();
     check(stats.obstacles == 1 && stats.carved_obstacles == 1 && stats.rebuilt_tiles >= 1, "the stats count it");
 
-    // It slides open: steered round while it moves, its tile built back without it.
+    // It slides open: steered round while it moves, its tile built back without it. That build is asked for on the
+    // first frame it moves and is done on that frame or any later one, so it is counted from before the door moves.
+    play.built.clear();
     for(int i = 0; i < 3; ++i)
     {
         auto& transform = door.get<transform_component>();
@@ -307,8 +309,7 @@ void test_door_carves_and_uncarves()
     check_near(avoided[0].velocity.y, 6.0f, 0.01f, "at the speed it moves along z");
 
     registry.destroy(door.entity());
-    play.built.clear();
-    require(play.settle(registry), "the tiles under the door build again once it goes");
+    require(play.settle(registry), "the builds the door asked for are done");
     require(play.built.count({1, 0}) == 1, "the door's tile was built again");
     check(play.built[{1, 0}] == baked.at({1, 0}), "without the door its bytes are the baked tile's");
     check(play.reaches(west_of_door, east_of_door), "a path goes through the doorway again");
