@@ -774,17 +774,17 @@ auto handle_component_bounds_manipulation(entt::handle active_selection,
 
     math::mat4 output = model_tr;
 
-    int movetype = ImGuizmo::Manipulate(camera.get_view(),
-                                        camera.get_projection_unjittered(),
-                                        ImGuizmo::BOUNDS,
-                                        em.mode,
-                                        math::value_ptr(output),
-                                        nullptr,
-                                        snap,
-                                        bounds,
-                                        bounds_snap);
+    const bool is_changed = ImGuizmo::Manipulate(camera.get_view(),
+                                                 camera.get_projection_unjittered(),
+                                                 ImGuizmo::BOUNDS,
+                                                 em.mode,
+                                                 math::value_ptr(output),
+                                                 nullptr,
+                                                 snap,
+                                                 bounds,
+                                                 bounds_snap);
 
-    if(movetype != ImGuizmo::MT_NONE)
+    if(is_changed)
     {
         math::transform output_tr = output;
         const auto& scale = output_tr.get_scale();
@@ -1185,16 +1185,16 @@ void move_picked_line_point(const line_point_edit& edit, const math::vec3& point
     const bool snaps = em.operation == ImGuizmo::OPERATION::TRANSLATE && ImGui::IsKeyDown(shortcuts::modifier_snapping);
     math::mat4 output = placed;
     ImGuizmo::AllowAxisFlip(false);
-    const int movetype = ImGuizmo::Manipulate(camera.get_view(),
-                                              camera.get_projection_unjittered(),
-                                              ImGuizmo::OPERATION::TRANSLATE,
-                                              em.mode,
-                                              math::value_ptr(output),
-                                              nullptr,
-                                              snaps ? &em.snap_data.translation_snap[0] : nullptr,
-                                              nullptr,
-                                              nullptr);
-    if(movetype == ImGuizmo::MT_NONE)
+    const bool is_changed = ImGuizmo::Manipulate(camera.get_view(),
+                                                 camera.get_projection_unjittered(),
+                                                 ImGuizmo::OPERATION::TRANSLATE,
+                                                 em.mode,
+                                                 math::value_ptr(output),
+                                                 nullptr,
+                                                 snaps ? &em.snap_data.translation_snap[0] : nullptr,
+                                                 nullptr,
+                                                 nullptr);
+    if(!is_changed)
     {
         return;
     }
@@ -1317,11 +1317,34 @@ void apply_transform_delta_to_selections(const std::vector<entt::handle>& top_le
     }
 }
 
+/// The parts of a transform a gizmo drag edits: those of the handle it holds.
+struct transform_edit_parts
+{
+    bool position{};
+    bool rotation{};
+    bool scale{};
+
+    auto any() const -> bool
+    {
+        return position || rotation || scale;
+    }
+};
+
+auto get_edited_parts(ImGuizmo::MOVETYPE handle) -> transform_edit_parts
+{
+    transform_edit_parts parts;
+    parts.position = handle >= ImGuizmo::MT_MOVE_X && handle <= ImGuizmo::MT_MOVE_SCREEN;
+    parts.rotation = handle >= ImGuizmo::MT_ROTATE_X && handle <= ImGuizmo::MT_ROTATE_SCREEN;
+    parts.scale = handle >= ImGuizmo::MT_SCALE_X && handle <= ImGuizmo::MT_SCALE_XYZ;
+    return parts;
+}
+
+/// Runs the gizmo of the selected tool on the center entity. Returns the parts it changed this frame.
 auto handle_standard_gizmo_manipulation(entt::handle active_selection,
                                         entt::handle center,
                                         const camera_component& camera_comp,
                                         editing_manager& em,
-                                        float* snap) -> int
+                                        float* snap) -> transform_edit_parts
 {
     auto& center_transform_comp = center.get<transform_component>();
     const auto& camera = camera_comp.get_camera();
@@ -1331,32 +1354,37 @@ auto handle_standard_gizmo_manipulation(entt::handle active_selection,
 
     ImGuizmo::AllowAxisFlip(false);
 
-    int movetype = ImGuizmo::Manipulate(camera.get_view(),
-                                        camera.get_projection_unjittered(),
-                                        em.operation,
-                                        em.mode,
-                                        math::value_ptr(output),
-                                        math::value_ptr(output_delta),
-                                        snap,
-                                        nullptr,
-                                        nullptr);
+    // The press takes the handle inside the call and the release lets go of it there, each with a change to apply, so
+    // the handle is read on both sides.
+    const auto held_before = ImGuizmo::GetActiveHandleType();
+    const bool is_changed = ImGuizmo::Manipulate(camera.get_view(),
+                                                 camera.get_projection_unjittered(),
+                                                 em.operation,
+                                                 em.mode,
+                                                 math::value_ptr(output),
+                                                 math::value_ptr(output_delta),
+                                                 snap,
+                                                 nullptr,
+                                                 nullptr);
+    const auto held = held_before != ImGuizmo::MT_NONE ? held_before : ImGuizmo::GetActiveHandleType();
+    const auto edited = is_changed ? get_edited_parts(held) : transform_edit_parts{};
 
-    if(movetype != ImGuizmo::MT_NONE)
+    if(edited.any())
     {
         math::transform delta = output_delta;
 
         auto perspective = center_transform_comp.get_perspective_local();
         auto skew = center_transform_comp.get_skew_local();
 
-        if(ImGuizmo::IsScaleType(movetype))
+        if(edited.scale)
         {
             center_transform_comp.scale_by_local(delta.get_scale());
         }
-        if(ImGuizmo::IsRotateType(movetype))
+        if(edited.rotation)
         {
             center_transform_comp.rotate_by_global(delta.get_rotation());
         }
-        if(ImGuizmo::IsTranslateType(movetype))
+        if(edited.position)
         {
             center_transform_comp.move_by_global(delta.get_translation());
         }
@@ -1365,7 +1393,7 @@ auto handle_standard_gizmo_manipulation(entt::handle active_selection,
         center_transform_comp.set_perspective_local(perspective);
     }
 
-    return movetype;
+    return edited;
 }
 
 void manipulation_gizmos(bool& gizmo_at_center,
@@ -1455,11 +1483,11 @@ void manipulation_gizmos(bool& gizmo_at_center,
                                                                           bounds_snap);
     }
 
-    int movetype = ImGuizmo::MT_NONE;
+    transform_edit_parts edited;
     // Handle standard gizmo manipulation for non-bounds operations
     if(em.operation != ImGuizmo::BOUNDS)
     {
-        movetype = handle_standard_gizmo_manipulation(*active_sel, center, camera_comp, em, snap);
+        edited = handle_standard_gizmo_manipulation(*active_sel, center, camera_comp, em, snap);
     }
 
     // After all manipulations, compute the delta and apply it to all selections.
@@ -1468,7 +1496,7 @@ void manipulation_gizmos(bool& gizmo_at_center,
     // and makes inspector XYZ jump at gimbal lock after typing e.g. Y=90.
     math::mat4 center_final_global = center_transform_comp.get_transform_global();
     math::mat4 center_delta = center_final_global * glm::inverse(center_initial_global);
-    const bool should_apply_gizmo_delta = (movetype != ImGuizmo::MT_NONE) || bounds_changed;
+    const bool should_apply_gizmo_delta = edited.any() || bounds_changed;
 
     auto batch_action = std::make_shared<composite_action_t>();
     // Apply transforms and create undoable actions
@@ -1520,13 +1548,13 @@ void manipulation_gizmos(bool& gizmo_at_center,
             // Apply the new transform
             sel_transform_comp.set_transform_local(new_local_transform);
             // Create undoable action if there was a manipulation
-            if(movetype != ImGuizmo::MT_NONE)
+            if(edited.any())
             {
                 // if(ImGui::IsMouseReleased(ImGuiMouseButton_Left))
                 {
-                    bool position = ImGuizmo::IsTranslateType(movetype);
-                    bool rotation = ImGuizmo::IsRotateType(movetype);
-                    bool scale = ImGuizmo::IsScaleType(movetype);
+                    bool position = edited.position;
+                    bool rotation = edited.rotation;
+                    bool scale = edited.scale;
                     bool skew = false;
 
                     if(top_level_selections.size() > 1)
