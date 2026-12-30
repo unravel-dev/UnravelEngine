@@ -1,5 +1,6 @@
 #pragma once
 
+#include <asset_compiler/asset_compiler.h>
 #include <editor/imgui/integration/imgui.h>
 
 #include <hpp/optional.hpp>
@@ -84,10 +85,21 @@ auto begin_row_choice(const char* id, const char* preview, float width) -> bool;
 /// A choice of a row's dropdown: its name, and under it what it does, muted. @return True when it was picked.
 auto draw_choice(const char* name, const char* description, bool is_selected) -> bool;
 
+/**
+ * @brief The row of a package's Own Script Library option.
+ * @param dependent The title of a package with a library of its own that needs this one, which has one then whatever
+ *        the option says: the row is shown on and takes no click. Empty when there is none.
+ * @return True when the box was clicked, with `is_own` changed.
+ */
+auto draw_own_library_row(bool& is_own, const std::string& dependent = {}) -> bool;
+
 /// The title of a card, large and bold.
 void draw_title(const char* text);
 /// Muted text that wraps.
 void draw_muted_wrapped(const char* text);
+
+/// The first messages of a build that failed, a line for each.
+void draw_compiler_errors(const std::vector<asset_compiler::script_compilation_entry>& errors);
 
 /// A list row's background: the stripe, the hover, or the selection with its accent edge.
 void draw_row_background(const ImRect& rect, int row_index, bool is_hovered, bool is_selected);

@@ -26,6 +26,7 @@ class foliage_store;
 struct audio_clip;
 struct video_clip;
 struct script;
+struct plugin_library;
 struct font;
 struct ui_tree;
 struct style_sheet;
@@ -126,6 +127,7 @@ DECLARE_LOADER_SPEC(audio_clip);
 DECLARE_LOADER_SPEC(video_clip);
 DECLARE_LOADER_SPEC(font);
 DECLARE_LOADER_SPEC(script);
+DECLARE_LOADER_SPEC(plugin_library);
 DECLARE_LOADER_SPEC(ui_tree);
 DECLARE_LOADER_SPEC(style_sheet);
 

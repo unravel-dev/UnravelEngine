@@ -165,12 +165,18 @@ auto is_color_space_undecided(const texture_importer_meta& importer, const std::
 /// One compiler diagnostic, as parsed from the C# compiler output.
 struct script_compilation_entry
 {
-    std::string file{}; // Path to the file
-    int line{};         // Line number of the error
-    std::string msg{};  // Full error line
+    /// Path to the file; empty for a message about no file.
+    std::string file{};
+    /// The place in the file, both counted from 1.
+    int line{};
+    int column{};
+    /// The compiler's code of the message ("CS0246").
+    std::string code{};
+    /// The full line the compiler printed.
+    std::string msg{};
 };
 
-/// The outcome of the most recent build of one script library.
+/// The outcome of a build of one script library.
 struct script_compilation_result
 {
     bool has_run{false};
@@ -187,6 +193,8 @@ struct script_compilation_result
  *        read exactly one build's errors instead of searching the log. Thread-safe.
  */
 auto get_last_script_compilation(const std::string& library) -> script_compilation_result;
+/// Makes `result` the last build of the script library `library`. Thread-safe.
+void record_script_compilation(const std::string& library, script_compilation_result result);
 
 /// The editor's own C# API (namespace Unravel.EditorTools): the scripts of editor:/data, built against the engine's
 /// library. Editor data never ships.
@@ -200,22 +208,27 @@ inline constexpr const char* EDITOR_SCRIPT_FOLDER = "Editor";
 /// Registers the editor's script libraries with the script system; before the first build of them.
 void register_editor_script_libraries();
 
-/**
- * @brief Builds the script library `library` from its scripts, against the libraries it references, into `output`
- *        (flags: script_library::compilation_flags), and records its diagnostics. A library without scripts builds no
- *        file and succeeds, but the engine's needs scripts. Slow (it runs the C# compiler); any thread.
- */
-auto build_script_library(asset_manager& am, const std::string& library, const fs::path& output, uint32_t flags)
-    -> bool;
+/// Whether the script at an asset key is an editor script: it lies below a folder of editor scripts.
+auto is_editor_script_key(const std::string& key) -> bool;
 
-/**
- * @brief Builds `files` alone against the engine's script library, into a temporary folder that is removed after:
- *        whether a set of scripts builds without the rest of the project (a package's scripts). Slow (it runs the C#
- *        compiler); any thread.
- * @param errors Receives the compiler's errors when the build fails.
- * @return True when the files build.
- */
-auto check_script_files(const std::vector<fs::path>& files, std::vector<script_compilation_entry>& errors) -> bool;
+/// A build of C# scripts given by their files.
+struct script_build
+{
+    std::vector<fs::path> files;
+    /// The library files it is built against; one that does not exist (a library without scripts has none) is left out.
+    std::vector<fs::path> references;
+    /// The library file it makes.
+    fs::path output;
+    /// Writes the library's symbols (.pdb) and its documentation (.xml) beside it.
+    bool has_companion_files{};
+    bool is_debug{};
+    /// Reports public members without documentation and fields no script assigns too.
+    bool reports_all_warnings{};
+};
+
+/// Runs a build apart from the registered libraries: nothing is recorded or logged. Slow (it runs the C# compiler); any
+/// thread.
+auto build_script_files(const script_build& build) -> script_compilation_result;
 
 } // namespace asset_compiler
 } // namespace unravel

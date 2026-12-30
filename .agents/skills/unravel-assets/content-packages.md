@@ -15,10 +15,13 @@ Content shared between projects. An editor feature only: the game never sees a p
   `engine/core/filesystem/pack.h`) holding `package.json`, `content/<path>` and `content/<path>.meta`.
   Files keep their data-folder paths and their uids; compiled output never ships.
 - Export walks references with `deployment::find_content_references` (the deploy's walk), adds the
-  scripts that declare the script types scenes and prefabs use, builds the package's scripts alone
-  (`asset_compiler::check_script_files`) and adds the project scripts that declare the types the build
-  misses (`add_scripts_declaring`). `add_scripts_declaring` sorts `plan.entries`: never take the entries
-  past the old size as the ones it added; use the keys it returns.
+  scripts that declare the script types scenes and prefabs use, then builds the package's scripts alone,
+  game and editor scripts apart (`resolve_scripts`, `package_scripts.h`, over
+  `asset_compiler::script_checker`). It adds the project scripts that declare what the build misses and
+  the libraries the built code uses, or the package those belong to as a dependency, and builds again.
+  What the user left out stays out.
+- The types a script declares are read from its source (`asset_compiler::get_declared_script_types`), so a
+  script that does not compile answers too.
 - A folder's `package.json` keeps its name and version for the next export.
 - Import is `plan_import` (pure: reads the project, writes nothing) then `install_package` (staged,
   all-or-nothing; replaced files go to the editor trash and come back when the install fails). The
@@ -32,6 +35,17 @@ Content shared between projects. An editor feature only: the game never sees a p
   over it.
 - Script types two files would define are checked from the actions picked in the review
   (`update_script_clashes` after an action changes); each script file in a manifest lists its types.
+- A package's scripts build into the project's libraries, or with Own Script Library into parts of their
+  own. `package.json` holds the author's choice, `packages.cfg` the project's, and an update keeps the
+  project's. A package that one with its own library needs has one too
+  (`project_packages::list_with_own_library`). A switch builds the project's scripts that way first and is
+  refused with the compiler's errors (`check_own_library`). Scripts of a part cannot use the project's.
+- Which package a script or a library belongs to: the uids in `packages.cfg`, else the folder with the
+  `package.json` it lies in (`project_packages::find_owner`).
+- .NET and native libraries are plain files of a package. A library named like one the project keeps is
+  noted in the review (`import_plan::library_notes`) and does not stop the import, as scripts get the first
+  by key. How they are built against, loaded and shipped: skill `unravel-scripting`, "Libraries among a
+  project's assets".
 - Install and removal write under `fs::watcher::scoped_pause` and touch the written files inside it, as
   `editor_actions::import_files` does, so each file compiles once.
 - The script build after an install waits until the asset manager holds every `.cs` the asset database

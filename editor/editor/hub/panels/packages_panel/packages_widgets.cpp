@@ -1,5 +1,6 @@
 #include "packages_widgets.h"
 
+#include "../inspector_panel/inspectors/inspector.h"
 #include "../panel_hint.h"
 #include "../panel_toolbar.h"
 
@@ -12,6 +13,8 @@
 #include <imgui/imgui_internal.h>
 #include <imgui_widgets/tooltips.h>
 #include <logging/logging.h>
+#include <packages/package_libraries.h>
+#include <packages/package_scripts.h>
 
 #include <algorithm>
 #include <cstring>
@@ -23,6 +26,7 @@ namespace unravel::packages_widgets
 namespace
 {
 constexpr float TILE_ROUNDING = 0.32f;
+constexpr std::size_t COMPILER_ERRORS_SHOWN = 6;
 constexpr float TILE_GLYPH_SCALE = 0.55f;
 constexpr float TILE_SATURATION = 0.45f;
 constexpr float TILE_VALUE = 0.62f;
@@ -426,6 +430,28 @@ auto draw_choice(const char* name, const char* description, bool is_selected) ->
     return is_pressed;
 }
 
+auto draw_own_library_row(bool& is_own, const std::string& dependent) -> bool
+{
+    property_layout layout("Own Script Library",
+                           "Builds the package's scripts into script libraries of their own instead of the project's. The "
+                           "project's scripts can use them, but they cannot use the project's, and a build compiles them "
+                           "again only when they changed.");
+    const bool is_needed = !dependent.empty();
+    bool is_checked = is_own || is_needed;
+    ImGui::BeginDisabled(is_needed);
+    const bool is_clicked = ImGui::Checkbox("##own_script_library", &is_checked);
+    ImGui::EndDisabled();
+    if(is_needed)
+    {
+        ImGui::SetItemTooltipEx("%s", packages::describe_needed_library(dependent).c_str());
+    }
+    if(is_clicked)
+    {
+        is_own = is_checked;
+    }
+    return is_clicked;
+}
+
 void draw_title(const char* text)
 {
     ImGui::PushFont(ImGui::GetFont(ImGui::Font::Bold), get_scaled_font_size(TITLE_SCALE));
@@ -439,6 +465,14 @@ void draw_muted_wrapped(const char* text)
     ImGui::PushStyleColor(ImGuiCol_Text, imgui_style::get_muted_text_color_u32());
     ImGui::TextWrapped("%s", text);
     ImGui::PopStyleColor();
+}
+
+void draw_compiler_errors(const std::vector<asset_compiler::script_compilation_entry>& errors)
+{
+    for(std::size_t index = 0; index < errors.size() && index < COMPILER_ERRORS_SHOWN; ++index)
+    {
+        draw_muted_wrapped(packages::format_compiler_message(errors[index]).c_str());
+    }
 }
 
 void draw_row_background(const ImRect& rect, int row_index, bool is_hovered, bool is_selected)

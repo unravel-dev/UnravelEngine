@@ -1,6 +1,9 @@
 #include "package_export.h"
 #include "package_archive.h"
+#include "package_version.h"
 
+#include <deploy/folders.h>
+#include <deploy/keys.h>
 #include <engine/meta/ecs/components/script_component.hpp>
 #include <engine/meta/ecs/entity.hpp>
 #include <version/version.h>
@@ -9,7 +12,6 @@
 #include <deque>
 #include <fstream>
 #include <map>
-#include <regex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -18,36 +20,16 @@ namespace unravel::packages
 namespace
 {
 constexpr const char* EXPORT_DATA_PREFIX = "app:/data/";
-constexpr const char* EXPORT_ENGINE_PREFIX = "engine:/";
+constexpr const char* EXPORT_ENGINE_ROOT = "engine:/";
 constexpr const char* EXPORT_SCENE_TYPE = ".spfb";
 constexpr const char* EXPORT_PREFAB_TYPE = ".pfb";
-constexpr const char* EXPORT_SCRIPT_TYPE = ".cs";
 constexpr const char* EXPORT_TYPE_KEY = "\"type\"";
 /// The documents a package carries beside its content when its folder has them.
 constexpr const char* EXPORT_DOCUMENTS[] = {PACKAGE_README_NAME, PACKAGE_LICENSE_NAME, PACKAGE_CHANGELOG_NAME};
 
-auto starts_with(const std::string& text, const std::string& prefix) -> bool;
-
-/// Where a project asset's source is on disk, from the project's folder: no protocol needs to be registered.
-auto get_source_path(const fs::path& project_root, const std::string& key) -> fs::path
-{
-    return project_root / "data" / fs::path(get_data_path(key));
-}
-
-auto starts_with(const std::string& text, const std::string& prefix) -> bool
-{
-    return text.size() >= prefix.size() && fs::make_path_key(text.substr(0, prefix.size())) == fs::make_path_key(prefix);
-}
-
 auto is_document_type(const std::string& type) -> bool
 {
     return type == EXPORT_SCENE_TYPE || type == EXPORT_PREFAB_TYPE;
-}
-
-auto read_text_file(const fs::path& file) -> std::string
-{
-    std::ifstream stream(file, std::ios::binary);
-    return std::string((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
 }
 
 auto read_bytes(const fs::path& file, fs::byte_array_t& bytes) -> bool
@@ -133,10 +115,6 @@ public:
         {
             engine_by_key_.emplace(fs::make_path_key(meta.location), uid);
         }
-        for(const auto& type : source.script_types)
-        {
-            script_file_by_type_.emplace(type.full_name, type.key);
-        }
         for(const auto& reference : deployment::find_content_references(source.content))
         {
             references_[fs::make_path_key(reference.from)].push_back(reference.to);
@@ -145,10 +123,9 @@ public:
 
     void add_folder()
     {
-        const std::string folder_prefix = plan_.folder_key + "/";
         for(const auto& [uid, meta] : source_.content.database)
         {
-            if(starts_with(meta.location, folder_prefix))
+            if(deployment::is_key_under(meta.location, plan_.folder_key))
             {
                 add(meta.location, export_reason::in_folder, {});
             }
@@ -175,16 +152,12 @@ private:
             return;
         }
         const auto& [uid, meta] = found->second;
-        export_entry entry;
-        entry.key = meta->location;
-        entry.path = get_data_path(meta->location);
-        entry.uid = uid;
-        entry.type = fs::path(meta->location).extension().string();
-        entry.reason = reason;
-        entry.used_by = used_by;
-        entry.is_outside_root = reason != export_reason::in_folder;
-        fs::error_code ec;
-        entry.size = fs::file_size(get_source_path(source_.content.project_root, meta->location), ec);
+        if(const auto* provider = is_code_key(key) ? find_code_provider(plan_, meta->location, uid) : nullptr)
+        {
+            add_dependency(*provider, plan_);
+            return;
+        }
+        auto entry = make_export_entry(plan_, meta->location, uid, reason, used_by);
         if(entry.path.empty())
         {
             return;
@@ -202,7 +175,7 @@ private:
         }
         for(const auto& target : found->second)
         {
-            if(starts_with(target, EXPORT_ENGINE_PREFIX))
+            if(deployment::is_key_under(target, EXPORT_ENGINE_ROOT))
             {
                 add_engine_asset(target);
                 continue;
@@ -213,26 +186,24 @@ private:
 
     void follow_script_types(const std::string& key)
     {
-        const auto type = fs::path(key).extension().string();
-        if(!is_document_type(type))
+        std::string text;
+        if(!is_document_type(fs::path(key).extension().string()) ||
+           !deployment::read_whole_file(get_source_path(plan_.project_root, key), text))
         {
             return;
         }
-        for(const auto& name : find_script_type_names(read_text_file(get_source_path(source_.content.project_root, key))))
+        for(const auto& name : find_script_type_names(text))
         {
-            const auto file = script_file_by_type_.find(name);
-            if(file == script_file_by_type_.end())
+            const auto scripts = plan_.scripts->find_declaring(name);
+            for(const auto* script : scripts)
             {
-                if(std::find(plan_.unresolved_script_types.begin(), plan_.unresolved_script_types.end(), name) ==
-                   plan_.unresolved_script_types.end())
-                {
-                    plan_.unresolved_script_types.push_back(name);
-                }
-                continue;
+                add(script->key, export_reason::script, key);
             }
-            if(!starts_with(file->second, EXPORT_ENGINE_PREFIX))
+            auto& unresolved = plan_.unresolved_script_types;
+            if(scripts.empty() && source_.engine_components.count(name) == 0 &&
+               std::find(unresolved.begin(), unresolved.end(), name) == unresolved.end())
             {
-                add(file->second, export_reason::script, key);
+                unresolved.push_back(name);
             }
         }
     }
@@ -251,7 +222,6 @@ private:
     export_plan& plan_;
     std::unordered_map<std::string, std::pair<hpp::uuid, const asset_database::meta*>> app_by_key_;
     std::unordered_map<std::string, hpp::uuid> engine_by_key_;
-    std::unordered_map<std::string, std::string> script_file_by_type_;
     std::unordered_map<std::string, std::vector<std::string>> references_;
     std::unordered_set<hpp::uuid> seen_;
     std::unordered_set<hpp::uuid> engine_seen_;
@@ -308,11 +278,37 @@ auto make_package_file(const fs::path& project_root, const export_entry& entry, 
     file.size = bytes.size();
     file.hash = fingerprint_bytes(bytes);
     file.meta_hash = fingerprint_bytes(meta_bytes);
+    const hpp::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     if(is_document_type(entry.type))
     {
-        file.document_version = read_document_version(hpp::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+        file.document_version = read_document_version(text);
     }
     return true;
+}
+
+/// The dependencies `declared` with the ones the plan found: a declared range that takes the version used stays.
+auto merge_dependencies(const std::vector<package_dependency>& declared, const export_plan& plan)
+    -> std::vector<package_dependency>
+{
+    auto merged = declared;
+    for(const auto& found : plan.dependencies)
+    {
+        const auto known = std::find_if(merged.begin(),
+                                        merged.end(),
+                                        [&found](const package_dependency& dependency)
+                                        {
+                                            return dependency.name == found.name;
+                                        });
+        if(known == merged.end())
+        {
+            merged.push_back(found);
+        }
+        else if(!known->range.empty() && !is_in_range(plan.packages->find(found.name)->version, known->range))
+        {
+            known->range = found.range;
+        }
+    }
+    return merged;
 }
 } // namespace
 
@@ -336,111 +332,63 @@ auto export_plan::get_included_size() const -> std::uint64_t
     return size;
 }
 
-auto export_plan::get_included_script_files() const -> std::vector<fs::path>
+auto export_plan::get_included_script_count() const -> std::size_t
 {
-    std::vector<fs::path> files;
-    for(const auto& entry : entries)
-    {
-        if(entry.is_included && entry.type == EXPORT_SCRIPT_TYPE)
-        {
-            files.push_back(get_source_path(project_root, entry.key));
-        }
-    }
-    return files;
+    return std::size_t(std::count_if(entries.begin(),
+                                     entries.end(),
+                                     [](const export_entry& entry)
+                                     {
+                                         return entry.is_included && is_script_key(entry.key);
+                                     }));
 }
 
-auto find_missing_type_names(const std::vector<std::string>& messages) -> std::vector<std::string>
+auto export_plan::has_included_code() const -> bool
 {
-    // CS0246: a type or namespace name not found; CS0103: a name used without its declaration (a static class).
-    static const std::regex MISSING_TYPE(R"((?:type or namespace name|The name) '([A-Za-z_][A-Za-z0-9_]*)')");
-    std::vector<std::string> names;
-    for(const auto& message : messages)
-    {
-        for(std::sregex_iterator it(message.begin(), message.end(), MISSING_TYPE), end; it != end; ++it)
-        {
-            const auto name = (*it)[1].str();
-            if(std::find(names.begin(), names.end(), name) == names.end())
-            {
-                names.push_back(name);
-            }
-        }
-    }
-    return names;
+    return std::any_of(entries.begin(),
+                       entries.end(),
+                       [](const export_entry& entry)
+                       {
+                           return entry.is_included && is_code_key(entry.key);
+                       });
 }
 
-auto add_scripts_declaring(const export_source& source, const std::vector<std::string>& type_names, export_plan& plan)
-    -> std::vector<std::string>
+auto make_export_entry(const export_plan& plan,
+                       const std::string& key,
+                       const hpp::uuid& uid,
+                       export_reason reason,
+                       const std::string& used_by) -> export_entry
 {
-    std::vector<std::string> added;
-    if(type_names.empty())
-    {
-        return added;
-    }
-    std::string alternatives;
-    for(const auto& name : type_names)
-    {
-        alternatives += (alternatives.empty() ? "" : "|") + name;
-    }
-    const std::regex declaration(R"(\b(?:class|struct|enum|interface|record|delegate\s+[\w<>\[\],\s]+?)\s+(?:)" + alternatives +
-                                 R"()\b)");
-    std::unordered_set<std::string> planned;
-    for(const auto& entry : plan.entries)
-    {
-        planned.insert(fs::make_path_key(entry.key));
-    }
-    for(const auto& [uid, meta] : source.content.database)
-    {
-        const auto& key = meta.location;
-        if(fs::path(key).extension().string() != EXPORT_SCRIPT_TYPE || planned.count(fs::make_path_key(key)) != 0)
-        {
-            continue;
-        }
-        const auto file = get_source_path(source.content.project_root, key);
-        if(!std::regex_search(read_text_file(file), declaration))
-        {
-            continue;
-        }
-        export_entry entry;
-        entry.key = key;
-        entry.path = get_data_path(key);
-        entry.uid = uid;
-        entry.type = EXPORT_SCRIPT_TYPE;
-        entry.reason = export_reason::script;
-        entry.used_by = "A script of the package";
-        entry.is_outside_root = !starts_with(key, plan.folder_key + "/");
-        fs::error_code ec;
-        entry.size = fs::file_size(file, ec);
-        plan.entries.push_back(std::move(entry));
-        added.push_back(key);
-        for(const auto& type : source.script_types)
-        {
-            if(fs::make_path_key(type.key) == fs::make_path_key(key))
-            {
-                plan.script_types.push_back(type);
-            }
-        }
-    }
-    std::sort(plan.entries.begin(),
-              plan.entries.end(),
-              [](const export_entry& lhs, const export_entry& rhs)
-              {
-                  return lhs.path < rhs.path;
-              });
-    return added;
+    export_entry entry;
+    entry.key = key;
+    entry.path = get_data_path(key);
+    entry.uid = uid;
+    entry.type = fs::path(key).extension().string();
+    entry.reason = reason;
+    entry.used_by = used_by;
+    entry.is_outside_root = !deployment::is_key_under(key, plan.folder_key);
+    fs::error_code ec;
+    entry.size = fs::file_size(get_source_path(plan.project_root, key), ec);
+    return entry;
 }
 
-auto format_compiler_message(const std::string& file, int line, const std::string& message) -> std::string
+auto find_code_provider(const export_plan& plan, const std::string& key, const hpp::uuid& uid) -> const project_package*
 {
-    // The compiler repeats the file and the code before the text: "C:\...\Game.cs(12,5): error CS0246: The type ...".
-    std::string text = message;
-    const auto code = text.find(": error ");
-    if(code != std::string::npos)
+    if(deployment::is_key_under(key, plan.folder_key))
     {
-        const auto colon = text.find(": ", code + 2);
-        text = colon == std::string::npos ? text.substr(code + 2) : text.substr(colon + 2);
+        return nullptr;
     }
-    const auto name = fs::path(file).filename().string();
-    return name.empty() ? text : name + " line " + std::to_string(line) + ": " + text;
+    const auto* owner = plan.packages->find_owner(key, uid);
+    return owner != nullptr && owner->name != plan.definition.name ? owner : nullptr;
+}
+
+auto add_dependency(const project_package& package, export_plan& plan) -> bool
+{
+    if(find_dependency(plan.dependencies, package.name) != nullptr)
+    {
+        return false;
+    }
+    plan.dependencies.push_back({package.name, parse_version(package.version) ? "^" + package.version : std::string{}});
+    return true;
 }
 
 auto get_definition_path(const fs::path& project_root, const std::string& root) -> fs::path
@@ -451,11 +399,9 @@ auto get_definition_path(const fs::path& project_root, const std::string& root) 
 auto get_data_path(const std::string& key) -> std::string
 {
     const std::string prefix = EXPORT_DATA_PREFIX;
-    if(!starts_with(key, prefix))
-    {
-        return {};
-    }
-    return key.substr(prefix.size());
+    const bool is_data_key =
+        key.size() >= prefix.size() && fs::make_path_key(key.substr(0, prefix.size())) == fs::make_path_key(prefix);
+    return is_data_key ? key.substr(prefix.size()) : std::string{};
 }
 
 auto get_data_key(const std::string& path) -> std::string
@@ -473,6 +419,8 @@ auto get_export_reason_name(export_reason reason) -> const char*
             return "Referenced";
         case export_reason::script:
             return "Script in use";
+        case export_reason::library:
+            return "Library in use";
     }
     return "";
 }
@@ -496,6 +444,11 @@ auto plan_export(const export_source& source, const std::string& folder_key) -> 
         plan.definition = make_default_definition(plan.root);
     }
     plan.definition.root = plan.root;
+    package_registry registry;
+    load_registry(get_registry_path(plan.project_root), registry, err);
+    const auto& database = source.content.database;
+    plan.packages = std::make_shared<const project_packages>(plan.project_root, registry, database);
+    plan.scripts = std::make_shared<const project_scripts>(plan.project_root, database, *plan.packages);
     export_walker walker(source, plan);
     walker.add_folder();
     walker.walk();
@@ -511,21 +464,6 @@ auto plan_export(const export_source& source, const std::string& folder_key) -> 
               {
                   return lhs.key < rhs.key;
               });
-    std::unordered_set<std::string> script_keys;
-    for(const auto& entry : plan.entries)
-    {
-        if(entry.type == EXPORT_SCRIPT_TYPE)
-        {
-            script_keys.insert(fs::make_path_key(entry.key));
-        }
-    }
-    for(const auto& type : source.script_types)
-    {
-        if(script_keys.count(fs::make_path_key(type.key)) != 0)
-        {
-            plan.script_types.push_back(type);
-        }
-    }
     return plan;
 }
 
@@ -540,15 +478,14 @@ auto export_package(const export_plan& plan,
     manifest.root = plan.root;
     manifest.exported_with = version::get_current().to_string();
     manifest.engine_assets = plan.engine_assets;
+    manifest.dependencies = merge_dependencies(definition.dependencies, plan);
     manifest.files.clear();
-    manifest.script_types.clear();
     if(const auto name_problem = check_package_name(manifest.name); !name_problem.empty())
     {
         err = name_problem;
         return false;
     }
     std::vector<package_input> inputs;
-    std::unordered_set<std::string> included_scripts;
     for(const auto& entry : plan.entries)
     {
         if(!entry.is_included)
@@ -562,19 +499,6 @@ auto export_package(const export_plan& plan,
         }
         const auto source = get_source_path(plan.project_root, entry.key);
         inputs.push_back({entry.path, source, fs::path(source.string() + ".meta")});
-        if(entry.type == EXPORT_SCRIPT_TYPE)
-        {
-            included_scripts.insert(fs::make_path_key(entry.key));
-            // An import tells from these which of its scripts would define a type a second time.
-            for(const auto& type : plan.script_types)
-            {
-                if(fs::make_path_key(type.key) == fs::make_path_key(entry.key))
-                {
-                    file.script_types.push_back(type.full_name);
-                }
-            }
-            std::sort(file.script_types.begin(), file.script_types.end());
-        }
         manifest.files.push_back(std::move(file));
     }
     if(manifest.files.empty())
@@ -582,14 +506,6 @@ auto export_package(const export_plan& plan,
         err = "The package would hold no file.";
         return false;
     }
-    for(const auto& type : plan.script_types)
-    {
-        if(included_scripts.count(fs::make_path_key(type.key)) != 0)
-        {
-            manifest.script_types.push_back(type.full_name);
-        }
-    }
-    std::sort(manifest.script_types.begin(), manifest.script_types.end());
     if(!manifest.entry_scene.empty() && manifest.find_file(manifest.entry_scene) == nullptr)
     {
         manifest.entry_scene.clear();

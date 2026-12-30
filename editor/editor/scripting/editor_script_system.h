@@ -63,7 +63,8 @@ private:
     struct loaded_library
     {
         std::unique_ptr<dotnet::domain> domain;
-        dotnet::assembly assembly;
+        /// The library's own assembly, then its parts'.
+        std::vector<dotnet::assembly> assemblies;
     };
 
     void on_library_loaded(rtti::context& ctx, const std::string& library);

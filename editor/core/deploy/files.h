@@ -31,7 +31,7 @@ auto get_compiled_relative_path(const std::string& key) -> fs::path;
 
 /**
  * @brief The compiled files a deployed game reads for the asset at `key`, in the protocol whose folder
- * is `protocol_root`: one per renderer for a shader, a Video Clip's file and its data file; none for scripts and for
+ * is `protocol_root`: one per renderer for a shader, a Video Clip's file and its data file; none for code and for
  * keys outside the protocol's data folder (the embedded primitives).
  *
  * @param shader_variants The renderer extensions of the target (".spirv"); empty: every renderer this
@@ -50,10 +50,11 @@ auto get_source_key(const std::string& protocol, const fs::path& compiled_relati
 /// A file a script library build leaves beside its dll for debugging: symbols (.pdb, .mdb) or docs (an
 /// .xml named like a dll next to it).
 auto is_debug_companion_file(const fs::path& file) -> bool;
-/// Files a pack does not take: script libraries and their companions, which the runtime loads by path.
+/// Files a pack does not take: script libraries, the .NET and native libraries they use, and their companions, which the
+/// runtime loads by path.
 auto is_loose_only_file(const fs::path& file) -> bool;
-/// Whether a deploy ships a file of the compiled cache: not compiled script sources (their library ships
-/// instead), not the library of the project's editor scripts or its companions, not the compiler's manifests and
+/// Whether a deploy ships a file of the compiled cache: not compiled code assets (the script library and the libraries
+/// beside it ship instead), not the library of the project's editor scripts, its companions or the libraries it uses, not the compiler's manifests and
 /// temporary files, not the editor's path tracer files, debug companions only when asked for.
 auto is_shipped_compiled_file(const fs::path& file, bool with_debug_symbols) -> bool;
 

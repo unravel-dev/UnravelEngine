@@ -13,7 +13,7 @@ description: >-
 The engine side of C# scripting (`engine/engine/scripting/`: `script_system`, glue, per-area
 bindings), the engine's C# API (`engine_data/data/scripts/`), script member serialization
 (`engine/engine/meta/ecs/components/script_component.cpp`), the script library build (the editor's
-`compile<script_library>`), the hosts of C# editor scripts (`editor/editor/scripting/`,
+`packages::build_script_library`), the hosts of C# editor scripts (`editor/editor/scripting/`,
 `editor_data/data/scripts/`) and the embedding library `deps/dotnetpp/` (`dotnet::` API, the clrpp
 CoreCLR bridge and its managed side). Writing game scripts and the MCP script workflow are in
 `editor_data/data/mcp/skills/scripting-api.md` and `editor_data/data/mcp/skills/scripting.md`.
@@ -102,6 +102,10 @@ Builds and reloads:
   is a folder of its key at any depth (`get_script_library`), else to its protocol's. Its files are
   keyed under its protocol (`app:/compiled/app-editor-script.dll`), and a build waits while one of its
   references is scheduled, queued or compiling (`is_waiting_for_references`).
+- The project's libraries can have parts: a package with Own Script Library builds into
+  `app.<package>-script.dll` beside `app-script.dll` (`script_system::get_library_part_file`), before the
+  scripts that use it. `load_library` loads a library with its parts, so code that looks through the game's
+  types walks every assembly it returns. A part whose inputs did not change is not compiled again.
 - A library whose build is still running is queued again, never stacked; a finished build reloads only
   while its version (`build_versions_`) is still the library's latest.
 - While play is active, builds of `engine` and `app` stay queued (`take_queued_script_libraries`) and
@@ -115,8 +119,8 @@ Builds and reloads:
   other build input bumps the generation through `set_needs_recompile`.
 - A library moves with its pdb, mdb and xml (`copy_compiled_lib`), and a companion the source lacks is
   removed at the destination. Exceptions name the script line only when the pdb lies beside the dll.
-- The editor's build always writes a pdb (`params.debug_symbols` in
-  `editor/core/asset_compiler/asset_compiler.cpp`): `get_script_source_file` finds a type's file by
+- The editor's build always writes a pdb (`has_companion_files` in
+  `editor/core/asset_compiler/script_library_build.cpp`): `get_script_source_file` finds a type's file by
   `[ScriptSourceFile]`, then the pdb (`ScriptSources.cs`), then the protocol's only script named after
   the type. Deploy drops pdbs unless `deploy_debug_symbols`.
 - A recompile of `engine` or `app` reloads every scene, so every script's values round-trip through
@@ -127,6 +131,25 @@ Builds and reloads:
 - C# custom editors, property drawers, editor windows and their agent layouts:
   [editor-scripts.md](editor-scripts.md), before changing `editor/editor/scripting/` or
   `editor_data/data/scripts/`.
+
+Libraries among a project's assets (`.dll`, `.so`, `.dylib`; `editor/core/asset_compiler/project_libraries.h`):
+
+- Their header tells what runs them (`read_library_kind`), never their name or folder. One below a folder
+  named `Editor` serves the editor scripts alone.
+- Every script of the project builds against the .NET ones. A build puts them into a folder beside its output
+  and this computer's native ones into `native/` in it (`install_libraries`), and fails when one cannot be
+  copied. `install_library`, which runs once the old domain is unloaded, moves that folder to `app-plugins/`
+  beside `app-script.dll` when it moves the build itself. `load_library` makes both folders search paths of
+  the domain. The game loads them the same way, and nothing there is loaded as an asset.
+- Scripts find a library by its file name. Of two with one name they get the first by key, and editor
+  scripts get the game's before the editor's (`list_shadowed_libraries`; a build warns about the others).
+- A deploy puts those of its own platform beside the script library it builds, and never the editor's copies
+  (`is_editor_plugin`, `editor/core/deploy/protocol_data.cpp`). An Android package carries native ones as
+  its own (`jniLibs`), and a browser game loads none. The audit rule `script.native_library_missing` names a
+  profile whose platform has no file.
+- Script components declared in a .NET library cannot be added to entities: only the script libraries are
+  searched for them.
+- A native library stays loaded until the program ends, so a changed one needs an editor restart.
 
 Async script code:
 
@@ -204,6 +227,7 @@ dotnetpp:
 | Script member save and load | `engine/engine/meta/ecs/components/script_component.cpp` |
 | Script component | `engine/engine/scripting/ecs/components/script_component.h` |
 | C# component base, async scope | `engine_data/data/scripts/scene/components/ScriptComponent.cs` |
-| Script library build | `editor/core/asset_compiler/asset_compiler.cpp` (`compile<script_library>`) |
+| Script library build | `editor/core/packages/package_libraries.h` (`build_script_library`), over `editor/core/asset_compiler/script_library_build.h` |
+| .NET and native libraries of a project | `editor/core/asset_compiler/project_libraries.h` |
 | `dotnet::` API | `deps/dotnetpp/dotnetpp/dotnetpp/dotnetpp/dotnetpp.h` |
 | CoreCLR bridge, managed side | `deps/dotnetpp/dotnetpp/clrpp/clrpp/clr_bridge.cpp`, `deps/dotnetpp/dotnetpp/clrpp/managed/` |

@@ -86,13 +86,45 @@ struct script_system
     static auto get_lib_data_key(const std::string& library) -> std::string;
     static auto get_lib_temp_compiled_key(const std::string& library) -> std::string;
     static auto get_lib_compiled_key(const std::string& library) -> std::string;
-    /// Moves a compiled library dll with its pdb/mdb/xml. A companion the source lacks is removed
-    /// at the destination, so the dll never sits beside another build's symbols. Does nothing
-    /// when the dll cannot be copied.
-    /// @return True when the dll was copied.
+    /// Copies one library dll with its pdb/mdb/xml. A companion the source lacks is removed at the destination.
+    /// The dll keeps its write time, so a build that uses it sees whether it is still the same.
+    /// @return False when the dll could not be copied: nothing changed then.
+    static auto copy_library_file(const fs::path& from, const fs::path& to) -> bool;
+    /// Moves a compiled library with its parts (get_library_part_file), each dll with its pdb/mdb/xml. A part or a
+    /// companion the source lacks is removed at the destination, so a dll never sits beside another build's parts or
+    /// symbols. When a dll cannot be copied, the library at the destination stays as it was.
+    /// @return True when every dll was copied.
     static auto copy_compiled_lib(const fs::path& from, const fs::path& to) -> bool;
-    /// Removes a compiled library dll with its pdb/mdb/xml.
+    /// Removes a compiled library and its parts, each dll with its pdb/mdb/xml.
     static void remove_compiled_lib(const fs::path& lib);
+    /**
+     * @brief The file of the part @p part of the library at @p lib: "app.kit-script.dll" beside "app-script.dll".
+     *
+     * A library can be built as several assemblies: its own, and one for each part, whose scripts cannot use the
+     * library's own. They are built, moved and loaded together. A library with parts always has its own assembly.
+     */
+    static auto get_library_part_file(const fs::path& lib, const std::string& part) -> fs::path;
+    /// The files of the parts of the library at @p lib, by name.
+    static auto find_library_parts(const fs::path& lib) -> std::vector<fs::path>;
+    /// The files of the library at @p lib: its own, then its parts. None of them needs to exist.
+    static auto get_library_files(const fs::path& lib) -> std::vector<fs::path>;
+    /// Whether @p file is named as the library at @p lib, one of its parts, or the pdb/mdb/xml of either.
+    static auto is_library_file(const fs::path& lib, const fs::path& file) -> bool;
+    /**
+     * @brief The folder beside the library at @p lib that holds the project's .NET libraries its scripts use:
+     *        "app-plugins" for "app-script.dll". Assets have their compiled files in such a folder too, when the project
+     *        has one of the name: only a file with a library's extension is one of these.
+     */
+    static auto get_plugin_folder(const fs::path& lib) -> fs::path;
+    /// The folder in get_plugin_folder that holds the native libraries.
+    static auto get_native_plugin_folder(const fs::path& lib) -> fs::path;
+    /// Whether @p file is a library in a folder named as a plugin folder of the library at @p lib.
+    static auto is_plugin_file(const fs::path& lib, const fs::path& file) -> bool;
+    /// Lets the assemblies of @p domain find the .NET and the native libraries of the library at @p lib.
+    static void add_plugin_search_paths(const dotnet::domain& domain, const fs::path& lib);
+    /// Loads the library at @p lib with its parts into @p domain, after the project's .NET libraries its scripts use.
+    /// @return Its own assembly, then the parts'.
+    static auto load_library(const dotnet::domain& domain, const fs::path& lib) -> std::vector<dotnet::assembly>;
     static auto is_debugger_attached() -> bool;
     /// Logs an exception as an error at the script line it came from, where its stack trace names one.
     /// @param context What failed, written before the exception; may be empty.
@@ -131,17 +163,16 @@ struct script_system
     auto install_library(const std::string& library) -> fs::path;
 
     /**
-     * @brief Lists the commands of @p assembly with the loaded libraries' (get_script_commands): the menu items of a
-     *        library another system loads. An invalid assembly takes the library's away again. Main thread.
+     * @brief Lists the commands of @p assemblies with the loaded libraries' (get_script_commands): the menu items of a
+     *        library another system loads. No assembly takes the library's away again. Main thread.
      */
-    void set_command_library(const std::string& library, const dotnet::assembly& assembly);
+    void set_command_library(const std::string& library, std::vector<dotnet::assembly> assemblies);
 
     /// The script components an entity can take: the app's, then the engine's (the samples) that no
     /// app type of the same name shadows.
     auto get_all_scriptable_components() const -> const std::vector<dotnet::type>&;
     auto get_scriptable_component_base_type() const -> dotnet::type;
     auto get_engine_assembly() const -> dotnet::assembly;
-    auto get_app_assembly() const -> dotnet::assembly;
 
     /**
      * @brief Searches the public scripting API - the engine's types and the game's - for every word
@@ -654,6 +685,9 @@ private:
     /// What the profiler reads once per recorded frame, on the script thread.
     auto read_script_memory() -> script_memory_counters;
 
+    /// Lists the script components of the app's assemblies.
+    void append_app_scriptable_component_types();
+
     /// Lists the engine's script components after the app's, leaving out the ones an app type shadows.
     void append_engine_scriptable_component_types();
 
@@ -661,7 +695,8 @@ private:
     /// first lookup after it loads.
     struct library_sources
     {
-        fs::path library;
+        /// The library's file and its parts'.
+        std::vector<fs::path> files;
         std::vector<fs::path> scripts;
         bool are_symbols_read{};
         std::unordered_map<std::string, fs::path> files_by_type;
@@ -741,14 +776,14 @@ private:
     struct app_script_cache
     {
         std::vector<dotnet::type> scriptable_component_types;
-        /// The game's library, when it loaded without compilation errors.
-        dotnet::assembly assembly;
+        /// The assemblies of the game's library, its own first, when it loaded without compilation errors.
+        std::vector<dotnet::assembly> assemblies;
     } app_cache_;
 
     /// Rises at every load and unload of a script library (get_libraries_version).
     uint64_t libraries_version_{1};
     /// The libraries other systems load whose commands are listed too (set_command_library).
-    std::map<std::string, dotnet::assembly> command_libraries_;
+    std::map<std::string, std::vector<dotnet::assembly>> command_libraries_;
     /// The context the library events are raised in; set by init.
     rtti::context* ctx_{};
     /// get_script_commands's list, and the libraries version it was listed at.

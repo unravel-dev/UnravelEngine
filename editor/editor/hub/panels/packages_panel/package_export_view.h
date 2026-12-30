@@ -2,9 +2,9 @@
 
 #include "packages_widgets.h"
 
-#include <asset_compiler/asset_compiler.h>
 #include <context/context.hpp>
 #include <packages/package_export.h>
+#include <packages/package_scripts.h>
 #include <engine/threading/threader.h>
 
 #include <imgui/imgui.h>
@@ -35,24 +35,9 @@ public:
     auto draw(rtti::context& ctx) -> bool;
 
 private:
-    /// What the script check found.
-    struct script_check
-    {
-        bool builds{};
-        std::vector<asset_compiler::script_compilation_entry> errors;
-        /// Scripts the check added because the package's scripts use them, and the script types they define.
-        std::vector<packages::export_entry> added_entries;
-        std::vector<packages::script_type_source> added_types;
-    };
-
-    /**
-     * @brief Builds the plan's scripts on their own; when the build misses types, adds the project scripts declaring
-     * them and builds again, a few rounds at most. Runs in the background on its own copies.
-     */
-    static auto run_script_check(const packages::export_source& source, packages::export_plan plan) -> script_check;
     void poll_jobs();
-    /// Puts the scripts a check added into the plan, unless the plan has them already.
-    void add_found_scripts(const script_check& check);
+    /// Puts the scripts and libraries a check found into the plan, unless the plan has them already.
+    void add_found_code();
     void start_script_check(rtti::context& ctx);
     void draw_planning();
     void draw_header();
@@ -63,6 +48,7 @@ private:
     void draw_entry_check(std::size_t index);
     void draw_entry_tooltip(std::size_t index) const;
     void draw_scripts();
+    void draw_script_check() const;
     /// @return False once the user closes the view.
     auto draw_footer(rtti::context& ctx) -> bool;
     auto draw_result() -> bool;
@@ -74,19 +60,19 @@ private:
 
     bool is_open_{};
     std::string folder_key_;
-    /// What the plan was made from: the scripts a failed check misses are looked up in it.
-    packages::export_source source_;
     /// Scripts the checks added because the package's scripts use them.
     std::size_t added_script_count_{};
+    /// The .NET and native libraries they added for the same reason.
+    std::size_t added_library_count_{};
     tpp::shared_future<packages::export_plan> plan_job_;
     bool has_plan_{};
     packages::export_plan plan_;
     packages::package_manifest definition_;
-    tpp::shared_future<script_check> script_job_;
+    tpp::shared_future<packages::script_resolution> script_job_;
     bool has_script_check_{};
     /// A script was put in or left out: the check runs again.
     bool is_script_check_stale_{};
-    script_check script_check_;
+    packages::script_resolution script_check_;
     std::string name_error_;
     std::string export_error_;
     bool is_exported_{};

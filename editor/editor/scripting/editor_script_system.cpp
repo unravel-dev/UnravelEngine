@@ -76,7 +76,7 @@ auto editor_script_system::deinit(rtti::context& ctx) -> bool
 auto editor_script_system::get_project_editor_assembly() const -> dotnet::assembly
 {
     const auto found = loaded_.find(asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY);
-    return found == loaded_.end() ? dotnet::assembly{} : found->second.assembly;
+    return found == loaded_.end() ? dotnet::assembly{} : found->second.assemblies.front();
 }
 
 auto editor_script_system::get_custom_editors() -> custom_editor_host&
@@ -255,7 +255,13 @@ void editor_script_system::load(rtti::context& ctx, const std::string& library)
     try
     {
         loaded.domain = std::make_unique<dotnet::domain>(get_editor_library_domain_name(library));
-        loaded.assembly = loaded.domain->get_assembly(file.string());
+        if(library == asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY)
+        {
+            // Its scripts use the game's libraries too.
+            script_system::add_plugin_search_paths(*loaded.domain,
+                                                   fs::resolve_protocol(script_system::get_lib_compiled_key("app")));
+        }
+        loaded.assemblies = script_system::load_library(*loaded.domain, file);
     }
     catch(const dotnet::exception& e)
     {
@@ -264,14 +270,17 @@ void editor_script_system::load(rtti::context& ctx, const std::string& library)
     }
     if(library == asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY)
     {
-        warn_about_component_types(scripts, loaded.assembly);
+        for(const auto& assembly : loaded.assemblies)
+        {
+            warn_about_component_types(scripts, assembly);
+        }
     }
     // Both libraries declare menu items: the editor's own samples and the project's tools.
-    scripts.set_command_library(library, loaded.assembly);
+    scripts.set_command_library(library, loaded.assemblies);
     if(library == asset_compiler::EDITOR_SCRIPT_LIBRARY)
     {
-        custom_editors_.on_api_loaded(loaded.assembly);
-        windows_.on_api_loaded(loaded.assembly);
+        custom_editors_.on_api_loaded(loaded.assemblies.front());
+        windows_.on_api_loaded(loaded.assemblies.front());
     }
     loaded_[library] = std::move(loaded);
     update_custom_editor_libraries();
@@ -300,8 +309,8 @@ void editor_script_system::unload(rtti::context& ctx, const std::string& library
     {
         custom_editors_.clear();
     }
-    // The assembly goes before its domain, whose unload checks that nothing keeps it.
-    found->second.assembly = {};
+    // The assemblies go before their domain, whose unload checks that nothing keeps them.
+    found->second.assemblies.clear();
     loaded_.erase(found);
     update_custom_editor_libraries();
     APPLOG_TRACE("Unloaded the {} script library.", library);
@@ -315,7 +324,8 @@ void editor_script_system::update_custom_editor_libraries()
         const auto found = loaded_.find(library);
         if(found != loaded_.end())
         {
-            libraries.push_back(found->second.assembly);
+            const auto& assemblies = found->second.assemblies;
+            libraries.insert(libraries.end(), assemblies.begin(), assemblies.end());
         }
     }
     windows_.set_libraries(libraries);

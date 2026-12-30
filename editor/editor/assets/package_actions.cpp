@@ -1,12 +1,17 @@
 #include "package_actions.h"
 #include "asset_actions.h"
 
+#include <asset_compiler/asset_compiler.h>
+#include <deploy/keys.h>
 #include <editor/system/project_manager.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 
 #include <filesystem/watcher.h>
 #include <logging/logging.h>
+#include <packages/package_libraries.h>
+
+#include <algorithm>
 
 namespace unravel::package_actions
 {
@@ -19,25 +24,42 @@ auto get_project_root() -> fs::path
     return fs::resolve_protocol("app:/");
 }
 
-/// The script components the project and the engine define, with their files.
-auto list_script_types(rtti::context& ctx) -> std::vector<packages::script_type_source>
+/// The script components declared below the protocol `root`, by full name, with the asset key of each one's file.
+auto list_components(rtti::context& ctx, const std::string& root) -> std::unordered_map<std::string, std::string>
 {
-    std::vector<packages::script_type_source> types;
+    std::unordered_map<std::string, std::string> components;
     if(!ctx.has<script_system>())
     {
-        return types;
+        return components;
     }
     const auto& scripts = ctx.get_cached<script_system>();
     for(const auto& type : scripts.get_all_scriptable_components())
     {
-        const auto file = scripts.get_script_source_file(type);
-        if(file.empty())
+        const auto key = fs::convert_to_protocol(scripts.get_script_source_file(type)).generic_string();
+        if(deployment::is_key_under(key, root))
         {
-            continue;
+            components.emplace(type.get_fullname(), key);
         }
-        types.push_back({type.get_fullname(), fs::convert_to_protocol(file).generic_string()});
     }
-    return types;
+    return components;
+}
+
+/// Builds the project's scripts again when the packages with libraries of their own, or what is in those, are no longer
+/// `before` (packages::list_own_sets): no script changed then. The watcher queues the builds for scripts that did.
+void queue_moved_script_builds(asset_manager& am, const std::vector<asset_compiler::script_set>& before)
+{
+    if(packages::list_own_sets(am) != before)
+    {
+        script_system::set_needs_recompile("app");
+        script_system::set_needs_recompile(asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY);
+    }
+}
+
+/// Whether an import or a removal wrote or removed scripts or libraries, which queue the builds once the watcher knows them.
+auto has_changed_code(const packages::install_result& result) -> bool
+{
+    return std::any_of(result.written_keys.begin(), result.written_keys.end(), &packages::is_code_key) ||
+           std::any_of(result.removed_keys.begin(), result.removed_keys.end(), &packages::is_code_key);
 }
 
 /// Tells the watcher about files written or removed while it was paused.
@@ -91,7 +113,11 @@ auto make_project_view(rtti::context& ctx) -> packages::project_view
     {
         view.engine_uids.insert(uid);
     }
-    view.script_types = list_script_types(ctx);
+    view.engine_components = list_components(ctx, "engine:/");
+    for(const auto& [name, key] : list_components(ctx, "app:/"))
+    {
+        view.project_components.insert(name);
+    }
     view.engine = version::get_current();
     view.registry = load_registry(ctx, view.registry_error);
     return view;
@@ -102,7 +128,7 @@ auto make_export_source(rtti::context& ctx) -> packages::export_source
     packages::export_source source;
     source.content = deployment::make_project_content_source(ctx.get_cached<asset_manager>(),
                                                              ctx.get_cached<project_manager>().get_settings());
-    source.script_types = list_script_types(ctx);
+    source.engine_components = list_components(ctx, "engine:/");
     return source;
 }
 
@@ -122,6 +148,8 @@ auto install(rtti::context& ctx,
              const packages::import_plan& plan,
              const packages::project_view& project) -> packages::install_result
 {
+    auto& am = ctx.get_cached<asset_manager>();
+    const auto own_sets = packages::list_own_sets(am);
     packages::install_result result;
     const auto stage = fs::resolve_protocol("cache:/") / PACKAGES_STAGE_FOLDER;
     {
@@ -134,6 +162,10 @@ auto install(rtti::context& ctx,
     }
     if(result.is_done)
     {
+        if(!has_changed_code(result))
+        {
+            queue_moved_script_builds(am, own_sets);
+        }
         APPLOG_INFO("Imported {} {}: {} file(s) written, {} kept, {} moved to the trash.",
                     plan.manifest.get_title(),
                     plan.manifest.version,
@@ -151,6 +183,8 @@ auto install(rtti::context& ctx,
 auto remove(rtti::context& ctx, const packages::removal_plan& plan, const packages::project_view& project)
     -> packages::install_result
 {
+    auto& am = ctx.get_cached<asset_manager>();
+    const auto own_sets = packages::list_own_sets(am);
     packages::install_result result;
     {
         fs::watcher::scoped_pause pause;
@@ -159,7 +193,11 @@ auto remove(rtti::context& ctx, const packages::removal_plan& plan, const packag
     }
     if(result.is_done)
     {
-        APPLOG_INFO("Removed {}: {} file(s) moved to the trash, {} edited file(s) kept.",
+        if(!has_changed_code(result))
+        {
+            queue_moved_script_builds(am, own_sets);
+        }
+        APPLOG_INFO("Removed {}: {} file(s) moved to the trash, {} kept.",
                     plan.package.get_title(),
                     result.removed_keys.size(),
                     result.kept_count);
@@ -184,8 +222,62 @@ auto save_definition(rtti::context& ctx, const std::string& root, const packages
     saved.minimum_engine = definition.minimum_engine;
     saved.entry_scene = definition.entry_scene;
     saved.dependencies = definition.dependencies;
+    saved.own_script_library = definition.own_script_library;
     saved.root = root;
-    return packages::save_manifest(packages::get_definition_path(get_project_root(), root), saved, err);
+    auto& am = ctx.get_cached<asset_manager>();
+    const auto own_sets = packages::list_own_sets(am);
+    if(!packages::save_manifest(packages::get_definition_path(get_project_root(), root), saved, err))
+    {
+        return false;
+    }
+    // The folder's own scripts follow its package.json: they build into its library here as they do for its users.
+    queue_moved_script_builds(am, own_sets);
+    return true;
+}
+
+auto set_own_library(rtti::context& ctx, const std::string& name, bool is_own, std::string& err) -> bool
+{
+    const auto project_root = get_project_root();
+    auto registry = load_registry(ctx, err);
+    if(!err.empty())
+    {
+        return false;
+    }
+    auto& am = ctx.get_cached<asset_manager>();
+    const auto own_sets = packages::list_own_sets(am);
+    const packages::project_packages project(project_root, registry, am.get_database_snapshot("app:/"));
+    const auto* package = project.find(name);
+    if(package == nullptr)
+    {
+        err = "The project does not have the package " + name + ".";
+        return false;
+    }
+    if(!package->source_root.empty())
+    {
+        const auto file = packages::get_definition_path(project_root, package->source_root);
+        packages::package_manifest definition;
+        if(!packages::load_manifest(file, definition, err))
+        {
+            return false;
+        }
+        definition.own_script_library = is_own;
+        if(!packages::save_manifest(file, definition, err))
+        {
+            return false;
+        }
+    }
+    if(const auto* installed = registry.find(name))
+    {
+        auto changed = *installed;
+        changed.own_script_library = is_own;
+        registry.put(std::move(changed));
+        if(!packages::save_registry(packages::get_registry_path(project_root), registry, err))
+        {
+            return false;
+        }
+    }
+    queue_moved_script_builds(am, own_sets);
+    return true;
 }
 
 auto is_package_file(const fs::path& file) -> bool

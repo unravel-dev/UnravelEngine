@@ -894,6 +894,19 @@ void test_editor_script_libraries()
               deployment::is_shipped_compiled_file(compiled / "app-script.dll", false),
           "the project's editor library, a build of it not yet installed and their companions never ship, the game's "
           "library does");
+    check(script_system::get_library_part_file(compiled / "app-script.dll", "com.tests.kit") == compiled / "app.com.tests.kit-script.dll",
+          "a part's file lies beside its library");
+    check(!deployment::is_shipped_compiled_file(compiled / "app-editor.com.tests.kit-script.dll", true) &&
+              !deployment::is_shipped_compiled_file(compiled / "temp-app-editor.com.tests.kit-script.pdb", true) &&
+              deployment::is_shipped_compiled_file(compiled / "app.com.tests.kit-script.dll", false),
+          "the parts of the project's editor library never ship, those of the game's do");
+    check(!deployment::is_shipped_compiled_file(compiled / "app-editor-plugins/native/libtool.so", true) &&
+              !deployment::is_shipped_compiled_file(compiled / "Plugins/Shared.dll.asset", true) &&
+              deployment::is_shipped_compiled_file(compiled / "app-plugins/native/libsolver.so", false) &&
+              deployment::is_loose_only_file(compiled / "app-plugins/native/libsolver.so"),
+          "libraries ship from beside the game's library, as files and not as assets, and those of editor scripts never do");
+    check(deployment::is_shipped_compiled_file(compiled / "ui/app-editor.png.asset", false),
+          "an asset named like the editor library ships");
 }
 
 void test_shader_variants(const fs::path& root)
@@ -2164,6 +2177,17 @@ void test_android_additions()
     params.additions = "/project/android";
     check(contains_argument(deployment::make_gradle_arguments(tools, params), "-Punravel.additions=/project/android"),
           "a build with one passes it to Gradle");
+    const auto without_libraries = deployment::make_gradle_arguments(tools, params);
+    check(std::none_of(without_libraries.begin(),
+                       without_libraries.end(),
+                       [](const std::string& argument)
+                       {
+                           return argument.starts_with("-Punravel.libraries=");
+                       }),
+          "a build without native libraries of the project passes no folder of them");
+    params.libraries = "/staging/libraries";
+    check(contains_argument(deployment::make_gradle_arguments(tools, params), "-Punravel.libraries=/staging/libraries"),
+          "a build with some passes it");
 }
 
 void test_android_permissions()
@@ -2710,6 +2734,29 @@ void test_packed_protocol(deployment::protocol_job& job)
     fs::remove(job.cooked.front() / "scripts/game.pdb", ec);
     deployment::deploy_protocol_data(job);
     check(read_text(protocol_root / "compiled/scripts/game.dll") == "library", "without one the editor's library ships again");
+    // A part of the editor's library that the deploy's own build does not have.
+    write_text(job.compiled_root / "app-script.dll", "library");
+    write_text(job.compiled_root / "app.com.tests.kit-script.dll", "part");
+    deployment::deploy_protocol_data(job);
+    const auto part = protocol_root / "compiled/app.com.tests.kit-script.dll";
+    check(is_present(part), "the editor's library ships with its parts");
+    write_text(job.cooked.front() / "app-script.dll", "library the deploy built");
+    deployment::deploy_protocol_data(job);
+    check(!is_present(part), "a part the deploy's build does not have stays out");
+    check(read_text(protocol_root / "compiled/app-script.dll") == "library the deploy built", "the deploy's own build ships");
+    // The libraries the editor's scripts use on this computer, and the ones the deploy put beside its build.
+    write_text(job.compiled_root / "app-plugins/Shared.dll", "shared");
+    write_text(job.compiled_root / "app-plugins/native/libhost.so", "host");
+    write_text(job.compiled_root / "app-editor-plugins/Tools.dll", "tools");
+    write_text(job.compiled_root / "Plugins/Shared.dll.asset", "asset");
+    write_text(job.cooked.front() / "app-plugins/Shared.dll", "shared");
+    write_text(job.cooked.front() / "app-plugins/native/libtarget.so", "target");
+    deployment::deploy_protocol_data(job);
+    const auto compiled = protocol_root / "compiled";
+    check(is_present(compiled / "app-plugins/Shared.dll") && read_text(compiled / "app-plugins/native/libtarget.so") == "target",
+          "the libraries the deploy put beside its build ship as files");
+    check(!is_present(compiled / "app-plugins/native/libhost.so") && !is_present(compiled / "app-editor-plugins/Tools.dll"),
+          "the editor's for another platform and those of its own scripts stay out");
     fs::add_path_protocol(TEST_PROTOCOL, protocol_root);
     if(mount_deployed(protocol_root, false))
     {

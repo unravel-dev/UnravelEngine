@@ -1,5 +1,6 @@
 #include "assembly_references.h"
 
+#include <engine/scripting/ecs/systems/script_system.h>
 #include <filesystem/mapped_file.h>
 #include <string_utils/utils.h>
 
@@ -215,6 +216,7 @@ constexpr std::array<columns, DESCRIBED_TABLES> TABLE_COLUMNS = {{
 /// The name column of the Assembly and AssemblyRef tables: after the version, the flags and the public key.
 constexpr std::size_t ASSEMBLY_NAME_COLUMN = 7;
 constexpr std::size_t ASSEMBLY_REF_NAME_COLUMN = 6;
+constexpr std::size_t MODULE_REF_NAME_COLUMN = 0;
 
 /// The most tables a coded index chooses among: HasCustomAttribute's.
 constexpr std::size_t MAX_CODED_TABLES = 22;
@@ -675,6 +677,7 @@ auto read_assembly_metadata(byte_view& file) -> assembly_info
     const auto own_names = read_names(file, sizes, streams.strings, assembly_table, ASSEMBLY_NAME_COLUMN);
     assembly_info info;
     info.references = read_names(file, sizes, streams.strings, assembly_ref_table, ASSEMBLY_REF_NAME_COLUMN);
+    info.native_libraries = read_names(file, sizes, streams.strings, module_ref_table, MODULE_REF_NAME_COLUMN);
     // A module of a multi-file assembly has metadata and no Assembly row: it is no assembly of its own.
     if(file.has_failed() || own_names.empty())
     {
@@ -785,9 +788,15 @@ auto find_trimmed_files(const fs::path& framework, const framework_trim& trim) -
     {
         return trimmed;
     }
+    std::vector<fs::path> roots;
+    for(const auto& root : trim.roots)
+    {
+        const auto files = script_system::get_library_files(root);
+        roots.insert(roots.end(), files.begin(), files.end());
+    }
     auto kept = trim.kept;
     kept.emplace_back(RUNTIME_CORE_ASSEMBLY);
-    for(const auto& [name, assembly] : find_unused_assemblies(trim.roots, list_assemblies(framework), kept))
+    for(const auto& [name, assembly] : find_unused_assemblies(roots, list_assemblies(framework), kept))
     {
         trimmed.insert(fs::to_utf8_string(assembly.file.filename()));
     }

@@ -11,6 +11,8 @@ the header comments of `editor_script_system.h`, `custom_editors.h` and `editor_
 - Every `.cs` under a folder named `Editor` in `app:/data` builds into `app-editor-script.dll` against
   the engine, app and editor libraries. A deploy never ships it (`is_shipped_compiled_file`,
   `editor/core/deploy/files.h`).
+- The library can have parts, `app-editor.<package>-script.dll`, one for each package with a script library
+  of its own (SKILL.md, "Builds and reloads").
 - `editor_script_system` loads the editor libraries into domains of their own after the engine and app
   load. A rebuild of one reloads only it: `editing_manager::on_script_recompile` ignores it, so no
   scene reloads and the undo history stays.

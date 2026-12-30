@@ -415,6 +415,27 @@ auto check_files_integrity(const std::string& key, const fs::path& entry_path, b
     return true;
 }
 
+/// Queues the builds of the script libraries that a script or a library at @p key belongs to; other assets have none.
+template<typename T>
+void queue_script_builds(const std::string& key)
+{
+    if constexpr(std::is_same_v<T, script>)
+    {
+        script_system::set_needs_recompile(script_system::get_script_library(key));
+    }
+    else if constexpr(std::is_same_v<T, plugin_library>)
+    {
+        const auto library = script_system::get_script_library(key);
+        if(script_system::get_library_protocol(library) != "app")
+        {
+            return;
+        }
+        script_system::set_needs_recompile(library);
+        // The editor scripts use the game's libraries too.
+        script_system::set_needs_recompile(asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY);
+    }
+}
+
 template<typename T>
 auto watch_assets(rtti::context& ctx, const fs::path& dir, const fs::pattern_filter& filter, bool reload_async)
     -> uint64_t
@@ -463,22 +484,16 @@ auto watch_assets(rtti::context& ctx, const fs::path& dir, const fs::pattern_fil
                         am.unload_asset<T>(key);
                     }
                    
-                    if constexpr(std::is_same<T, script>::value)
-                    {
-                        script_system::set_needs_recompile(script_system::get_script_library(key));
-                    }
+                    queue_script_builds<T>(key);
                 }
                 else if(entry.status == fs::watcher::entry_status::renamed)
                 {
                     auto old_key = get_asset_key(entry.last_path);
                     am.rename_asset<T>(old_key, key);
 
-                    if constexpr(std::is_same<T, script>::value)
-                    {
-                        // A move into or out of a folder of editor scripts changes the library on both sides.
-                        script_system::set_needs_recompile(script_system::get_script_library(old_key));
-                        script_system::set_needs_recompile(script_system::get_script_library(key));
-                    }
+                    // A move into or out of a folder of editor scripts changes the library on both sides.
+                    queue_script_builds<T>(old_key);
+                    queue_script_builds<T>(key);
                 }
                 else // created or modified
                 {
@@ -502,10 +517,7 @@ auto watch_assets(rtti::context& ctx, const fs::path& dir, const fs::pattern_fil
                         }
                     }
 
-                    if constexpr(std::is_same<T, script>::value)
-                    {
-                        script_system::set_needs_recompile(script_system::get_script_library(key));
-                    }
+                    queue_script_builds<T>(key);
                 }
             }
         }
@@ -774,11 +786,13 @@ static void add_to_syncer(rtti::context& ctx,
 template<typename T>
 static void watch_synced(rtti::context& ctx, std::vector<uint64_t>& watchers, const fs::path& dir)
 {
+    // One watch for all of the type's formats: each watch lists the whole folder when it starts.
+    std::vector<std::string> patterns;
     for(const auto& type : ex::get_suported_formats<T>())
     {
-        const auto watch_id = watch_assets<T>(ctx, dir, fs::pattern_filter("*" + type + ".asset"), true);
-        watchers.push_back(watch_id);
+        patterns.push_back("*" + type + ".asset");
     }
+    watchers.push_back(watch_assets<T>(ctx, dir, fs::pattern_filter(patterns), true));
 }
 
 template<>
@@ -1134,6 +1148,7 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
     add_to_syncer<video_clip>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<font>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<script>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<plugin_library>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<ui_tree>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<style_sheet>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
 
@@ -1177,6 +1192,7 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
     watch_synced<video_clip>(ctx, watchers, cache_dir);
     watch_synced<font>(ctx, watchers, cache_dir);
     watch_synced<script>(ctx, watchers, cache_dir);
+    watch_synced<plugin_library>(ctx, watchers, cache_dir);
     watch_synced<ui_tree>(ctx, watchers, cache_dir);
     watch_synced<style_sheet>(ctx, watchers, cache_dir);
 

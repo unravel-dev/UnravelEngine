@@ -1,5 +1,7 @@
-#include "package_manifest.h"
+#include "package_manifest.hpp"
 
+#include <deploy/keys.h>
+#include <engine/assets/impl/asset_extensions.h>
 #include <engine/meta/core/common/basetypes.hpp>
 #include <filesystem/file_fingerprint.h>
 #include <serialization/associative_archive.h>
@@ -27,10 +29,6 @@ SAVE(package_file)
     {
         try_save(ar, ser20::make_nvp("document_version", obj.document_version));
     }
-    if(!obj.script_types.empty())
-    {
-        try_save(ar, ser20::make_nvp("script_types", obj.script_types));
-    }
 }
 
 LOAD(package_file)
@@ -42,7 +40,6 @@ LOAD(package_file)
     try_load(ar, ser20::make_nvp("hash", obj.hash));
     try_load(ar, ser20::make_nvp("meta_hash", obj.meta_hash));
     try_load(ar, ser20::make_nvp("document_version", obj.document_version));
-    try_load(ar, ser20::make_nvp("script_types", obj.script_types));
 }
 
 SAVE(package_dependency)
@@ -51,11 +48,14 @@ SAVE(package_dependency)
     try_save(ar, ser20::make_nvp("range", obj.range));
 }
 
+SAVE_INSTANTIATE(package_dependency, ser20::oarchive_associative_t);
+
 LOAD(package_dependency)
 {
     try_load(ar, ser20::make_nvp("name", obj.name));
     try_load(ar, ser20::make_nvp("range", obj.range));
 }
+LOAD_INSTANTIATE(package_dependency, ser20::iarchive_associative_t);
 
 SAVE(package_engine_asset)
 {
@@ -67,16 +67,6 @@ LOAD(package_engine_asset)
 {
     try_load(ar, ser20::make_nvp("uid", obj.uid));
     try_load(ar, ser20::make_nvp("key", obj.key));
-}
-
-/// Saves a field only when it holds something: a folder's package.json then lists what its author set.
-template<typename Archive, typename T>
-void save_if_set(Archive& ar, const char* name, const T& value)
-{
-    if(!value.empty())
-    {
-        try_save(ar, ser20::make_nvp(name, value));
-    }
 }
 
 SAVE(package_manifest)
@@ -93,8 +83,8 @@ SAVE(package_manifest)
     save_if_set(ar, "root", obj.root);
     save_if_set(ar, "entry_scene", obj.entry_scene);
     save_if_set(ar, "dependencies", obj.dependencies);
+    save_if_set(ar, "own_script_library", obj.own_script_library);
     save_if_set(ar, "engine_assets", obj.engine_assets);
-    save_if_set(ar, "script_types", obj.script_types);
     save_if_set(ar, "files", obj.files);
 }
 
@@ -112,8 +102,8 @@ LOAD(package_manifest)
     try_load(ar, ser20::make_nvp("root", obj.root));
     try_load(ar, ser20::make_nvp("entry_scene", obj.entry_scene));
     try_load(ar, ser20::make_nvp("dependencies", obj.dependencies));
+    try_load(ar, ser20::make_nvp("own_script_library", obj.own_script_library));
     try_load(ar, ser20::make_nvp("engine_assets", obj.engine_assets));
-    try_load(ar, ser20::make_nvp("script_types", obj.script_types));
     try_load(ar, ser20::make_nvp("files", obj.files));
 }
 
@@ -143,6 +133,38 @@ auto package_manifest::find_file(const std::string& path) const -> const package
                                         return fs::make_path_key(file.path) == key;
                                     });
     return found == files.end() ? nullptr : &*found;
+}
+
+auto package_manifest::has_scripts() const -> bool
+{
+    return std::any_of(files.begin(),
+                       files.end(),
+                       [](const package_file& file)
+                       {
+                           return is_script_key(file.path);
+                       });
+}
+
+auto find_dependency(const std::vector<package_dependency>& dependencies, const std::string& name) -> const package_dependency*
+{
+    const auto found = std::find_if(dependencies.begin(),
+                                    dependencies.end(),
+                                    [&name](const package_dependency& dependency)
+                                    {
+                                        return dependency.name == name;
+                                    });
+    return found == dependencies.end() ? nullptr : &*found;
+}
+
+auto is_script_key(const std::string& key) -> bool
+{
+    static const std::string EXTENSION = ex::get_format<script>();
+    return key.ends_with(EXTENSION);
+}
+
+auto is_code_key(const std::string& key) -> bool
+{
+    return deployment::is_code_asset_key(key);
 }
 
 auto check_package_name(const std::string& name) -> std::string

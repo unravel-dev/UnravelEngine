@@ -2,6 +2,7 @@
 #include "keys.h"
 
 #include <asset_compiler/asset_compiler.h>
+#include <asset_compiler/project_libraries.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/meta/assets/asset_database.hpp>
@@ -115,8 +116,8 @@ auto get_compiled_paths(const std::string& key, const fs::path& protocol_root, c
     -> std::vector<fs::path>
 {
     const auto relative = get_compiled_relative_path(key);
-    // Scripts ship as their library, not as assets.
-    if(relative.empty() || is_asset_key<script>(key))
+    // Scripts ship as their library and libraries beside it, not as assets.
+    if(relative.empty() || is_code_asset_key(key))
     {
         return {};
     }
@@ -184,7 +185,7 @@ auto is_debug_companion_file(const fs::path& file) -> bool
 
 auto is_loose_only_file(const fs::path& file) -> bool
 {
-    return string_utils::to_lower(file.extension().generic_string()) == ".dll" || is_debug_companion_file(file);
+    return asset_compiler::is_library_key(string_utils::to_lower(file.filename().generic_string())) || is_debug_companion_file(file);
 }
 
 auto is_shipped_compiled_file(const fs::path& file, bool with_debug_symbols) -> bool
@@ -194,16 +195,20 @@ auto is_shipped_compiled_file(const fs::path& file, bool with_debug_symbols) -> 
     {
         return false;
     }
-    // The project's editor scripts run in the editor alone: their library, a build of it not yet installed, and their
-    // symbols and docs stay out.
-    const auto name = file.filename().generic_string();
+    // The project's editor scripts run in the editor alone: their library, a build of it not yet installed, their symbols
+    // and docs, and the .NET and native libraries only they use stay out.
     for(const auto& key : {script_system::get_lib_compiled_key(asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY),
                            script_system::get_lib_temp_compiled_key(asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY)})
     {
-        if(name.starts_with(fs::path(key).stem().generic_string() + "."))
+        if(script_system::is_library_file(key, file) || script_system::is_plugin_file(key, file))
         {
             return false;
         }
+    }
+    // The libraries a build of the game's scripts brought and no load has put in place yet.
+    if(script_system::is_plugin_file(script_system::get_lib_temp_compiled_key(CONTENT_PROTOCOL), file))
+    {
+        return false;
     }
     if(is_debug_companion_file(file))
     {
@@ -213,7 +218,8 @@ auto is_shipped_compiled_file(const fs::path& file, bool with_debug_symbols) -> 
     {
         return false;
     }
-    return !ex::is_format<script>(ex::get_source_path_from_compiled(file).extension().generic_string());
+    // A library itself ships; the compiled file of a code asset does not.
+    return is_loose_only_file(file) || !is_code_asset_key(ex::get_source_path_from_compiled(file).generic_string());
 }
 
 auto get_shipped_variant(const cooked_folders& cooked, const fs::path& relative, const fs::path& compiled_file) -> fs::path

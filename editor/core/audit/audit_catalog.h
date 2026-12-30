@@ -44,6 +44,7 @@ constexpr const char* NAMED_FOLDER = "content.named_folder";
 constexpr const char* BUILD_GREW = "deploy.build_grew";
 constexpr const char* COMPILE_ERROR = "script.compile_error";
 constexpr const char* COMPILE_WARNING = "script.compile_warning";
+constexpr const char* NATIVE_LIBRARY_MISSING = "script.native_library_missing";
 constexpr const char* TEXTURE_UNCOMPRESSED = "texture.uncompressed";
 constexpr const char* TEXTURE_OVERSIZED = "texture.oversized";
 constexpr const char* RENDER_TEXTURE_OVERSIZED = "texture.render_texture_oversized";

@@ -54,8 +54,17 @@ auto install_package(const package_archive& archive,
 struct removal_plan
 {
     installed_package package;
-    /// The package's files still in the project: unchanged ones go to the trash, edited ones stay.
+    /// The package's files still in the project: unchanged ones go to the trash, edited ones and those another
+    /// package installed too stay.
     std::vector<planned_removal> files;
+    /// The titles of the project's packages that need this one.
+    std::vector<std::string> dependents;
+    /// The path below the data folder of the package's source folder, when the project has it; empty when not.
+    std::string source_root;
+    /// The package's Own Script Library is on.
+    bool own_script_library{};
+    /// The title of a package with a library of its own that needs this one; empty when there is none.
+    std::string own_library_dependent;
 };
 
 auto plan_removal(const project_view& project, const std::string& name) -> removal_plan;

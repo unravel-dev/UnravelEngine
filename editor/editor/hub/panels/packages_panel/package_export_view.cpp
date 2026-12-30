@@ -30,9 +30,6 @@ using packages::export_reason;
 constexpr float CHECK_COLUMN = 1.9f;
 constexpr float REASON_COLUMN = 7.0f;
 constexpr float DESCRIPTION_LINES = 3.0f;
-constexpr std::size_t SCRIPT_ERRORS_SHOWN = 6;
-/// How many times a failed check adds the scripts it misses and runs again.
-constexpr int SCRIPT_RESOLVE_ROUNDS = 5;
 constexpr const char* SCENE_TYPE = ".spfb";
 /// The longest text a field of the form takes.
 constexpr std::size_t FIELD_CAPACITY = 256;
@@ -47,6 +44,7 @@ auto get_reason_color(export_reason reason) -> ImU32
         case export_reason::referenced:
             return packages_widgets::COLOR_UPDATE;
         case export_reason::script:
+        case export_reason::library:
             return packages_widgets::COLOR_NEW;
     }
     return packages_widgets::COLOR_MUTED_PILL;
@@ -72,12 +70,10 @@ void package_export_view::open(rtti::context& ctx, const std::string& folder_key
     close();
     is_open_ = true;
     folder_key_ = folder_key;
-    source_ = package_actions::make_export_source(ctx);
-    auto source = source_;
     plan_job_ = ctx.get_cached<threader>()
                     .pool
                     ->schedule("Planning Package Export",
-                               [source = std::move(source), folder_key]()
+                               [source = package_actions::make_export_source(ctx), folder_key]()
                                {
                                    return packages::plan_export(source, folder_key);
                                })
@@ -87,8 +83,8 @@ void package_export_view::open(rtti::context& ctx, const std::string& folder_key
 void package_export_view::close()
 {
     is_open_ = false;
-    source_ = {};
     added_script_count_ = 0;
+    added_library_count_ = 0;
     has_plan_ = false;
     plan_ = {};
     definition_ = {};
@@ -128,76 +124,39 @@ void package_export_view::poll_jobs()
             export_error_ = std::string("Planning the export failed: ") + e.what();
             has_plan_ = true;
         }
+        plan_job_ = {};
     }
     if(!has_script_check_ && !is_script_check_stale_ && script_job_.valid() && script_job_.is_ready())
     {
-        auto check = script_job_.get();
+        try
+        {
+            script_check_ = script_job_.get();
+        }
+        catch(const std::exception& e)
+        {
+            script_check_ = {.builds = false,
+                             .errors = {{.msg = std::string("Checking the scripts failed: ") + e.what()}},
+                             .dependencies = plan_.dependencies};
+        }
         script_job_ = {};
-        add_found_scripts(check);
-        script_check_ = std::move(check);
+        add_found_code();
         has_script_check_ = true;
     }
 }
 
-auto package_export_view::run_script_check(const packages::export_source& source, packages::export_plan plan) -> script_check
+void package_export_view::add_found_code()
 {
-    script_check check;
-    std::unordered_set<std::string> added_keys;
-    for(int round = 0;; ++round)
+    std::unordered_set<std::string> planned;
+    for(const auto& entry : plan_.entries)
     {
-        check.builds = asset_compiler::check_script_files(plan.get_included_script_files(), check.errors);
-        if(check.builds || round >= SCRIPT_RESOLVE_ROUNDS)
-        {
-            break;
-        }
-        // The scripts declaring what the build misses go in, and the build runs again with them.
-        std::vector<std::string> messages;
-        for(const auto& error : check.errors)
-        {
-            messages.push_back(error.msg);
-        }
-        const auto added = packages::add_scripts_declaring(source, packages::find_missing_type_names(messages), plan);
-        if(added.empty())
-        {
-            break;
-        }
-        for(const auto& key : added)
-        {
-            added_keys.insert(fs::make_path_key(key));
-        }
+        planned.insert(fs::make_path_key(entry.key));
     }
-    // By key: adding sorts the plan's entries by path.
-    for(const auto& entry : plan.entries)
+    for(const auto& entry : script_check_.added_entries)
     {
-        if(added_keys.count(fs::make_path_key(entry.key)) != 0)
-        {
-            check.added_entries.push_back(entry);
-        }
-    }
-    for(const auto& type : plan.script_types)
-    {
-        if(added_keys.count(fs::make_path_key(type.key)) != 0)
-        {
-            check.added_types.push_back(type);
-        }
-    }
-    return check;
-}
-
-void package_export_view::add_found_scripts(const script_check& check)
-{
-    for(const auto& entry : check.added_entries)
-    {
-        const bool is_planned = std::any_of(plan_.entries.begin(),
-                                            plan_.entries.end(),
-                                            [&entry](const packages::export_entry& planned)
-                                            {
-                                                return fs::make_path_key(planned.key) == fs::make_path_key(entry.key);
-                                            });
-        if(!is_planned)
+        if(planned.insert(fs::make_path_key(entry.key)).second)
         {
             plan_.entries.push_back(entry);
-            ++added_script_count_;
+            ++(packages::is_script_key(entry.key) ? added_script_count_ : added_library_count_);
         }
     }
     std::sort(plan_.entries.begin(),
@@ -206,38 +165,22 @@ void package_export_view::add_found_scripts(const script_check& check)
               {
                   return lhs.path < rhs.path;
               });
-    for(const auto& type : check.added_types)
-    {
-        const bool is_listed = std::any_of(plan_.script_types.begin(),
-                                           plan_.script_types.end(),
-                                           [&type](const packages::script_type_source& listed)
-                                           {
-                                               return listed.full_name == type.full_name && listed.key == type.key;
-                                           });
-        if(!is_listed)
-        {
-            plan_.script_types.push_back(type);
-        }
-    }
 }
 
 void package_export_view::start_script_check(rtti::context& ctx)
 {
-    has_script_check_ = false;
-    script_check_ = {};
-    if(plan_.get_included_script_files().empty())
+    has_script_check_ = !plan_.has_included_code();
+    script_check_ = {.dependencies = plan_.dependencies};
+    if(has_script_check_)
     {
-        has_script_check_ = true;
-        script_check_.builds = true;
         return;
     }
-    // Off the main thread: a failed build looks the missing types up in every script of the project.
     script_job_ = ctx.get_cached<threader>()
                       .pool
                       ->schedule("Checking Package Scripts",
-                                 [source = source_, plan = plan_]()
+                                 [plan = plan_]()
                                  {
-                                     return run_script_check(source, plan);
+                                     return packages::resolve_scripts(plan);
                                  })
                       .share();
 }
@@ -357,6 +300,10 @@ void package_export_view::draw_form()
             ImGui::EndCombo();
         }
     }
+    if(plan_.get_included_script_count() > 0)
+    {
+        packages_widgets::draw_own_library_row(definition_.own_script_library);
+    }
     deploy_widgets::pop_field_colors();
     if(!name_error_.empty())
     {
@@ -443,7 +390,7 @@ void package_export_view::draw_contents_toolbar()
 void package_export_view::draw_entry_check(std::size_t index)
 {
     auto& entry = plan_.entries[index];
-    if(ImGui::Checkbox("##included", &entry.is_included) && entry.type == ".cs")
+    if(ImGui::Checkbox("##included", &entry.is_included) && packages::is_code_key(entry.key))
     {
         is_script_check_stale_ = true;
     }
@@ -466,60 +413,75 @@ void package_export_view::draw_entry_tooltip(std::size_t index) const
 
 void package_export_view::draw_scripts()
 {
-    const auto scripts = plan_.get_included_script_files();
-    if(scripts.empty() && plan_.unresolved_script_types.empty())
+    const auto script_count = plan_.get_included_script_count();
+    if(!plan_.has_included_code() && plan_.unresolved_script_types.empty() && script_check_.dependencies.empty())
     {
         return;
     }
     deploy_widgets::draw_gap(packages_widgets::SECTION_GAP);
-    const std::string title = fmt::format("Scripts ({})", scripts.size());
+    const std::string title = fmt::format("Scripts ({})", script_count);
     if(!panel_section::draw_header("##export_scripts", ICON_MDI_LANGUAGE_CSHARP, title.c_str(), true).is_open)
     {
         return;
     }
     const ImU32 text_color = ImGui::GetColorU32(ImGuiCol_Text);
-    const ImU32 muted = imgui_style::get_muted_text_color_u32();
     if(added_script_count_ > 0)
     {
         const auto note = fmt::format("{} script(s) the package's scripts use went in, so they build on their own.", added_script_count_);
         deploy_widgets::draw_icon_line(ICON_MDI_PLUS_CIRCLE_OUTLINE, packages_widgets::COLOR_UPDATE, note.c_str(), text_color);
     }
-    if(!has_script_check_)
+    if(added_library_count_ > 0)
     {
-        deploy_widgets::draw_icon_line(ICON_MDI_PROGRESS_CLOCK, muted, "Building the package's scripts on their own, as another project would.", muted);
+        const auto note = fmt::format("{} library file(s) the package's code uses went in, those for other platforms too.", added_library_count_);
+        deploy_widgets::draw_icon_line(ICON_MDI_PLUS_CIRCLE_OUTLINE, packages_widgets::COLOR_UPDATE, note.c_str(), text_color);
     }
-    else if(script_check_.builds)
+    for(const auto& dependency : script_check_.dependencies)
     {
-        deploy_widgets::draw_icon_line(ICON_MDI_CHECK_CIRCLE, packages_widgets::COLOR_NEW, "The package's scripts build on their own.", text_color);
+        const auto note = fmt::format("It uses code of the package {} {}, which stay out. A project that imports it needs "
+                                      "that package too.",
+                                      dependency.name,
+                                      dependency.range);
+        deploy_widgets::draw_icon_line(ICON_MDI_PACKAGE_VARIANT, packages_widgets::COLOR_UPDATE, note.c_str(), text_color);
     }
-    else
-    {
-        deploy_widgets::draw_icon_line(ICON_MDI_ALERT_OCTAGON,
-                                       packages_widgets::COLOR_ERROR,
-                                       "The package's scripts do not build on their own. They use scripts the package leaves out. "
-                                       "Add those to the folder, or the package breaks in other projects.",
-                                       text_color);
-        for(std::size_t index = 0; index < script_check_.errors.size() && index < SCRIPT_ERRORS_SHOWN; ++index)
-        {
-            const auto& error = script_check_.errors[index];
-            const auto line = packages::format_compiler_message(error.file, error.line, error.msg);
-            packages_widgets::draw_muted_wrapped(line.c_str());
-        }
-    }
+    draw_script_check();
     for(const auto& type : plan_.unresolved_script_types)
     {
         const auto note = fmt::format("The script type {} is used, but no script of the project defines it now.", type);
         deploy_widgets::draw_icon_line(ICON_MDI_ALERT, packages_widgets::COLOR_EDITED, note.c_str(), text_color);
     }
-    for(const auto& type : plan_.script_types)
+    if(!script_check_.global_types.empty())
     {
-        if(type.full_name.find('.') == std::string::npos)
-        {
-            const auto note =
-                fmt::format("{} has no namespace. A project with a type of the same name refuses the package.", type.full_name);
-            deploy_widgets::draw_icon_line(ICON_MDI_INFORMATION_OUTLINE, packages_widgets::COLOR_EDITED, note.c_str(), text_color);
-        }
+        const auto note = fmt::format("{} type(s) have no namespace, such as {}. A project with a type of the same name refuses "
+                                      "the package.",
+                                      script_check_.global_types.size(),
+                                      script_check_.global_types.front());
+        deploy_widgets::draw_icon_line(ICON_MDI_INFORMATION_OUTLINE, packages_widgets::COLOR_EDITED, note.c_str(), text_color);
     }
+}
+
+void package_export_view::draw_script_check() const
+{
+    const ImU32 text_color = ImGui::GetColorU32(ImGuiCol_Text);
+    const ImU32 muted = imgui_style::get_muted_text_color_u32();
+    if(!has_script_check_)
+    {
+        deploy_widgets::draw_icon_line(ICON_MDI_PROGRESS_CLOCK, muted, "Building the package's scripts on their own, as another project would.", muted);
+        return;
+    }
+    if(script_check_.builds)
+    {
+        deploy_widgets::draw_icon_line(ICON_MDI_CHECK_CIRCLE, packages_widgets::COLOR_NEW, "The package's scripts build on their own.", text_color);
+        return;
+    }
+    const auto failure = script_check_.failed_package.empty()
+                             ? std::string("The package's scripts do not build on their own. A project that imports the package "
+                                           "would get the errors below.")
+                             : fmt::format("The package {}, which this one needs, does not build on its own, so this package's "
+                                           "scripts were not checked. When its folder is in this project, export it first. Its "
+                                           "export finds the packages it needs.",
+                                           script_check_.failed_package);
+    deploy_widgets::draw_icon_line(ICON_MDI_ALERT_OCTAGON, packages_widgets::COLOR_ERROR, failure.c_str(), text_color);
+    packages_widgets::draw_compiler_errors(script_check_.errors);
 }
 
 auto package_export_view::draw_footer(rtti::context& ctx) -> bool
@@ -602,10 +564,14 @@ void package_export_view::export_package(rtti::context& ctx)
 {
     export_error_.clear();
     const auto output = get_output_file();
-    if(!packages::export_package(plan_, definition_, output, export_error_, &exported_))
+    auto plan = plan_;
+    plan.dependencies = script_check_.dependencies;
+    if(!packages::export_package(plan, definition_, output, export_error_, &exported_))
     {
         return;
     }
+    // The folder's package.json names the packages it needs too.
+    definition_.dependencies = exported_.dependencies;
     std::string err;
     if(!package_actions::save_definition(ctx, plan_.root, definition_, err))
     {

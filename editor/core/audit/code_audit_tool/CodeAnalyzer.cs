@@ -40,7 +40,7 @@ namespace Unravel.CodeAudit
     /// what they reach through the library's own code: direct calls, the library's overrides of the virtual and
     /// interface methods they call, the lambdas they create and the state machines of async and iterator
     /// methods. In those methods it reports the calls and allocations the rules name, and the calls into the
-    /// engine's own script library that allocate.
+    /// engine's own script library that allocate. A library built as several assemblies is read as one.
     ///
     /// Code that does not run every frame is left out: the blocks of an error path (those that throw, that a catch
     /// handles, or that report with Log.Warning or Log.Error), the one-time setup of a field left null until first
@@ -109,10 +109,10 @@ namespace Unravel.CodeAudit
             "InvokeMember", "GetCustomAttributes", "GetCustomAttribute", "GetInterfaces", "GetConstructor", "GetConstructors",
         };
 
-        public static AnalysisResult Analyze(string assemblyPath, IReadOnlyList<string> referenceFolders)
+        public static AnalysisResult Analyze(IReadOnlyList<string> assemblyPaths, IReadOnlyList<string> referenceFolders)
         {
-            var resolver = new DefaultAssemblyResolver();
-            resolver.AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(assemblyPath)));
+            var result = new AnalysisResult();
+            var resolver = new LibraryResolver(assemblyPaths, result);
             foreach (var folder in referenceFolders)
             {
                 if (Directory.Exists(folder))
@@ -121,9 +121,7 @@ namespace Unravel.CodeAudit
                 }
             }
 
-            var result = new AnalysisResult();
-            var module = ReadModule(assemblyPath, resolver, result);
-            var context = new Context(module, result);
+            var context = new Context(resolver.ReadModules(), result);
             context.Run();
             return result;
         }
@@ -149,9 +147,49 @@ namespace Unravel.CodeAudit
             }
         }
 
+        /// <summary>
+        /// Gives the analyzed assemblies as the modules the analysis walks, so that a call from one into another leads to
+        /// the method it scans, and finds every other assembly in the search folders.
+        /// </summary>
+        private sealed class LibraryResolver : DefaultAssemblyResolver
+        {
+            private readonly Dictionary<string, string> paths_ = new();
+            private readonly Dictionary<string, ModuleDefinition> modules_ = new();
+            private readonly AnalysisResult result_;
+
+            public LibraryResolver(IEnumerable<string> assemblyPaths, AnalysisResult result)
+            {
+                result_ = result;
+                foreach (var path in assemblyPaths)
+                {
+                    paths_[Path.GetFileNameWithoutExtension(path)] = path;
+                    AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
+                }
+            }
+
+            public List<ModuleDefinition> ReadModules()
+            {
+                return paths_.Keys.Select(GetModule).ToList();
+            }
+
+            public override AssemblyDefinition Resolve(AssemblyNameReference name)
+            {
+                return paths_.ContainsKey(name.Name) ? GetModule(name.Name).Assembly : base.Resolve(name);
+            }
+
+            private ModuleDefinition GetModule(string name)
+            {
+                if (!modules_.TryGetValue(name, out var module))
+                {
+                    modules_[name] = module = ReadModule(paths_[name], this, result_);
+                }
+                return module;
+            }
+        }
+
         private sealed class Context
         {
-            private readonly ModuleDefinition module_;
+            private readonly List<ModuleDefinition> modules_;
             private readonly AnalysisResult result_;
             private readonly List<MethodDefinition> methods_ = new();
             /// <summary>The virtual methods of the library by name, for the overrides of a virtual call.</summary>
@@ -165,15 +203,15 @@ namespace Unravel.CodeAudit
             /// <summary>The MoveNext of each coroutine StartCoroutine runs: only their loops run again and again.</summary>
             private readonly HashSet<MethodDefinition> coroutines_ = new();
 
-            public Context(ModuleDefinition module, AnalysisResult result)
+            public Context(List<ModuleDefinition> modules, AnalysisResult result)
             {
-                module_ = module;
+                modules_ = modules;
                 result_ = result;
             }
 
             public void Run()
             {
-                foreach (var type in module_.GetTypes())
+                foreach (var type in modules_.SelectMany(module => module.GetTypes()))
                 {
                     foreach (var method in type.Methods)
                     {
@@ -243,7 +281,7 @@ namespace Unravel.CodeAudit
                         }
                         if (IsCall(instructions[i - 1]) && instructions[i - 1].Operand is MethodReference producer)
                         {
-                            var definition = ResolveInModule(producer);
+                            var definition = ResolveInLibrary(producer);
                             var moveNext = definition != null ? GetStateMachineMoveNext(definition) : null;
                             if (moveNext != null && !roots.Contains(moveNext))
                             {
@@ -321,7 +359,7 @@ namespace Unravel.CodeAudit
                     {
                         continue;
                     }
-                    var target = ResolveInModule(reference);
+                    var target = ResolveInLibrary(reference);
                     if (target == null)
                     {
                         continue;
@@ -361,10 +399,10 @@ namespace Unravel.CodeAudit
                 }
             }
 
-            private MethodDefinition ResolveInModule(MethodReference reference)
+            private MethodDefinition ResolveInLibrary(MethodReference reference)
             {
                 var definition = TryResolve(reference);
-                return definition != null && definition.Module == module_ ? definition : null;
+                return definition != null && modules_.Contains(definition.Module) ? definition : null;
             }
 
             private static MethodDefinition TryResolve(MethodReference reference)
@@ -1022,7 +1060,7 @@ namespace Unravel.CodeAudit
                 if (IsEngineType(type))
                 {
                     var definition = TryResolve(called);
-                    var allocation = definition != null && definition.Module != module_
+                    var allocation = definition != null && !modules_.Contains(definition.Module)
                                          ? GetEngineAllocation(definition, 0, new HashSet<MethodDefinition>())
                                          : null;
                     if (allocation != null)

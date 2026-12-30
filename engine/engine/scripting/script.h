@@ -18,6 +18,14 @@ struct script
 
 };
 
+/// A library a project holds among its assets, .NET or native: its scripts use it. The asset is the file itself.
+struct plugin_library
+{
+    using sptr = std::shared_ptr<plugin_library>;
+    using wptr = std::weak_ptr<plugin_library>;
+    using uptr = std::unique_ptr<plugin_library>;
+};
+
 struct script_library
 {
     enum compilation_flags : uint32_t

@@ -1,9 +1,12 @@
 #pragma once
 
+#include "package_manifest.h"
+
 #include <filesystem/filesystem.h>
 #include <hpp/uuid.hpp>
 
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace unravel::packages
@@ -48,6 +51,12 @@ struct installed_package
     std::string source_hash;
     /// The engine version that installed it.
     std::string installed_with;
+    /// The packages it needs, as its manifest lists them.
+    std::vector<package_dependency> dependencies;
+    /// Its scripts build into script libraries of their own, as this project chose; an update keeps it.
+    bool own_script_library{};
+
+    auto has_scripts() const -> bool;
     std::vector<installed_file> files;
 
     auto get_title() const -> const std::string&
@@ -64,8 +73,8 @@ struct package_registry
     std::vector<installed_package> packages;
 
     auto find(const std::string& name) const -> const installed_package*;
-    /// The package that installed the file with the project id `uid`; null when none did.
-    auto find_owner(const hpp::uuid& uid) const -> const installed_package*;
+    /// The project ids of the files the packages other than `name` installed: two packages can bring the same file.
+    auto collect_files_of_others(const std::string& name) const -> std::unordered_set<hpp::uuid>;
     /// Adds the package, or replaces the record of the package with its name.
     void put(installed_package package);
     /// @return False when no package has the name.

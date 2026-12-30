@@ -28,6 +28,8 @@ struct assembly_info
     std::string name;
     /// The simple names of the assemblies it references, in the order its metadata lists them.
     std::vector<std::string> references;
+    /// The native libraries its methods are imported from, as their declarations write them ("physx").
+    std::vector<std::string> native_libraries;
 };
 
 /**
@@ -80,7 +82,7 @@ struct framework_trim
     bool is_on{};
     /// The library files the build loads itself: its script libraries, the script bridge's libraries, the
     /// libraries among its extra files. A project without scripts has no script library: a missing file is passed
-    /// over.
+    /// over. The parts of a script library count with it.
     std::vector<fs::path> roots;
     /// Assemblies that stay whatever references them, by simple name: the project's list, and what a platform's
     /// player starts with.

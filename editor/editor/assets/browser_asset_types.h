@@ -46,7 +46,8 @@ void for_each_browser_asset_type(Visitor&& visit)
                        animation_clip,
                        animation_controller,
                        font,
-                       script>(std::forward<Visitor>(visit));
+                       script,
+                       plugin_library>(std::forward<Visitor>(visit));
 }
 
 } // namespace unravel

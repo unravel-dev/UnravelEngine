@@ -30,11 +30,6 @@ struct file_write
     bool is_overwrite{};
 };
 
-auto get_disk_path(const project_view& project, const std::string& key) -> fs::path
-{
-    return project.project_root / "data" / fs::path(get_data_path(key));
-}
-
 auto get_meta_path(const fs::path& file) -> fs::path
 {
     return fs::path(file.string() + INSTALL_META_SUFFIX);
@@ -228,7 +223,7 @@ auto stage_writes(const package_archive& archive,
             return false;
         }
         fs::error_code ec;
-        write.is_overwrite = planned.action == file_action::write && fs::exists(get_disk_path(project, destination), ec);
+        write.is_overwrite = planned.action == file_action::write && fs::exists(get_source_path(project.project_root, destination), ec);
         writes.push_back(std::move(write));
     }
     return true;
@@ -255,6 +250,8 @@ auto make_record(const package_archive& archive,
     record.source_file = archive.get_location().filename().string();
     record.source_hash = archive.get_hash();
     record.installed_with = version::get_current().to_string();
+    record.dependencies = plan.manifest.dependencies;
+    record.own_script_library = plan.own_script_library;
     for(std::size_t index = 0; index < plan.files.size(); ++index)
     {
         const auto& planned = plan.files[index];
@@ -305,7 +302,7 @@ auto commit_writes(const import_plan& plan,
         {
             continue;
         }
-        const auto original = get_disk_path(project, write.key);
+        const auto original = get_source_path(project.project_root, write.key);
         const auto backup = stage_dir / INSTALL_BACKUP_FOLDER / fmt::format("{}.file", write.index);
         fs::create_directories(backup.parent_path(), ec);
         if(!asset_writer::atomic_copy_file(original, backup, ec))
@@ -321,7 +318,7 @@ auto commit_writes(const import_plan& plan,
     {
         if(planned.action == file_action::replace)
         {
-            trashed.push_back(get_disk_path(project, planned.existing_key));
+            trashed.push_back(get_source_path(project.project_root, planned.existing_key));
             result.removed_keys.push_back(planned.existing_key);
         }
     }
@@ -329,7 +326,7 @@ auto commit_writes(const import_plan& plan,
     {
         if(removal.is_removed)
         {
-            trashed.push_back(get_disk_path(project, removal.key));
+            trashed.push_back(get_source_path(project.project_root, removal.key));
             result.removed_keys.push_back(removal.key);
         }
         else
@@ -353,7 +350,7 @@ auto commit_writes(const import_plan& plan,
     }
     for(const auto& write : writes)
     {
-        const auto destination = get_disk_path(project, write.key);
+        const auto destination = get_source_path(project.project_root, write.key);
         fs::create_directories(destination.parent_path(), ec);
         const bool existed = fs::exists(destination, ec);
         // The .meta first: the editor gives a file that shows up without one a new id.
@@ -389,7 +386,7 @@ auto install_package(const package_archive& archive,
         result.error = plan.problems.front();
         return result;
     }
-    if(const auto clashes = find_script_clashes(plan, project); !clashes.empty())
+    if(const auto clashes = find_script_clashes(plan); !clashes.empty())
     {
         result.error = clashes.front();
         return result;
@@ -446,19 +443,24 @@ auto plan_removal(const project_view& project, const std::string& name) -> remov
         return plan;
     }
     plan.package = *installed;
+    const auto others = project.registry.collect_files_of_others(name);
+    const project_packages packages(project.project_root, project.registry, project.database);
+    plan.source_root = packages.find(name)->source_root;
+    plan.own_script_library = packages.find(name)->own_script_library;
+    if(const auto* own_dependent = packages.find_own_library_dependent(name))
+    {
+        plan.own_library_dependent = own_dependent->get_title();
+    }
+    for(const auto* dependent : packages.find_dependents(name))
+    {
+        plan.dependents.push_back(dependent->get_title());
+    }
     for(const auto& file : installed->files)
     {
-        const auto found = project.database.find(file.uid);
-        if(found == project.database.end())
+        if(auto removal = plan_file_removal(project, file, others.count(file.uid) != 0))
         {
-            continue;
+            plan.files.push_back(std::move(*removal));
         }
-        planned_removal removal;
-        removal.uid = file.uid;
-        removal.key = found->second.location;
-        removal.is_edited = fingerprint_file(get_disk_path(project, removal.key)) != file.hash;
-        removal.is_removed = !removal.is_edited;
-        plan.files.push_back(std::move(removal));
     }
     std::sort(plan.files.begin(),
               plan.files.end(),
@@ -487,7 +489,7 @@ auto remove_package(const removal_plan& plan, const project_view& project, const
     {
         if(file.is_removed)
         {
-            trashed.push_back(get_disk_path(project, file.key));
+            trashed.push_back(get_source_path(project.project_root, file.key));
             result.removed_keys.push_back(file.key);
         }
         else

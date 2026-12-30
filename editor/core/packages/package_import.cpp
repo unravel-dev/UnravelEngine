@@ -1,12 +1,15 @@
 #include "package_import.h"
 #include "package_version.h"
 
+#include <asset_compiler/asset_compiler.h>
 #include <engine/meta/ecs/entity.hpp>
+#include <engine/scripting/ecs/systems/script_system.h>
 #include <uuid/generate_uuid.h>
 
 #include <logging/logging.h>
 
 #include <algorithm>
+#include <set>
 #include <unordered_map>
 
 namespace unravel::packages
@@ -14,7 +17,6 @@ namespace unravel::packages
 namespace
 {
 constexpr const char* IMPORT_SCENE_TYPE = ".spfb";
-constexpr const char* IMPORT_SCRIPT_TYPE = ".cs";
 /// How many numbered names a free name is looked for among.
 constexpr int IMPORT_MAX_COPY_NUMBER = 1000;
 
@@ -46,7 +48,7 @@ public:
             return true;
         }
         fs::error_code ec;
-        return fs::exists(get_disk_path(key), ec);
+        return fs::exists(get_source_path(project_.project_root, key), ec);
     }
 
     void claim(const std::string& key)
@@ -73,16 +75,10 @@ public:
         return {};
     }
 
-    auto get_disk_path(const std::string& key) const -> fs::path
-    {
-        const auto path = get_data_path(key);
-        return project_.project_root / "data" / fs::path(path);
-    }
-
     /// The fingerprint of the project file at `key`; empty when it cannot be read.
     auto fingerprint(const std::string& key) const -> std::string
     {
-        return fingerprint_file(get_disk_path(key));
+        return fingerprint_file(get_source_path(project_.project_root, key));
     }
 
 private:
@@ -197,13 +193,13 @@ void check_engine(const package_manifest& manifest, const project_view& project,
     }
 }
 
-void check_dependencies(const package_manifest& manifest, const project_view& project, import_plan& plan)
+void check_dependencies(const package_manifest& manifest, const project_packages& packages, import_plan& plan)
 {
     for(const auto& dependency : manifest.dependencies)
     {
         dependency_check check;
         check.dependency = dependency;
-        if(const auto* installed = project.registry.find(dependency.name))
+        if(const auto* installed = packages.find(dependency.name))
         {
             check.installed_version = installed->version;
             check.is_satisfied = dependency.range.empty() || is_in_range(installed->version, dependency.range);
@@ -211,10 +207,13 @@ void check_dependencies(const package_manifest& manifest, const project_view& pr
         if(!check.is_satisfied)
         {
             plan.warnings.push_back(check.installed_version.empty()
-                                        ? fmt::format("It needs the package {} ({}), which is not installed. Its files may "
-                                                      "miss references until it is.",
+                                        ? fmt::format("It needs the package {} ({}), which is not installed. {}",
                                                       dependency.name,
-                                                      dependency.range.empty() ? "any version" : dependency.range)
+                                                      dependency.range.empty() ? "any version" : dependency.range,
+                                                      manifest.has_scripts()
+                                                          ? "Its scripts, and the project's with them, may not build "
+                                                            "until it is."
+                                                          : "Its files may miss references until it is.")
                                         : fmt::format("It needs {} {}, and {} is installed.",
                                                       dependency.name,
                                                       dependency.range,
@@ -248,11 +247,218 @@ auto describe_key(const std::string& key) -> std::string
     return path.empty() ? key : path;
 }
 
-/// The script types a package file defines. A package from before files listed their types: any of its scripts may
-/// define any of the types it lists.
-auto get_file_script_types(const package_manifest& manifest, const package_file& file) -> const std::vector<std::string>&
+/// The types of the project and the engine named like one the package's scripts declare.
+auto list_same_named_types(const import_plan& plan, const project_view& project, const project_packages& packages)
+    -> std::vector<project_type>
 {
-    return file.script_types.empty() && file.type == IMPORT_SCRIPT_TYPE ? manifest.script_types : file.script_types;
+    std::set<std::string> names;
+    for(const auto& planned : plan.files)
+    {
+        for(const auto& type : planned.script_types)
+        {
+            names.insert(type.full_name);
+        }
+    }
+    std::vector<project_type> types;
+    if(names.empty())
+    {
+        return types;
+    }
+    for(const auto& name : names)
+    {
+        if(const auto component = project.engine_components.find(name); component != project.engine_components.end())
+        {
+            types.push_back({.full_name = name, .key = component->second, .is_component = true});
+        }
+    }
+    const project_scripts scripts(project.project_root, project.database, packages);
+    for(const auto& script : scripts.get_scripts())
+    {
+        for(const auto& type : script.types)
+        {
+            if(names.count(type.full_name) != 0)
+            {
+                types.push_back({.full_name = type.full_name,
+                                 .key = script.key,
+                                 .is_partial = type.is_partial,
+                                 .is_component = project.project_components.count(type.full_name) != 0,
+                                 .package = script.package,
+                                 .is_in_own_library = packages.has_own_library(script.package)});
+            }
+        }
+    }
+    return types;
+}
+
+/// The titles of the packages with scripts that `manifest` needs and that build with the project's scripts now.
+auto list_moved_packages(const package_manifest& manifest, const project_view& project, const project_packages& packages)
+    -> std::vector<std::string>
+{
+    std::vector<const project_package*> moved;
+    for(const auto* needed : packages.list_needed(manifest.dependencies, manifest.name))
+    {
+        if(!packages.has_own_library(needed->name))
+        {
+            moved.push_back(needed);
+        }
+    }
+    std::vector<std::string> titles;
+    for(const auto* package : moved)
+    {
+        const bool has_scripts = std::any_of(project.database.begin(),
+                                             project.database.end(),
+                                             [&](const auto& asset)
+                                             {
+                                                 const auto& key = asset.second.location;
+                                                 return is_script_key(key) && packages.find_owner(key, asset.first) == package;
+                                             });
+        if(has_scripts)
+        {
+            titles.push_back(package->get_title());
+        }
+    }
+    return titles;
+}
+
+/// The types a script of the package declares. None for a damaged file, which the install refuses.
+auto read_script_types(const package_archive& archive, const package_file& file)
+    -> std::vector<asset_compiler::declared_script_type>
+{
+    fs::byte_array_t bytes;
+    std::string err;
+    if(!is_script_key(file.path) || !archive.read_file(file, bytes, err))
+    {
+        return {};
+    }
+    return asset_compiler::get_declared_script_types({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+}
+
+/// What runs a library of the package. Unknown for another file and for a damaged one, which the install refuses.
+auto read_packed_library_kind(const package_archive& archive, const package_file& file) -> asset_compiler::library_kind
+{
+    fs::byte_array_t bytes;
+    std::string err;
+    if(!asset_compiler::is_library_key(file.path) || !archive.read_file(file, bytes, err))
+    {
+        return asset_compiler::library_kind::unknown;
+    }
+    return asset_compiler::detect_library_kind({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+}
+
+/// The project files the plan moves to the trash or writes over, as fs::make_path_key gives them.
+auto collect_gone_keys(const import_plan& plan) -> std::unordered_set<std::string>
+{
+    std::unordered_set<std::string> keys;
+    for(const auto& planned : plan.files)
+    {
+        if(planned.action == file_action::replace && !planned.existing_key.empty())
+        {
+            keys.insert(fs::make_path_key(planned.existing_key));
+        }
+        if(const auto destination = get_destination(planned); !destination.empty())
+        {
+            keys.insert(fs::make_path_key(destination));
+        }
+    }
+    for(const auto& removal : plan.removals)
+    {
+        if(removal.is_removed)
+        {
+            keys.insert(fs::make_path_key(removal.key));
+        }
+    }
+    return keys;
+}
+
+/// The libraries the project has once the plan is applied.
+auto list_planned_libraries(const import_plan& plan) -> std::vector<asset_compiler::project_library>
+{
+    const auto gone_keys = collect_gone_keys(plan);
+    std::vector<asset_compiler::project_library> libraries;
+    for(const auto& library : plan.project_libraries)
+    {
+        if(gone_keys.count(fs::make_path_key(library.key)) == 0)
+        {
+            libraries.push_back(library);
+        }
+    }
+    for(const auto& planned : plan.files)
+    {
+        const auto destination = get_destination(planned);
+        if(planned.library == asset_compiler::library_kind::unknown || destination.empty())
+        {
+            continue;
+        }
+        asset_compiler::project_library written;
+        written.key = destination;
+        written.file = destination;
+        written.kind = planned.library;
+        written.is_editor = asset_compiler::is_editor_script_key(destination);
+        libraries.push_back(std::move(written));
+    }
+    return libraries;
+}
+
+/// A sentence for each two libraries of one name, one of which the plan writes: scripts get only one of them.
+auto list_library_notes(const import_plan& plan) -> std::vector<std::string>
+{
+    std::vector<std::string> notes;
+    if(!plan.has_libraries())
+    {
+        return notes;
+    }
+    std::unordered_set<std::string> written_keys;
+    for(const auto& planned : plan.files)
+    {
+        written_keys.insert(get_destination(planned));
+    }
+    for(const auto& shadowed : asset_compiler::list_shadowed_libraries(list_planned_libraries(plan)))
+    {
+        if(written_keys.count(shadowed.library.key) == 0 && written_keys.count(shadowed.used.key) == 0)
+        {
+            continue;
+        }
+        notes.push_back(fmt::format("The project would have two libraries named {}. Scripts will use {}, not {}. Leave the "
+                                    "package's file out if the other one does.",
+                                    shadowed.library.file.filename().generic_string(),
+                                    describe_key(shadowed.used.key),
+                                    describe_key(shadowed.library.key)));
+    }
+    return notes;
+}
+
+/// Whether the type and the script the plan writes to `destination` build into one script library.
+auto shares_library(const import_plan& plan, const project_type& type, const std::string& destination) -> bool
+{
+    if(script_system::get_script_library(type.key) != script_system::get_script_library(destination))
+    {
+        return false;
+    }
+    return type.package == plan.manifest.name || (!type.is_in_own_library && !plan.has_own_library());
+}
+
+/// Why the script the plan writes to `destination` cannot declare the type too; empty when it can.
+auto describe_clash(const import_plan& plan, const project_type& type, const std::string& destination) -> std::string
+{
+    if(shares_library(plan, type, destination))
+    {
+        return fmt::format("Both {} and {} would declare the type {}, and the scripts would no longer build. Pick another "
+                           "action for {}, or rename the type in one of them.",
+                           describe_key(type.key),
+                           describe_key(destination),
+                           type.full_name,
+                           describe_key(destination));
+    }
+    if(type.is_component && !asset_compiler::is_editor_script_key(type.key) && !asset_compiler::is_editor_script_key(destination))
+    {
+        return fmt::format("Both {} and {} would declare the script component {}, and scenes find a component by its name "
+                           "alone. Pick another action for {}, or rename the type in one of them.",
+                           describe_key(type.key),
+                           describe_key(destination),
+                           type.full_name,
+                           describe_key(destination));
+    }
+    return {};
 }
 
 /// Drops the choices that need a name none was found for; a file left with nothing to write is skipped.
@@ -291,29 +497,24 @@ auto is_same_removal(const planned_removal& lhs, const planned_removal& rhs) -> 
     return lhs.key == rhs.key && lhs.uid == rhs.uid && lhs.is_edited == rhs.is_edited;
 }
 
-void plan_removals(project_index& index, import_plan& plan)
+void plan_removals(const project_view& project, import_plan& plan)
 {
     std::unordered_set<hpp::uuid> kept_sources;
     for(const auto& file : plan.manifest.files)
     {
         kept_sources.insert(file.uid);
     }
+    const auto others = project.registry.collect_files_of_others(plan.manifest.name);
     for(const auto& record : plan.installed->files)
     {
         if(kept_sources.count(record.source_uid) != 0)
         {
             continue;
         }
-        planned_removal removal;
-        removal.uid = record.uid;
-        removal.key = index.find_key(record.uid);
-        if(removal.key.empty())
+        if(auto removal = plan_file_removal(project, record, others.count(record.uid) != 0))
         {
-            continue;
+            plan.removals.push_back(std::move(*removal));
         }
-        removal.is_edited = index.fingerprint(removal.key) != record.hash;
-        removal.is_removed = !removal.is_edited;
-        plan.removals.push_back(std::move(removal));
     }
 }
 } // namespace
@@ -362,9 +563,57 @@ auto import_plan::count(file_status status) const -> std::size_t
                                      }));
 }
 
+auto import_plan::list_native_libraries() const -> std::vector<std::string>
+{
+    std::vector<std::string> paths;
+    for(const auto& planned : files)
+    {
+        if(asset_compiler::is_native_library(planned.library))
+        {
+            paths.push_back(manifest.files[planned.index].path);
+        }
+    }
+    return paths;
+}
+
+auto import_plan::has_libraries() const -> bool
+{
+    return std::any_of(files.begin(),
+                       files.end(),
+                       [](const planned_file& file)
+                       {
+                           return file.library != asset_compiler::library_kind::unknown;
+                       });
+}
+
+auto import_plan::has_code() const -> bool
+{
+    return std::any_of(manifest.files.begin(),
+                       manifest.files.end(),
+                       [](const package_file& file)
+                       {
+                           return is_code_key(file.path);
+                       });
+}
+
 auto make_copy_uid(const std::string& project_guid, const std::string& package_name, const hpp::uuid& source_uid) -> hpp::uuid
 {
     return generate_uuid(fmt::format("package-copy/{}/{}/{}", project_guid, package_name, hpp::to_string(source_uid)));
+}
+
+auto plan_file_removal(const project_view& project, const installed_file& record, bool is_shared) -> hpp::optional<planned_removal>
+{
+    const auto found = project.database.find(record.uid);
+    if(found == project.database.end())
+    {
+        return {};
+    }
+    planned_removal removal;
+    removal.uid = record.uid;
+    removal.key = found->second.location;
+    removal.is_edited = fingerprint_file(get_source_path(project.project_root, removal.key)) != record.hash;
+    removal.is_removed = !removal.is_edited && !is_shared;
+    return removal;
 }
 
 auto plan_import(const package_archive& archive, const project_view& project) -> import_plan
@@ -383,7 +632,16 @@ auto plan_import(const package_archive& archive, const project_view& project) ->
                                 project.registry_error);
     }
     check_engine(plan.manifest, project, plan);
-    check_dependencies(plan.manifest, project, plan);
+    const project_packages packages(project.project_root, project.registry, project.database);
+    // What the project chose for a package it has stays.
+    const auto* known = packages.find(plan.manifest.name);
+    plan.own_script_library = known != nullptr ? known->own_script_library : plan.manifest.own_script_library;
+    if(const auto* dependent = packages.find_own_library_dependent(plan.manifest.name))
+    {
+        plan.own_library_dependent = dependent->get_title();
+    }
+    plan.moved_packages = list_moved_packages(plan.manifest, project, packages);
+    check_dependencies(plan.manifest, packages, plan);
     check_engine_assets(plan.manifest, project, plan);
     if(plan.is_downgrade())
     {
@@ -411,14 +669,21 @@ auto plan_import(const package_archive& archive, const project_view& project) ->
         {
             plan_new_file(file, index, planned);
         }
+        planned.script_types = read_script_types(archive, file);
+        planned.library = read_packed_library_kind(archive, file);
         plan.files.push_back(std::move(planned));
     }
     if(plan.installed)
     {
-        plan_removals(index, plan);
+        plan_removals(project, plan);
     }
     drop_unplaceable_choices(plan);
-    update_script_clashes(plan, project);
+    plan.project_types = list_same_named_types(plan, project, packages);
+    if(plan.has_libraries())
+    {
+        plan.project_libraries = asset_compiler::list_project_libraries(project.project_root, project.database);
+    }
+    update_script_clashes(plan);
     if(const auto incompatible = plan.count(file_status::incompatible); incompatible > 0)
     {
         plan.warnings.push_back(fmt::format("{} scene or prefab file(s) are in a layout this engine does not read and stay out.",
@@ -442,75 +707,69 @@ auto get_destination(const planned_file& planned) -> std::string
     }
 }
 
-auto find_script_clashes(const import_plan& plan, const project_view& project) -> std::vector<std::string>
+auto find_script_clashes(const import_plan& plan) -> std::vector<std::string>
 {
-    // The project files the install moves to the trash or writes over, and the types each written script defines.
-    std::unordered_set<std::string> gone_keys;
-    std::vector<std::pair<std::string, std::string>> written_types;
+    const auto gone_keys = collect_gone_keys(plan);
+    // The types each written script declares.
+    std::unordered_multimap<std::string, project_type> written_types;
     for(const auto& planned : plan.files)
     {
-        if(planned.action == file_action::replace && !planned.existing_key.empty())
-        {
-            gone_keys.insert(fs::make_path_key(planned.existing_key));
-        }
         const auto destination = get_destination(planned);
         if(destination.empty())
         {
             continue;
         }
-        gone_keys.insert(fs::make_path_key(destination));
-        for(const auto& type : get_file_script_types(plan.manifest, plan.manifest.files[planned.index]))
+        for(const auto& type : planned.script_types)
         {
-            written_types.emplace_back(type, destination);
-        }
-    }
-    for(const auto& removal : plan.removals)
-    {
-        if(removal.is_removed)
-        {
-            gone_keys.insert(fs::make_path_key(removal.key));
+            written_types.emplace(type.full_name, project_type{type.full_name, destination, type.is_partial});
         }
     }
     std::vector<std::string> clashes;
     std::unordered_set<std::string> reported;
-    for(const auto& type : project.script_types)
+    for(const auto& type : plan.project_types)
     {
-        if(gone_keys.count(fs::make_path_key(type.key)) != 0)
+        const auto [begin, end] = written_types.equal_range(type.full_name);
+        if(begin == end || gone_keys.count(fs::make_path_key(type.key)) != 0)
         {
             continue;
         }
-        for(const auto& [name, destination] : written_types)
+        for(auto written = begin; written != end; ++written)
         {
-            if(name != type.full_name || fs::make_path_key(destination) == fs::make_path_key(type.key) ||
-               !reported.insert(name).second)
+            const auto& destination = written->second.key;
+            const bool completes_it = type.is_partial && written->second.is_partial;
+            if(completes_it && shares_library(plan, type, destination))
             {
                 continue;
             }
-            clashes.push_back(fmt::format("Both {} and {} would define the script type {}, and the scripts would no longer "
-                                          "build. Pick another action for {}, or rename the type in one of them.",
-                                          describe_key(type.key),
-                                          describe_key(destination),
-                                          name,
-                                          describe_key(destination)));
+            auto clash = describe_clash(plan, type, destination);
+            if(!clash.empty() && reported.insert(type.full_name).second)
+            {
+                clashes.push_back(std::move(clash));
+            }
         }
     }
     return clashes;
 }
 
-void update_script_clashes(import_plan& plan, const project_view& project)
+void update_script_clashes(import_plan& plan)
 {
-    plan.clashes = find_script_clashes(plan, project);
+    plan.clashes = find_script_clashes(plan);
+    plan.library_notes = list_library_notes(plan);
 }
 
 auto is_same_plan(const import_plan& lhs, const import_plan& rhs) -> bool
 {
-    return lhs.package_hash == rhs.package_hash && lhs.problems == rhs.problems &&
+    return lhs.package_hash == rhs.package_hash && lhs.problems == rhs.problems && lhs.clashes == rhs.clashes &&
            std::equal(lhs.files.begin(), lhs.files.end(), rhs.files.begin(), rhs.files.end(), is_same_planned_file) &&
            std::equal(lhs.removals.begin(), lhs.removals.end(), rhs.removals.begin(), rhs.removals.end(), is_same_removal);
 }
 
 void carry_actions(const import_plan& picked, import_plan& plan)
 {
+    if(!plan.is_update())
+    {
+        plan.own_script_library = picked.own_script_library;
+    }
     for(auto& planned : plan.files)
     {
         const auto found = std::find_if(picked.files.begin(),

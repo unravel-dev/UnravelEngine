@@ -444,8 +444,8 @@ struct startable_type
     bool is_read_through_assets_by_ui;
 };
 
-/// The asset types preparing starts for what a root names. A scene's file is only ever a root, and script sources are
-/// not loaded as assets, so neither is started.
+/// The asset types preparing starts for what a root names. A scene's file is only ever a root, and script sources and
+/// libraries are not loaded as assets, so none of them is started.
 auto get_startable_types() -> const std::vector<startable_type>&
 {
     static const std::vector<startable_type> types = {

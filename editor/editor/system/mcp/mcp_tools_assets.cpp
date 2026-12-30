@@ -61,7 +61,7 @@ struct asset_type_entry
     const std::vector<std::string>& (*formats)();
 };
 
-const std::array<asset_type_entry, 18> k_asset_types{{
+const std::array<asset_type_entry, 19> k_asset_types{{
     {"texture", &ex::get_suported_formats<gfx::texture>},
     {"mesh", &ex::get_suported_formats<mesh>},
     {"material", &ex::get_suported_formats<material>},
@@ -76,6 +76,7 @@ const std::array<asset_type_entry, 18> k_asset_types{{
     {"foliage_instances", &ex::get_suported_formats<foliage_store>},
     {"destructible", &ex::get_suported_formats<destructible>},
     {"script", &ex::get_suported_formats<script>},
+    {"library", &ex::get_suported_formats<plugin_library>},
     {"ui_document", &ex::get_suported_formats<ui_tree>},
     {"style_sheet", &ex::get_suported_formats<style_sheet>},
     {"font", &ex::get_suported_formats<font>},

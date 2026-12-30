@@ -1,30 +1,26 @@
 #pragma once
 
 #include "package_manifest.h"
+#include "project_packages.h"
+#include "project_scripts.h"
 
 #include <deploy/content.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace unravel::packages
 {
 
-/// A script type the project defines, and the script file that defines it.
-struct script_type_source
-{
-    std::string full_name;
-    /// The asset key of the .cs file ("app:/data/Scripts/Player.cs").
-    std::string key;
-};
-
 /// What an export reads, taken on the main thread so the planning runs on any thread.
 struct export_source
 {
     deployment::content_source content;
-    /// Every script type of the project's script library, with its file.
-    std::vector<script_type_source> script_types;
+    /// The engine's script components, by full name, with the asset key of each one's file.
+    std::unordered_map<std::string, std::string> engine_components;
 };
 
 /// Why a file goes into a package.
@@ -36,6 +32,8 @@ enum class export_reason : std::uint8_t
     referenced,
     /// It defines a script type a scene or prefab of the package uses.
     script,
+    /// A .NET or native library the package's scripts or libraries use.
+    library,
 };
 
 /// A file an export can put into the package.
@@ -72,13 +70,18 @@ struct export_plan
     std::vector<package_engine_asset> engine_assets;
     /// Script types the scenes and prefabs use that no project or engine script defines now.
     std::vector<std::string> unresolved_script_types;
-    /// The types each included script defines, for the manifest and for the clash check of an import.
-    std::vector<script_type_source> script_types;
+    /// The packages and the scripts the project holds.
+    std::shared_ptr<const project_packages> packages;
+    std::shared_ptr<const project_scripts> scripts;
+    /// The packages whose scripts and libraries this one uses, with the versions that do. One of another package outside
+    /// the folder stays out: the project that imports this one gets it from that package.
+    std::vector<package_dependency> dependencies;
 
     auto get_included_count() const -> std::size_t;
     auto get_included_size() const -> std::uint64_t;
-    /// The included scripts' files on disk.
-    auto get_included_script_files() const -> std::vector<fs::path>;
+    auto get_included_script_count() const -> std::size_t;
+    /// Whether a script or a library is included.
+    auto has_included_code() const -> bool;
 };
 
 /// The path of the package.json that makes the folder `root` (below the data folder) a package's source.
@@ -94,7 +97,8 @@ auto plan_export(const export_source& source, const std::string& folder_key) -> 
 
 /**
  * @brief Writes the package: the included entries with their .meta files, the manifest made from `definition`
- * with every file's hash, and the README.md, LICENSE and CHANGELOG.md of the folder when it has them.
+ * with every file's hash and the packages the plan found it needs beside those the definition names, and the README.md,
+ * LICENSE and CHANGELOG.md of the folder when it has them.
  * @param written Receives the manifest as written.
  */
 auto export_package(const export_plan& plan,
@@ -103,19 +107,19 @@ auto export_package(const export_plan& plan,
                     std::string& err,
                     package_manifest* written = nullptr) -> bool;
 
-/// The type names a C# compiler's messages say it did not find: what scripts use that the package leaves out.
-auto find_missing_type_names(const std::vector<std::string>& messages) -> std::vector<std::string>;
+/// The plan's entry for the project file `key`; `used_by` is what led to it.
+auto make_export_entry(const export_plan& plan,
+                       const std::string& key,
+                       const hpp::uuid& uid,
+                       export_reason reason,
+                       const std::string& used_by) -> export_entry;
 
-/**
- * @brief Adds to the plan the project scripts that declare a type (class, struct, enum, interface, record or
- * delegate) of one of `type_names` and are not in it yet, as scripts in use.
- * @return The keys of the scripts added.
- */
-auto add_scripts_declaring(const export_source& source, const std::vector<std::string>& type_names, export_plan& plan)
-    -> std::vector<std::string>;
+/// The package that brings the script or the library `key` to a project that imports the planned one; null when the
+/// package has to hold it itself: one of the folder, or of no other package.
+auto find_code_provider(const export_plan& plan, const std::string& key, const hpp::uuid& uid) -> const project_package*;
 
-/// A compiler message as a person reads it: "Game.cs line 12: The type ... could not be found."
-auto format_compiler_message(const std::string& file, int line, const std::string& message) -> std::string;
+/// Lists `package` among those the plan's package needs. @return False when it is listed already.
+auto add_dependency(const project_package& package, export_plan& plan) -> bool;
 
 /// The data-folder path of a project asset key ("app:/data/UIKit/a.png" -> "UIKit/a.png"); empty for another key.
 auto get_data_path(const std::string& key) -> std::string;

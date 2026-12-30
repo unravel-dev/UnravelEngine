@@ -49,6 +49,21 @@ script from memory of another engine's API.
    (testing a handler without clicking through the game). In edit mode run
    methods marked as commands with scripts_run_command (below).
 
+## .NET and native libraries
+
+A .dll, .so or .dylib in the project's data folder is a library its scripts can
+use. Import one with assets_import_batch (assets_list_types names the type
+library).
+
+- A .NET library is there for every script: write `using` for its namespaces.
+  A class in it cannot be attached to an entity. Write a script that uses it.
+- A native library is called with `[DllImport("solver")]`: the file's name
+  without its lib prefix and extension. Add its file for every platform the game
+  is built for. A browser game loads no native library.
+- A library below a folder named Editor serves editor scripts alone, and the
+  game does not ship it.
+- A changed native library loads after an editor restart.
+
 ## Inspector attributes: how a script's values show
 
 Attributes of `Unravel.Core` on public fields and properties change their rows

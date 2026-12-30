@@ -9,6 +9,7 @@
 #include <engine/assets/impl/asset_writer.h>
 #include "asset_manifest.h"
 #include "generated_asset.h"
+#include "script_library_build.h"
 #include "bimg/bimg.h"
 #include "fracture/destructible_build.h"
 #include "importers/mesh_importer.h"
@@ -3750,16 +3751,14 @@ auto script_compilation_store() -> std::pair<std::mutex&, std::map<std::string, 
     static std::map<std::string, script_compilation_result> results;
     return {mutex, results};
 }
+} // namespace
 
 void record_script_compilation(const std::string& library, script_compilation_result result)
 {
     auto [mutex, results] = script_compilation_store();
     std::lock_guard<std::mutex> lock(mutex);
-    result.has_run = true;
     results[library] = std::move(result);
 }
-
-} // namespace
 
 auto get_last_script_compilation(const std::string& library) -> script_compilation_result
 {
@@ -3773,14 +3772,15 @@ auto get_last_script_compilation(const std::string& library) -> script_compilati
  * Parse csc/dotnet diagnostics line-by-line.
  * Avoid greedy .* over the full compiler log: that pattern triggers
  * std::regex_error(error_complexity) on large outputs (MSVC STL).
- * Expected line form: path(line,col): error|warning CS....: message
+ * Expected line form: path(line,col): error|warning CS....: message. The message is in the user's language; the code
+ * and the position are not.
  */
 auto parse_compilation_entries(const std::string& log, hpp::string_view severity)
     -> std::vector<script_compilation_entry>
 {
-    // Path cannot contain '(' or newlines; keeps matching linear.
+    // The path is the shortest text before a position and the severity: a file's name can hold parentheses too.
     const std::string pattern =
-        std::string(R"(^([^\n(]+)\((\d+),\d+\):\s*)") + std::string(severity) + R"(\b.*)";
+        std::string(R"(^(.+?)\((\d+),(\d+)\):\s*)") + std::string(severity) + R"(\b\s*(\w*).*)";
     const std::regex entry_regex(pattern, std::regex::ECMAScript | std::regex::optimize);
 
     std::vector<script_compilation_entry> entries;
@@ -3793,13 +3793,15 @@ auto parse_compilation_entries(const std::string& log, hpp::string_view severity
             line.pop_back();
         }
         std::smatch match;
-        if(!std::regex_match(line, match, entry_regex) || match.size() < 3)
+        if(!std::regex_match(line, match, entry_regex))
         {
             continue;
         }
         script_compilation_entry entry;
         entry.file = match[1].str();
         entry.line = std::stoi(match[2].str());
+        entry.column = std::stoi(match[3].str());
+        entry.code = match[4].str();
         entry.msg = match[0].str();
         entries.emplace_back(std::move(entry));
     }
@@ -3816,42 +3818,60 @@ auto parse_compilation_warnings(const std::string& log) -> std::vector<script_co
     return parse_compilation_entries(log, "warning");
 }
 
-auto check_script_files(const std::vector<fs::path>& files, std::vector<script_compilation_entry>& errors) -> bool
+auto build_script_files(const script_build& build) -> script_compilation_result
 {
-    errors.clear();
-    if(files.empty())
-    {
-        return true;
-    }
+    script_compilation_result result{.has_run = true};
     dotnet::compiler_params params;
-    const auto engine_library = fs::resolve_protocol(script_system::get_lib_compiled_key("engine"));
-    params.references.emplace_back(engine_library.filename().string());
-    params.references_locations.emplace_back(engine_library.parent_path().string());
-    for(const auto& file : files)
+    for(const auto& reference : build.references)
     {
-        params.files.emplace_back(file.string());
-    }
-    fs::error_code err;
-    // One folder per check: checks may run side by side.
-    const auto folder = fs::temp_directory_path(err) / ("unravel-script-check-" + hpp::to_string(generate_uuid()));
-    fs::create_directories(folder, err);
-    params.output_name = (folder / "check.dll").string();
-    params.output_doc_name = (folder / "check.xml").string();
-    params.suppress_doc_warnings = true;
-    params.suppress_unassigned_field_warnings = true;
-    std::string output;
-    const auto cmd = dotnet::create_compile_command_detailed_rsp(params, (folder / "check.rsp").string());
-    const bool builds = run_script_compiler(cmd, output);
-    if(!builds)
-    {
-        errors = parse_compilation_errors(output);
-        if(errors.empty())
+        fs::error_code err;
+        if(fs::exists(reference, err))
         {
-            errors.push_back({.msg = output});
+            params.references.emplace_back(reference.filename().string());
+            params.references_locations.emplace_back(reference.parent_path().string());
         }
     }
-    fs::remove_all(folder, err);
-    return builds;
+    for(const auto& file : build.files)
+    {
+        result.files.emplace_back(file.string());
+    }
+    params.files = result.files;
+    params.output_name = build.output.string();
+    if(build.has_companion_files)
+    {
+        auto documentation = build.output;
+        documentation.replace_extension(".xml");
+        params.output_doc_name = documentation.string();
+        params.debug_symbols = true;
+    }
+    params.debug = build.is_debug;
+    params.suppress_doc_warnings = !build.reports_all_warnings;
+    params.suppress_unassigned_field_warnings = !build.reports_all_warnings;
+    std::string log;
+    const auto command = dotnet::create_compile_command_detailed_rsp(params, build.output.string() + ".rsp");
+    result.succeeded = run_script_compiler(command, log);
+    if(result.succeeded)
+    {
+        result.warnings = parse_compilation_warnings(log);
+        return result;
+    }
+    result.errors = parse_compilation_errors(log);
+    if(result.errors.empty())
+    {
+        result.errors.push_back({.msg = "The C# compiler failed: " + log});
+    }
+    return result;
+}
+
+auto is_editor_script_key(const std::string& key) -> bool
+{
+    const auto folder = fs::path(key).parent_path();
+    return std::any_of(folder.begin(),
+                       folder.end(),
+                       [](const fs::path& part)
+                       {
+                           return part.generic_string() == EDITOR_SCRIPT_FOLDER;
+                       });
 }
 
 void register_editor_script_libraries()
@@ -3865,232 +3885,10 @@ void register_editor_script_libraries()
 
 namespace
 {
-/// The names a failed build's compiler could not find (CS0246, CS0234, CS0103), each as its error quotes it first:
-/// what a game script that names an editor script's type gets.
-auto get_unknown_names(const std::vector<script_compilation_entry>& errors) -> std::set<std::string>
+/// Compiles an asset whose compiled file is its source, copied.
+template<typename T>
+auto compile_as_copy(const fs::path& key, const fs::path& output) -> bool
 {
-    static const std::regex quoted_name("'([A-Za-z_][A-Za-z0-9_]*)'");
-    std::set<std::string> names;
-    for(const auto& entry : errors)
-    {
-        for(const char* code : {"CS0246", "CS0234", "CS0103"})
-        {
-            const auto at = entry.msg.find(code);
-            std::smatch match;
-            const auto message = at == std::string::npos ? std::string{} : entry.msg.substr(at);
-            if(std::regex_search(message, match, quoted_name))
-            {
-                names.insert(match[1].str());
-            }
-        }
-    }
-    return names;
-}
-
-/// Whether a script of the library @p library declares a type, or a namespace part, named @p name (an identifier).
-auto declares_script_name(asset_manager& am, const std::string& library, const std::string& name) -> bool
-{
-    const std::regex declaration("\\b(class|struct|enum|interface|record)\\s+" + name + "\\b|\\bnamespace\\s+[\\w.]*\\b" +
-                                 name + "\\b");
-    for(const auto& key : script_system::get_library_scripts(am, library))
-    {
-        std::ifstream file(fs::resolve_protocol(key));
-        std::stringstream text;
-        text << file.rdbuf();
-        if(std::regex_search(text.str(), declaration))
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-/// The line a failed build of the project's own library adds when the compiler missed a name that an editor script or
-/// the editor's API declares: the game's scripts cannot use them.
-auto make_editor_scripts_hint(asset_manager& am,
-                              const std::string& library,
-                              const std::vector<script_compilation_entry>& errors) -> std::string
-{
-    if(library != "app")
-    {
-        return {};
-    }
-    for(const auto& name : get_unknown_names(errors))
-    {
-        if(declares_script_name(am, PROJECT_EDITOR_SCRIPT_LIBRARY, name) ||
-           declares_script_name(am, EDITOR_SCRIPT_LIBRARY, name))
-        {
-            return fmt::format("The game's scripts cannot use {0}: it belongs to the editor scripts (the scripts in a "
-                               "folder named {1}) or to the editor's API. Move a type the game needs out of the {1} "
-                               "folder, or the code that uses it into one.",
-                               name,
-                               EDITOR_SCRIPT_FOLDER);
-        }
-    }
-    return {};
-}
-
-/// Builds the script library `library` into `build_folder`, then moves it to `output`.
-auto build_script_library_in(asset_manager& am,
-                             const std::string& library,
-                             const fs::path& output,
-                             uint32_t flags,
-                             const fs::path& build_folder) -> bool
-{
-    bool result = true;
-    fs::error_code err;
-    fs::path temp = build_folder;
-
-    dotnet::compiler_params params;
-
-    const auto& protocol = library;
-
-    // Each reference as it is installed: a library with no scripts has no file to reference.
-    for(const auto& reference : script_system::get_library_references(library))
-    {
-        const auto reference_file = fs::resolve_protocol(script_system::get_lib_compiled_key(reference));
-        if(!fs::exists(reference_file, err))
-        {
-            continue;
-        }
-        params.references.emplace_back(reference_file.filename().string());
-        params.references_locations.emplace_back(reference_file.parent_path().string());
-    }
-
-    for(const auto& key : script_system::get_library_scripts(am, library))
-    {
-        params.files.emplace_back(fs::resolve_protocol(key).string());
-    }
-
-    temp /= script_system::get_lib_name(protocol);
-
-    auto temp_xml = temp;
-    temp_xml.replace_extension(".xml");
-
-    std::string str_output = temp.string();
-
-    params.output_name = str_output;
-    params.output_doc_name = temp_xml.string();
-    // Project/app scripts: keep /doc for IntelliSense, skip doc/comment noise and
-    // CS0649 for fields assigned from the inspector/native rather than C#.
-    const bool is_app_scripts = (protocol != "engine");
-    params.suppress_doc_warnings = is_app_scripts;
-    params.suppress_unassigned_field_warnings = is_app_scripts;
-    if(params.files.empty())
-    {
-        script_system::remove_compiled_lib(output);
-        record_script_compilation(protocol, {.succeeded = protocol != "engine"});
-
-        if(protocol == "engine")
-        {
-            APPLOG_ERROR("No scripts to compile for engine");
-            return false;
-        }
-
-        return result;
-    }
-
-    params.debug = flags & script_library::compilation_flags::debug;
-    // The editor finds each script type's source file through the symbols, in release builds too;
-    // deploy leaves them out unless the settings ask for them.
-    params.debug_symbols = true;
-
-    std::string error;
-    // auto cmd = dotnet::create_compile_command_detailed(params);
-    auto cmd = dotnet::create_compile_command_detailed_rsp(params, temp.string() + ".rsp");
-
-    // APPLOG_TRACE("Script Compile : \n {0} {1}", cmd.cmd, cmd.args);
-
-    if(!run_script_compiler(cmd, error))
-    {
-        auto parsed_errors = parse_compilation_errors(error);
-        if(!parsed_errors.empty())
-        {
-            for(const auto& error : parsed_errors)
-            {
-                APPLOG_ERROR_LOC(error.file.c_str(), error.line, "", error.msg);
-            }
-        }
-        else
-        {
-            APPLOG_ERROR("Failed compilation of {0} with error: {1}", output.string(), error);
-        }
-        auto hint = make_editor_scripts_hint(am, library, parsed_errors);
-        if(!hint.empty())
-        {
-            APPLOG_ERROR("{}", hint);
-            parsed_errors.push_back({.msg = std::move(hint)});
-        }
-        record_script_compilation(protocol, {.succeeded = false, .errors = parsed_errors, .files = params.files});
-        result = false;
-    }
-    else
-    {
-        fs::create_directories(output.parent_path(), err);
-
-        if(protocol != "engine")
-        {
-            auto parsed_warnings = parse_compilation_warnings(error);
-            record_script_compilation(protocol, {.succeeded = true, .warnings = parsed_warnings, .files = params.files});
-
-            for(const auto& warning : parsed_warnings)
-            {
-                APPLOG_WARNING_LOC(warning.file.c_str(), warning.line, "", warning.msg);
-            }
-        }
-
-        // dotnet::compile_cmd aot_cmd;
-        // aot_cmd.cmd = "mono";
-        // aot_cmd.args.emplace_back("--aot=full");
-        // aot_cmd.args.emplace_back(temp.string());
-        // error = {};
-        // bool ok = run_process(aot_cmd.cmd, aot_cmd.args, true, error);
-
-        //APPLOG_INFO("Successful compilation of {0}", fs::replace(output, "temp-", "").string());
-
-        // Part of script compilation: rewrite mono-style [InternalCall]
-        // externs with real bodies (coreclr backend; no-op on mono).
-        if(!dotnet::weave_assembly(str_output, params.references_locations))
-        {
-            APPLOG_ERROR("Failed internal call weaving of {0}", output.string());
-            return false;
-        }
-
-        if(!script_system::copy_compiled_lib(temp, output))
-        {
-            APPLOG_ERROR("Could not move the built {0} into place.", output.string());
-            return false;
-        }
-    }
-
-    return result;
-}
-} // namespace
-
-auto build_script_library(asset_manager& am, const std::string& library, const fs::path& output, uint32_t flags)
-    -> bool
-{
-    fs::error_code err;
-    // One folder per build: every editor on the computer builds its libraries under the same temp folder, and two
-    // building the same library name at once would load each other's assembly.
-    const auto build_folder =
-        fs::temp_directory_path(err) / ("unravel-script-build-" + hpp::to_string(generate_uuid()));
-    fs::create_directories(build_folder, err);
-    const bool result = build_script_library_in(am, library, output, flags, build_folder);
-    fs::remove_all(build_folder, err);
-    return result;
-}
-
-template<>
-auto compile<script_library>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
-{
-    return build_script_library(am, fs::extract_protocol(fs::convert_to_protocol(key)).generic_string(), output, flags);
-}
-
-template<>
-auto compile<script>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
-{
-    APP_SCOPE_PERF("Compile Script");
     auto absolute_path = resolve_input_file(key);
 
     fs::error_code er;
@@ -4103,14 +3901,28 @@ auto compile<script>(asset_manager& am, const fs::path& key, const fs::path& out
         return false;
     }
 
-    if(!write_manifest_file<script>(absolute_path, output))
+    if(!write_manifest_file<T>(absolute_path, output))
     {
-        APPLOG_ERROR("Failed to write manifest for compiled script: {0}", output.string());
+        APPLOG_ERROR("Failed to write the manifest of {0}", output.string());
         return false;
     }
 
-
     return true;
+}
+} // namespace
+
+template<>
+auto compile<script>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
+{
+    APP_SCOPE_PERF("Compile Script");
+    return compile_as_copy<script>(key, output);
+}
+
+template<>
+auto compile<plugin_library>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
+{
+    APP_SCOPE_PERF("Compile Library");
+    return compile_as_copy<plugin_library>(key, output);
 }
 
 } // namespace unravel::asset_compiler

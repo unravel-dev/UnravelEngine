@@ -34,6 +34,7 @@ class foliage_store;
 struct audio_clip;
 struct video_clip;
 struct script;
+struct plugin_library;
 struct font;
 struct ui_tree;
 struct style_sheet;
@@ -212,6 +213,13 @@ inline auto get_suported_formats<unravel::script>() -> const std::vector<std::st
 }
 
 template<>
+inline auto get_suported_formats<unravel::plugin_library>() -> const std::vector<std::string>&
+{
+    static std::vector<std::string> formats = {".dll", ".so", ".dylib"};
+    return formats;
+}
+
+template<>
 inline auto get_suported_formats<unravel::ui_tree>() -> const std::vector<std::string>&
 {
     static std::vector<std::string> formats = {".rhtml"};
@@ -243,6 +251,7 @@ inline auto get_all_formats() -> const std::vector<std::vector<std::string>>&
                                                                 ex::get_suported_formats<unravel::foliage_store>(),
                                                                 ex::get_suported_formats<unravel::destructible>(),
                                                                 ex::get_suported_formats<unravel::script>(),
+                                                                ex::get_suported_formats<unravel::plugin_library>(),
                                                                 ex::get_suported_formats<unravel::ui_tree>(),
                                                                 ex::get_suported_formats<unravel::style_sheet>()};
 
@@ -936,6 +945,11 @@ inline auto get_type(const std::string& ex, bool is_directory = false) -> const 
         static const std::string result = "Script";
         return result;
     }
+    if(is_format<unravel::plugin_library>(ex))
+    {
+        static const std::string result = "Library";
+        return result;
+    }
     if(is_format<unravel::font>(ex))
     {
         static const std::string result = "Font";
@@ -1045,6 +1059,10 @@ inline auto is_binary(const std::string& ex) -> bool
         // .cs script files are text-based
         return false;
     }
+    if(is_format<unravel::plugin_library>(ex))
+    {
+        return true;
+    }
     if(is_format<unravel::font>(ex))
     {
         // Font files (.ttf, .otf) are binary
@@ -1141,6 +1159,11 @@ inline auto get_type() -> const std::string&
     if constexpr(std::is_same_v<T, unravel::script>)
     {
         static const std::string result = "Script";
+        return result;
+    }
+    if constexpr(std::is_same_v<T, unravel::plugin_library>)
+    {
+        static const std::string result = "Library";
         return result;
     }
     if constexpr(std::is_same_v<T, unravel::script_library>)

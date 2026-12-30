@@ -23,7 +23,8 @@ auto get_asset_icon_for_extension(const std::string& extension) -> const char*
                        prefab,
                        animation_clip,
                        animation_controller,
-                       font>(
+                       font,
+                       plugin_library>(
         [&](auto tag)
         {
             using asset_t = typename std::decay_t<decltype(tag)>::type;

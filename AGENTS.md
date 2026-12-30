@@ -86,8 +86,8 @@ where each kind of knowledge goes: `.agents/README.md`.
 - Fix a missing operator or a wrong contract on the type or in the library, not around it
   at each call site. Fix a lifetime by sharing ownership, not by copying.
 - Comments say what the code does and why, now: no history, no audit references, no
-  measurements from past sessions, no other engine's names. Nothing that changes behavior
-  goes into a comment.
+  measurements from past sessions, no other engine's names, no general knowledge about a
+  platform or a file type. Nothing that changes behavior goes into a comment.
 - File formats use real directives and plain lists, not rule languages.
 - Doxygen comments on public classes and functions.
 

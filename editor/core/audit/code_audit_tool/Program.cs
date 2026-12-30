@@ -4,8 +4,8 @@ using System.Text.Json;
 namespace Unravel.CodeAudit
 {
     /// <summary>
-    /// Reads a compiled script library and writes what its update methods reach, as JSON:
-    /// <c>Unravel.CodeAudit --assembly app.dll [--references folder]... --out result.json</c>.
+    /// Reads compiled script libraries and writes what their update methods reach, as JSON:
+    /// <c>Unravel.CodeAudit --assembly app.dll... [--references folder]... --out result.json</c>.
     /// Exit code 0 when the result was written, 2 for wrong arguments, 3 when the assembly could not be read.
     /// </summary>
     public static class Program
@@ -15,7 +15,7 @@ namespace Unravel.CodeAudit
 
         public static int Main(string[] args)
         {
-            string assembly = null;
+            var assemblies = new List<string>();
             string output = null;
             var references = new List<string>();
             for (int i = 0; i < args.Length; i++)
@@ -24,7 +24,7 @@ namespace Unravel.CodeAudit
                 switch (args[i])
                 {
                     case "--assembly" when hasValue:
-                        assembly = args[++i];
+                        assemblies.Add(args[++i]);
                         break;
                     case "--references" when hasValue:
                         references.Add(args[++i]);
@@ -37,16 +37,16 @@ namespace Unravel.CodeAudit
                         return 2;
                 }
             }
-            if (string.IsNullOrEmpty(assembly) || string.IsNullOrEmpty(output))
+            if (assemblies.Count == 0 || string.IsNullOrEmpty(output))
             {
-                Console.Error.WriteLine("Usage: Unravel.CodeAudit --assembly <dll> [--references <folder>]... --out <json>");
+                Console.Error.WriteLine("Usage: Unravel.CodeAudit --assembly <dll>... [--references <folder>]... --out <json>");
                 return 2;
             }
 
             AnalysisResult result;
             try
             {
-                result = CodeAnalyzer.Analyze(assembly, references);
+                result = CodeAnalyzer.Analyze(assemblies, references);
             }
             catch (Exception ex)
             {

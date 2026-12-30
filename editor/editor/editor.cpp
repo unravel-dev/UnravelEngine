@@ -6,6 +6,7 @@
 #include <engine/loading_screen.h>
 #include <engine/rendering/renderer.h>
 #include <engine/scripting/ecs/systems/script_system.h>
+#include <packages/package_libraries.h>
 #include <simulation/simulation.h>
 #include <version/version.h>
 
@@ -93,7 +94,7 @@ auto editor::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     }
 
     // The engine's first script build runs while its systems initialize.
-    script_system::set_library_builder(&asset_compiler::build_script_library);
+    script_system::set_library_builder(&packages::build_script_library);
     asset_compiler::register_editor_script_libraries();
 
     fs::path binary_path = fs::resolve_protocol("binary:/");

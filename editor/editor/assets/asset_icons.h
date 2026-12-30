@@ -69,6 +69,10 @@ auto get_asset_icon() -> const char*
     {
         return ICON_MDI_FORMAT_FONT;
     }
+    else if constexpr(std::is_same_v<T, plugin_library>)
+    {
+        return ICON_MDI_PUZZLE;
+    }
     else if constexpr(std::is_same_v<T, style_sheet>)
     {
         return ICON_MDI_LANGUAGE_CSS3;

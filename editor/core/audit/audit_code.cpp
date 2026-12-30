@@ -163,13 +163,18 @@ auto run_code_analysis(const code_tool_paths& paths, const std::function<bool()>
                                    paths.tool.generic_string());
         return result;
     }
-    if(!fs::exists(paths.assembly, ec))
+    if(paths.assemblies.empty() || !fs::exists(paths.assemblies.front(), ec))
     {
         result.error = "The project's scripts have no compiled library yet.";
         return result;
     }
     const auto output = fs::temp_directory_path(ec) / ("unravel-code-audit-" + hpp::to_string(generate_uuid()) + ".json");
-    std::vector<std::string> args{paths.dotnet, "exec", fs::to_utf8_string(paths.tool), "--assembly", fs::to_utf8_string(paths.assembly)};
+    std::vector<std::string> args{paths.dotnet, "exec", fs::to_utf8_string(paths.tool)};
+    for(const auto& assembly : paths.assemblies)
+    {
+        args.emplace_back("--assembly");
+        args.push_back(fs::to_utf8_string(assembly));
+    }
     for(const auto& folder : paths.reference_folders)
     {
         args.emplace_back("--references");

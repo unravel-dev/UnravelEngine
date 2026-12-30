@@ -365,6 +365,41 @@ auto has_issue_for(const std::vector<audit::issue>& issues, const std::string& r
     return find_issue_for(issues, rule, key, profile) != nullptr;
 }
 
+auto make_library(const std::string& key, unravel::asset_compiler::library_kind kind) -> audit::asset_record
+{
+    audit::asset_record asset;
+    asset.key = key;
+    asset.facts.library = kind;
+    return asset;
+}
+
+void test_native_library_rule()
+{
+    using unravel::asset_compiler::library_kind;
+    const std::string solver = "app:/data/Plugins/Android/libsolver.so";
+    audit::input in;
+    in.scripts_compiled = true;
+    in.assets = {make_library("app:/data/Plugins/solver.dll", library_kind::windows),
+                 make_library("app:/data/Plugins/libsolver.so", library_kind::linux_desktop),
+                 make_library("app:/data/Plugins/libsolver.dylib", library_kind::macos),
+                 make_library(solver, library_kind::android),
+                 make_library("app:/data/Plugins/Shared.dll", library_kind::dotnet),
+                 make_library("app:/data/Editor/tool.dll", library_kind::windows)};
+    in.profiles = {make_profile("Desktop", target_platform::desktop, {}),
+                   make_profile("Android", target_platform::android, {}),
+                   make_profile("Web", target_platform::web, {})};
+    const auto complete = check_with(in, &audit::detail::check_scripts);
+    check(count_rule(complete, audit::rules::NATIVE_LIBRARY_MISSING) == 1 &&
+              has_issue_for(complete, audit::rules::NATIVE_LIBRARY_MISSING, solver, "Web"),
+          "a native library with a file for each platform is missing in the browser alone, and .NET libraries and those of "
+          "editor scripts are not looked at");
+    in.assets.erase(in.assets.begin() + 3);
+    const auto issues = check_with(in, &audit::detail::check_scripts);
+    check(count_rule(issues, audit::rules::NATIVE_LIBRARY_MISSING) == 2 &&
+              has_issue_for(issues, audit::rules::NATIVE_LIBRARY_MISSING, "app:/data/Plugins/libsolver.dylib", "Android"),
+          "without its Android file it is reported for the Android profile");
+}
+
 void test_video_rules()
 {
     using unravel::video_chroma;
@@ -2624,6 +2659,23 @@ auto count_findings(const audit::code_analysis& code, const std::string& rule) -
                                                   }));
 }
 
+constexpr const char* AUDIT_PART_SOURCE = R"(
+public class AuditPart : Unravel.Core.ScriptComponent
+{
+    public int count;
+    public override void OnUpdate() { count++; }
+    public static float[] MakeValues(int size) { return new float[size]; }
+}
+)";
+
+constexpr const char* AUDIT_PART_USER_SOURCE = R"(
+public class AuditPartUser : Unravel.Core.ScriptComponent
+{
+    public float total;
+    public override void OnUpdate() { total += AuditPart.MakeValues(4)[0]; }
+}
+)";
+
 void test_code_tool(const fs::path& folder)
 {
     const auto tool = fs::resolve_protocol("binary:/code_audit/Unravel.CodeAudit.dll");
@@ -2641,9 +2693,12 @@ void test_code_tool(const fs::path& folder)
     const auto source = folder / "AuditProbe.cs";
     std::ofstream(source, std::ios::binary) << AUDIT_PROBE_SOURCE;
 
+    const auto part_source = folder / "AuditPart.cs";
+    std::ofstream(part_source, std::ios::binary) << AUDIT_PART_SOURCE;
+    const auto user_source = folder / "AuditPartUser.cs";
+    std::ofstream(user_source, std::ios::binary) << AUDIT_PART_USER_SOURCE;
+
     dotnet::compiler_params params;
-    params.files = {source.string()};
-    params.output_name = (folder / "audit-probe.dll").string();
     params.references = {engine_library.filename().string()};
     params.references_locations = {engine_library.parent_path().string()};
     // The runner does not start the script bridge, which names the framework's reference assemblies to the
@@ -2660,20 +2715,30 @@ void test_code_tool(const fs::path& folder)
     params.debug = true;
     params.debug_symbols = true;
     // The compiler alone: dotnet::compile also weaves the library, which needs the script bridge running.
-    const auto command = dotnet::create_compile_command_detailed_rsp(params, (folder / "audit-probe.rsp").string());
-    std::vector<std::string> arguments{fs::to_utf8_string(fs::path(command.cmd))};
-    for(const auto& argument : command.args)
+    const auto compile = [&](const fs::path& file, const std::string& name)
     {
-        arguments.push_back(fs::to_utf8_string(fs::path(argument)));
-    }
-    const auto compiled = subprocess::call(arguments);
-    require(compiled.retcode == 0 && fs::exists(params.output_name, ec),
-            "the probe script compiles against the engine's library: " + compiled.out_output);
+        params.files = {file.string()};
+        params.output_name = (folder / (name + ".dll")).string();
+        const auto command = dotnet::create_compile_command_detailed_rsp(params, (folder / (name + ".rsp")).string());
+        std::vector<std::string> arguments{fs::to_utf8_string(fs::path(command.cmd))};
+        for(const auto& argument : command.args)
+        {
+            arguments.push_back(fs::to_utf8_string(fs::path(argument)));
+        }
+        const auto compiled = subprocess::call(arguments);
+        require(compiled.retcode == 0 && fs::exists(params.output_name, ec),
+                "the script " + name + " compiles against the engine's library: " + compiled.out_output);
+        return fs::path(params.output_name);
+    };
+    const auto probe_library = compile(source, "audit-probe");
+    const auto part_library = compile(part_source, "audit-part");
+    params.references.push_back(part_library.string());
+    const auto part_user_library = compile(user_source, "audit-part-user");
 
     audit::code_tool_paths paths;
     paths.dotnet = dotnet::create_compile_command_detailed(dotnet::compiler_params{}).cmd;
     paths.tool = tool;
-    paths.assembly = params.output_name;
+    paths.assemblies = {probe_library};
     paths.reference_folders = {engine_library.parent_path()};
     for(const auto& entry : fs::directory_iterator(fs::resolve_protocol("binary:/clrpp/ref"), ec))
     {
@@ -2683,6 +2748,12 @@ void test_code_tool(const fs::path& folder)
     const auto code = audit::run_code_analysis(paths, {});
     require(code.ran, "the analysis runs: " + code.error);
     check_eq(code.entry_points.size(), 7, "the six update methods and the coroutine are entry points");
+    auto with_part = paths;
+    with_part.assemblies = {part_user_library, part_library};
+    const auto part_code = audit::run_code_analysis(with_part, {});
+    check_eq(part_code.entry_points.size(), 2, "the update methods of the library and of its part are entry points");
+    check(has_finding(part_code, audit::rules::CODE_ARRAY, "AuditPart.MakeValues", "Single[]"),
+          "a call into a part of the library is followed");
 
     const std::string probe = "AuditProbe.OnUpdate";
     check_eq(count_findings(code, audit::rules::CODE_FIND_ENTITY), 1, "the entity search is found");
@@ -2876,6 +2947,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_render_texture_rules());
         RUN_CASE(test_facts_without_import_settings(temp / "facts"));
         RUN_CASE(test_video_rules());
+        RUN_CASE(test_native_library_rule());
         RUN_CASE(test_destructible_facts(temp / "destructible"));
         RUN_CASE(test_destructible_piece_rule());
         RUN_CASE(test_destructible_open_mesh_rule());

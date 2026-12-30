@@ -6,6 +6,7 @@
 
 #include <asset_compiler/asset_manifest.h>
 #include <asset_compiler/audio_compression.h>
+#include <asset_compiler/project_libraries.h>
 #include <asset_compiler/texture_target.h>
 #include <editor/assets/asset_actions.h>
 #include <editor/assets/asset_watcher.h>
@@ -1280,14 +1281,19 @@ void editor_actions::generate_script_workspace()
 
     auto source_path = fs::resolve_protocol("app:/data");
 
-    auto engine_dep = fs::resolve_protocol(script_system::get_lib_compiled_key("engine"));
+    std::vector<fs::path> references{fs::resolve_protocol(script_system::get_lib_compiled_key("engine"))};
+    const auto database = engine::context().get_cached<asset_manager>().get_database_snapshot("app:/", &asset_compiler::is_library_key);
+    const auto libraries = asset_compiler::list_project_libraries(fs::resolve_protocol("app:/"), database);
+    // The project file covers the editor scripts too, which use the game's libraries and their own.
+    const auto library_files = asset_compiler::get_library_references(libraries, true);
+    references.insert(references.end(), library_files.begin(), library_files.end());
 
     auto output_path = fs::resolve_protocol("app:/");
 
 #if DOTNETPP_BACKEND_MONO
-    (void)generate_csproj_legacy(source_path, {engine_dep}, output_path, project_name);
+    (void)generate_csproj_legacy(source_path, references, output_path, project_name);
 #else
-    (void)generate_csproj(source_path, {engine_dep}, output_path, project_name);
+    (void)generate_csproj(source_path, references, output_path, project_name);
 #endif
 }
 

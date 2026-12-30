@@ -502,6 +502,13 @@ public:
     auto get_database_snapshot(const std::string& group) const -> asset_database::database_t;
 
     /**
+     * @brief The same for the assets whose location @p is_wanted takes, which costs no copy of the others.
+     * @param is_wanted Called under the database lock for every asset of the protocol.
+     */
+    auto get_database_snapshot(const std::string& group, const std::function<bool(const std::string& location)>& is_wanted) const
+        -> asset_database::database_t;
+
+    /**
      * @brief Evicts full-loaded assets not accessed within the given duration.
      * Demotes them back to deferred state so they can be re-loaded on next access.
      * @param group The group to evict assets from.

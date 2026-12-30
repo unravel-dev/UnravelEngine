@@ -4,26 +4,33 @@
 #include <array>
 #include <cctype>
 #include <cstddef>
+#include <utility>
 
 namespace unravel::asset_compiler
 {
-namespace script_source_types_detail
-{
-constexpr size_t RAW_STRING_QUOTES = 3;
-
-auto is_word_char(char c) -> bool
+auto is_script_word_char(char c) -> bool
 {
     const auto byte = static_cast<unsigned char>(c);
     // A byte of a multi-byte character belongs to an identifier: C# allows letters of every script in one.
     return std::isalnum(byte) != 0 || c == '_' || byte >= 128;
 }
 
+auto skip_byte_order_mark(hpp::string_view source) -> hpp::string_view
+{
+    static constexpr hpp::string_view MARK = "\xEF\xBB\xBF";
+    return source.substr(0, MARK.size()) == MARK ? source.substr(MARK.size()) : source;
+}
+
+namespace script_source_types_detail
+{
+constexpr size_t RAW_STRING_QUOTES = 3;
+
 /// Splits a source into words and the punctuation the declarations are read by, without comments, literals and
 /// preprocessor lines.
 class token_reader
 {
 public:
-    explicit token_reader(hpp::string_view source) : source_(source)
+    explicit token_reader(hpp::string_view source) : source_(skip_byte_order_mark(source))
     {
     }
 
@@ -132,7 +139,7 @@ private:
     auto read_token() -> std::string
     {
         const auto begin = position_;
-        while(position_ < source_.size() && is_word_char(source_[position_]))
+        while(position_ < source_.size() && is_script_word_char(source_[position_]))
         {
             ++position_;
         }
@@ -156,54 +163,145 @@ auto is_type_keyword(const std::string& token) -> bool
                        });
 }
 
+/// Counts the type parameters of a "<...>" list while its tokens go by.
+class type_parameter_counter
+{
+public:
+    /// @return False when the token does not belong to the list: it did not open yet and does not now, or it is closed.
+    auto add(const std::string& token) -> bool
+    {
+        if(is_closed_ || (depth_ == 0 && token != "<"))
+        {
+            return false;
+        }
+        const bool opens = token == "<" || token == "(" || token == "[";
+        const bool closes = token == ">" || token == ")" || token == "]";
+        count_ += (depth_ == 0 || (depth_ == 1 && token == ",")) ? 1 : 0;
+        depth_ += opens ? 1 : closes ? -1 : 0;
+        is_closed_ = depth_ == 0;
+        return true;
+    }
+
+    auto get_count() const -> int
+    {
+        return count_;
+    }
+
+private:
+    int count_{};
+    int depth_{};
+    bool is_closed_{};
+};
+
 /// The declarations seen while the tokens go by.
 class declaration_reader
 {
 public:
     void add(const std::string& token)
     {
+        if(has_type_)
+        {
+            if(type_parameters_.add(token))
+            {
+                return;
+            }
+            finish_type();
+        }
         if(token == "{")
         {
-            // A block opened by "namespace X" holds declarations as the file itself does; any other hides them.
-            scopes_.push_back(is_namespace_next_);
-            is_namespace_next_ = false;
+            open_block();
         }
         else if(token == "}")
         {
-            if(!scopes_.empty())
-            {
-                scopes_.pop_back();
-            }
+            close_block();
         }
-        else if(is_outside_types())
+        else if(hidden_depth_ == 0)
         {
             add_outside_types(token);
         }
         previous_ = token;
     }
 
-    auto take_types() -> std::vector<std::string>
+    auto take_types() -> std::vector<declared_script_type>
     {
+        if(has_type_)
+        {
+            finish_type();
+        }
         return std::move(types_);
     }
 
 private:
-    auto is_outside_types() const -> bool
+    auto get_namespace() const -> const std::string&
     {
-        return std::all_of(scopes_.begin(),
-                           scopes_.end(),
-                           [](bool is_namespace)
-                           {
-                               return is_namespace;
-                           });
+        return namespaces_.empty() ? file_namespace_ : namespaces_.back();
+    }
+
+    /// The full name of what is declared as `name` where the reader is.
+    auto qualify(const std::string& name) const -> std::string
+    {
+        const auto& outer = get_namespace();
+        return outer.empty() ? name : outer + "." + name;
+    }
+
+    /// The full name of the namespace whose declaration was just read.
+    auto take_declared_namespace() -> std::string
+    {
+        is_namespace_next_ = false;
+        return qualify(std::exchange(declared_namespace_, {}));
+    }
+
+    void open_block()
+    {
+        if(is_namespace_next_)
+        {
+            namespaces_.push_back(take_declared_namespace());
+        }
+        else
+        {
+            ++hidden_depth_;
+        }
+        forget_modifiers();
+    }
+
+    void close_block()
+    {
+        if(hidden_depth_ > 0)
+        {
+            --hidden_depth_;
+        }
+        else if(!namespaces_.empty())
+        {
+            namespaces_.pop_back();
+        }
+        forget_modifiers();
+    }
+
+    void forget_modifiers()
+    {
+        is_partial_ = false;
+        is_file_local_ = false;
     }
 
     void add_outside_types(const std::string& token)
     {
         if(token == ";")
         {
-            is_namespace_next_ = false;
+            if(is_namespace_next_)
+            {
+                file_namespace_ = take_declared_namespace();
+            }
             is_delegate_ = false;
+            forget_modifiers();
+        }
+        else if(token == "]")
+        {
+            // The end of an attribute: the modifiers come after it.
+            forget_modifiers();
+        }
+        else if(is_namespace_next_)
+        {
+            declared_namespace_ += token;
         }
         else if(token == "namespace")
         {
@@ -212,51 +310,98 @@ private:
         else if(token == "delegate")
         {
             is_delegate_ = true;
+            type_.clear();
+            type_parameters_ = {};
         }
         else if(is_delegate_)
         {
-            // A delegate's name is the last word before its parameters, or before its type parameters.
             add_delegate_token(token);
         }
-        else if(is_type_keyword(previous_) && is_word_char(token.front()) && token != "where" && !is_type_keyword(token))
+        else if(is_type_keyword(previous_) && is_script_word_char(token.front()) && token != "where" && !is_type_keyword(token))
         {
-            add_type(token);
+            has_type_ = true;
+            type_ = token;
+            type_parameters_ = {};
+        }
+        else
+        {
+            is_partial_ = is_partial_ || token == "partial";
+            is_file_local_ = is_file_local_ || token == "file";
         }
     }
 
+    /// A delegate's name is the last word before its parameters, or before its type parameters.
     void add_delegate_token(const std::string& token)
     {
-        if(token == "(")
+        if(type_parameters_.add(token))
         {
-            add_type(delegate_name_);
+            return;
+        }
+        if(token == "(" && return_tuple_depth_ == 0 && !type_.empty())
+        {
+            finish_type();
             is_delegate_ = false;
         }
-        else if(is_word_char(token.front()) && type_parameter_depth_ == 0)
+        else if(token == "(" || token == ")")
         {
-            delegate_name_ = token;
+            return_tuple_depth_ += token == "(" ? 1 : -1;
         }
-        type_parameter_depth_ += token == "<" ? 1 : token == ">" ? -1 : 0;
+        else if(return_tuple_depth_ == 0 && is_script_word_char(token.front()))
+        {
+            type_ = token;
+            type_parameters_ = {};
+        }
     }
 
-    void add_type(const std::string& name)
+    /// Adds the type whose name and type parameters were read.
+    void finish_type()
     {
-        if(!name.empty() && std::find_if(types_.begin(), types_.end(), [&](const auto& type) { return type == name; }) == types_.end())
+        has_type_ = false;
+        declared_script_type type;
+        type.name = std::move(type_);
+        type.full_name = qualify(type.name);
+        if(type_parameters_.get_count() > 0)
         {
-            types_.push_back(name);
+            type.full_name += "`" + std::to_string(type_parameters_.get_count());
         }
+        type.is_partial = is_partial_;
+        type_.clear();
+        const bool is_known = std::any_of(types_.begin(),
+                                          types_.end(),
+                                          [&](const declared_script_type& known)
+                                          {
+                                              return known.full_name == type.full_name;
+                                          });
+        if(!is_file_local_ && !is_known)
+        {
+            types_.push_back(std::move(type));
+        }
+        forget_modifiers();
     }
 
-    std::vector<std::string> types_;
-    std::vector<bool> scopes_;
+    std::vector<declared_script_type> types_;
+    /// The full names of the open namespace blocks.
+    std::vector<std::string> namespaces_;
+    /// How many other blocks are open in them: what they hold is not declared outside types.
+    int hidden_depth_{};
     std::string previous_;
-    std::string delegate_name_;
-    int type_parameter_depth_{};
+    /// The namespace of a "namespace X;" line.
+    std::string file_namespace_;
+    /// The name after the "namespace" being read.
+    std::string declared_namespace_;
+    /// The type being read: its name, then its type parameters.
+    std::string type_;
+    type_parameter_counter type_parameters_;
+    int return_tuple_depth_{};
+    bool has_type_{};
     bool is_namespace_next_{};
     bool is_delegate_{};
+    bool is_partial_{};
+    bool is_file_local_{};
 };
 } // namespace script_source_types_detail
 
-auto get_declared_script_types(hpp::string_view source) -> std::vector<std::string>
+auto get_declared_script_types(hpp::string_view source) -> std::vector<declared_script_type>
 {
     script_source_types_detail::token_reader tokens(source);
     script_source_types_detail::declaration_reader declarations;
@@ -265,5 +410,19 @@ auto get_declared_script_types(hpp::string_view source) -> std::vector<std::stri
         declarations.add(token);
     }
     return declarations.take_types();
+}
+
+auto get_script_words(hpp::string_view source) -> std::unordered_set<std::string>
+{
+    std::unordered_set<std::string> words;
+    script_source_types_detail::token_reader tokens(source);
+    for(auto token = tokens.next(); !token.empty(); token = tokens.next())
+    {
+        if(is_script_word_char(token.front()))
+        {
+            words.insert(std::move(token));
+        }
+    }
+    return words;
 }
 } // namespace unravel::asset_compiler

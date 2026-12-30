@@ -713,6 +713,18 @@ auto load_from_file<script>(tpp::thread_pool& pool, asset_handle<script>& output
 }
 
 template<>
+auto load_from_file<plugin_library>(tpp::thread_pool& pool, asset_handle<plugin_library>& output,
+                                    const std::string& key, load_mode mode) -> bool
+{
+    return detail::schedule_load<plugin_library>(pool, output, key, {}, source_fallback::none,
+        [](const std::string& /*path*/)
+        {
+            // The scripting runtime loads the library from its own folder (script_system::get_plugin_folder).
+            return std::make_shared<plugin_library>();
+        }, mode);
+}
+
+template<>
 auto load_from_file<ui_tree>(tpp::thread_pool& pool, asset_handle<ui_tree>& output,
                               const std::string& key, load_mode mode) -> bool
 {

@@ -34,6 +34,7 @@ struct animation_controller;
 struct audio_clip;
 struct video_clip;
 struct script;
+struct plugin_library;
 struct font;
 struct ui_tree;
 struct style_sheet;

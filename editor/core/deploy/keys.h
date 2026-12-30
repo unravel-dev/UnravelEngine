@@ -41,6 +41,12 @@ auto is_asset_key(const std::string& key) -> bool
     return ex::is_format<T>(fs::path(key).extension().generic_string());
 }
 
+/// Whether the asset at `key` is code, a script or a library: the game gets it through its script library, not as an asset.
+inline auto is_code_asset_key(const std::string& key) -> bool
+{
+    return is_asset_key<script>(key) || is_asset_key<plugin_library>(key);
+}
+
 /// Whether the asset at `key` is a texture that holds an image: a texture other than a Render Texture, whose
 /// description holds none to cook.
 inline auto is_image_texture_key(const std::string& key) -> bool

@@ -107,6 +107,9 @@ auto find_reference_folders() -> std::vector<fs::path>
 {
     std::vector<fs::path> folders;
     folders.push_back(fs::resolve_protocol(script_system::get_lib_compiled_key("engine")).parent_path());
+    // The .NET libraries among the project's assets.
+    folders.push_back(script_system::get_plugin_folder(
+        fs::resolve_protocol(script_system::get_lib_compiled_key(deployment::CONTENT_PROTOCOL))));
     fs::error_code ec;
     for(const auto& entry : fs::directory_iterator(fs::resolve_protocol(AUDIT_REFERENCE_ASSEMBLIES), ec))
     {
@@ -124,7 +127,8 @@ auto make_code_tool_paths(const fs::path& project_root) -> audit::code_tool_path
     // The dotnet host the script compiler runs on; the compile command names it first.
     paths.dotnet = fs::to_utf8_string(fs::path(dotnet::create_compile_command_detailed(dotnet::compiler_params{}).cmd));
     paths.tool = fs::resolve_protocol(AUDIT_CODE_TOOL);
-    paths.assembly = fs::resolve_protocol(script_system::get_lib_compiled_key(deployment::CONTENT_PROTOCOL));
+    paths.assemblies = script_system::get_library_files(
+        fs::resolve_protocol(script_system::get_lib_compiled_key(deployment::CONTENT_PROTOCOL)));
     paths.reference_folders = find_reference_folders();
     paths.project_root = project_root;
     return paths;

@@ -161,6 +161,12 @@ auto asset_manager::init(rtti::context& ctx) -> bool
         storage.load_from_instance = asset_reader::load_from_instance<script>;
     }
 
+    {
+        auto& storage = add_storage<plugin_library>();
+        storage.load_from_file = asset_reader::load_from_file<plugin_library>;
+        storage.load_from_instance = asset_reader::load_from_instance<plugin_library>;
+    }
+
     return true;
 }
 
@@ -232,6 +238,28 @@ auto asset_manager::get_database_snapshot(const std::string& group) const -> ass
     const auto protocol = fs::extract_protocol(fs::path(group));
     const auto it = databases_.find(protocol.generic_string());
     return it == databases_.end() ? asset_database::database_t{} : it->second.get_database();
+}
+
+auto asset_manager::get_database_snapshot(const std::string& group,
+                                          const std::function<bool(const std::string& location)>& is_wanted) const
+    -> asset_database::database_t
+{
+    asset_database::database_t taken;
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    const auto protocol = fs::extract_protocol(fs::path(group));
+    const auto it = databases_.find(protocol.generic_string());
+    if(it == databases_.end())
+    {
+        return taken;
+    }
+    for(const auto& entry : it->second.get_database())
+    {
+        if(is_wanted(entry.second.location))
+        {
+            taken.insert(entry);
+        }
+    }
+    return taken;
 }
 
 auto asset_manager::get_database(const std::string& key) -> asset_database&

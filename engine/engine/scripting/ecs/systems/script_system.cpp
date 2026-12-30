@@ -29,12 +29,14 @@
 
 
 #include <core/base/platform/config.hpp>
+#include <filesystem/mirror.h>
 #include <filesystem/filesystem.h>
 #include <hpp/optional.hpp>
 #include <hpp/string_view.hpp>
 #include <logging/logging.h>
 #include <seq/seq.h>
 #include <simulation/simulation.h>
+#include <uuid/generate_uuid.h>
 
 #include <algorithm>
 #include <array>
@@ -94,6 +96,53 @@ struct library_registry
         {.name = "app", .protocol = "app", .references = {"engine"}},
     };
 };
+
+/// Moves the libraries a build put beside the script library at @p from to the one at @p to, in place of those it has. A
+/// build without any leaves an empty folder, and one that brought none at all leaves those of @p to as they are.
+void install_plugins(const fs::path& from, const fs::path& to)
+{
+    const auto brought = script_system::get_plugin_folder(from);
+    fs::error_code ec;
+    if(!fs::exists(brought, ec))
+    {
+        return;
+    }
+    fs::mirror_stats stats;
+    if(!fs::mirror_directory(brought, script_system::get_plugin_folder(to), {}, stats, ec))
+    {
+        APPLOG_ERROR("The libraries the scripts use could not be updated: {}. When the program has one loaded, restart it.",
+                     ec.message());
+        return;
+    }
+    fs::remove_all(brought, ec);
+}
+
+/// Loads the .NET libraries of the script library at @p lib into @p domain, before its scripts: another domain whose
+/// scripts use one then shares it. One that does not load is reported, and the scripts load all the same.
+void load_plugins(const dotnet::domain& domain, const fs::path& lib)
+{
+    std::vector<fs::path> files;
+    fs::error_code ec;
+    for(const auto& entry : fs::directory_iterator(script_system::get_plugin_folder(lib), ec))
+    {
+        if(entry.is_regular_file(ec) && script_system::is_plugin_file(lib, entry.path()))
+        {
+            files.push_back(entry.path());
+        }
+    }
+    std::sort(files.begin(), files.end());
+    for(const auto& file : files)
+    {
+        try
+        {
+            (void)domain.get_assembly(file.string());
+        }
+        catch(const dotnet::exception& e)
+        {
+            APPLOG_ERROR("The library {} could not be loaded: {}", file.filename().string(), e.what());
+        }
+    }
+}
 
 /// Whether loading a build of @p library reloads the scenes: the engine's and the game's libraries, which this system
 /// loads itself. Whoever registers another library (register_library) loads it.
@@ -199,13 +248,30 @@ void record_library_build(const std::string& protocol,
     build.is_built = is_built;
 }
 
-/// A digest of the library's script sources as they are on disk, their paths and write times; it
+/// The keys of what a build of the library reads: its scripts, and the .NET and native libraries they can use, which for
+/// a protocol's other library are those of the protocol's own library too.
+auto list_build_inputs(asset_manager& am, const std::string& library) -> std::vector<std::string>
+{
+    auto keys = script_system::get_library_scripts(am, library);
+    const auto protocol = script_system::get_library_protocol(library);
+    for(const auto& asset : am.get_assets<plugin_library>(protocol))
+    {
+        const auto owner = script_system::get_script_library(asset.id());
+        if(owner == library || owner == protocol)
+        {
+            keys.push_back(asset.id());
+        }
+    }
+    return keys;
+}
+
+/// A digest of the library's build inputs as they are on disk, their paths and write times; it
 /// does not depend on the order the asset manager lists them in.
 auto get_sources_stamp(asset_manager& am, const std::string& library) -> uint64_t
 {
     constexpr uint64_t mix = 0x9E3779B97F4A7C15ull;
     uint64_t stamp = 0;
-    for(const auto& key : script_system::get_library_scripts(am, library))
+    for(const auto& key : list_build_inputs(am, library))
     {
         const auto path = fs::resolve_protocol(key);
         fs::error_code ec;
@@ -270,6 +336,66 @@ auto get_lib_companion_files(const fs::path& lib) -> std::array<fs::path, 3>
     auto xml = lib;
     xml.replace_extension(".xml");
     return {pdb, mdb, xml};
+}
+
+/// The end of a script library's file name, after the library's name.
+constexpr const char* LIBRARY_FILE_SUFFIX = "-script.dll";
+
+void remove_library_file(const fs::path& file)
+{
+    fs::error_code er;
+    fs::remove(file, er);
+    for(const auto& companion : get_lib_companion_files(file))
+    {
+        fs::remove(companion, er);
+    }
+}
+
+struct library_file_copy
+{
+    fs::path from;
+    fs::path to;
+};
+
+/// Copies library files as one: when a copy fails, the destinations get back what they held.
+auto copy_library_files(const std::vector<library_file_copy>& copies) -> bool
+{
+    fs::error_code er;
+    const auto backup = fs::temp_directory_path(er) / ("unravel-script-install-" + hpp::to_string(generate_uuid()));
+    fs::create_directories(backup, er);
+    bool is_copied = std::all_of(copies.begin(),
+                                 copies.end(),
+                                 [&](const library_file_copy& copy)
+                                 {
+                                     return !fs::exists(copy.to, er) ||
+                                            script_system::copy_library_file(copy.to, backup / copy.to.filename());
+                                 });
+    for(size_t index = 0; is_copied && index < copies.size(); ++index)
+    {
+        is_copied = script_system::copy_library_file(copies[index].from, copies[index].to);
+        // The file that failed may hold a part of the new one.
+        for(size_t touched = 0; !is_copied && touched <= index; ++touched)
+        {
+            const auto& to = copies[touched].to;
+            if(!script_system::copy_library_file(backup / to.filename(), to))
+            {
+                remove_library_file(to);
+            }
+        }
+    }
+    fs::remove_all(backup, er);
+    return is_copied;
+}
+
+/// What the file names of the parts of the library at @p lib start with ("app." for app-script.dll).
+auto get_part_file_prefix(const fs::path& lib) -> std::string
+{
+    auto name = lib.filename().string();
+    if(hpp::string_view(name).ends_with(LIBRARY_FILE_SUFFIX))
+    {
+        name.resize(name.size() - std::strlen(LIBRARY_FILE_SUFFIX));
+    }
+    return name + ".";
 }
 
 std::atomic_bool debug_mode{true};
@@ -411,15 +537,14 @@ void script_system::log_script_exception(const dotnet::exception& e,
     log_exception(e, context, loc);
 }
 
-auto script_system::copy_compiled_lib(const fs::path& from, const fs::path& to) -> bool
+auto script_system::copy_library_file(const fs::path& from, const fs::path& to) -> bool
 {
     fs::error_code er;
     if(!fs::copy_file(from, to, fs::copy_options::overwrite_existing, er))
     {
         return false;
     }
-    fs::remove(from, er);
-
+    fs::last_write_time(to, fs::last_write_time(from, er), er);
     const auto from_companions = get_lib_companion_files(from);
     const auto to_companions = get_lib_companion_files(to);
     for(size_t i = 0; i < from_companions.size(); ++i)
@@ -430,19 +555,98 @@ auto script_system::copy_compiled_lib(const fs::path& from, const fs::path& to) 
         {
             fs::remove(to_companions[i], er);
         }
-        fs::remove(from_companions[i], er);
+    }
+    return true;
+}
+
+auto script_system::copy_compiled_lib(const fs::path& from, const fs::path& to) -> bool
+{
+    std::vector<library_file_copy> copies{{from, to}};
+    std::set<fs::path> parts;
+    const auto from_prefix = get_part_file_prefix(from);
+    for(const auto& part : find_library_parts(from))
+    {
+        const auto name = get_part_file_prefix(to) + part.filename().string().substr(from_prefix.size());
+        parts.insert(to.parent_path() / name);
+        copies.push_back({part, to.parent_path() / name});
+    }
+    const auto old_parts = find_library_parts(to);
+    // Only a library with parts can end up with files of two builds.
+    if(copies.size() == 1 ? !copy_library_file(from, to) : !copy_library_files(copies))
+    {
+        return false;
+    }
+    for(const auto& copy : copies)
+    {
+        remove_library_file(copy.from);
+    }
+    // A part the new build does not have would load beside it.
+    for(const auto& part : old_parts)
+    {
+        if(parts.count(part) == 0)
+        {
+            remove_library_file(part);
+        }
     }
     return true;
 }
 
 void script_system::remove_compiled_lib(const fs::path& lib)
 {
-    fs::error_code er;
-    fs::remove(lib, er);
-    for(const auto& companion : get_lib_companion_files(lib))
+    for(const auto& file : get_library_files(lib))
     {
-        fs::remove(companion, er);
+        remove_library_file(file);
     }
+}
+
+auto script_system::get_library_part_file(const fs::path& lib, const std::string& part) -> fs::path
+{
+    return lib.parent_path() / (get_part_file_prefix(lib) + part + LIBRARY_FILE_SUFFIX);
+}
+
+auto script_system::is_library_file(const fs::path& lib, const fs::path& file) -> bool
+{
+    const auto name = file.filename().string();
+    if(hpp::string_view(name).starts_with(lib.stem().string() + "."))
+    {
+        return true;
+    }
+    // A part's file or a companion of it. Another file can have a name that starts like a part's.
+    auto part = file;
+    if(file.extension() == ".mdb")
+    {
+        part.replace_extension();
+    }
+    else if(file.extension() == ".pdb" || file.extension() == ".xml")
+    {
+        part.replace_extension(".dll");
+    }
+    return hpp::string_view(name).starts_with(get_part_file_prefix(lib)) &&
+           hpp::string_view(part.filename().string()).ends_with(LIBRARY_FILE_SUFFIX);
+}
+
+auto script_system::find_library_parts(const fs::path& lib) -> std::vector<fs::path>
+{
+    std::vector<fs::path> parts;
+    const auto prefix = get_part_file_prefix(lib);
+    fs::error_code er;
+    for(const auto& entry : fs::directory_iterator(lib.parent_path(), er))
+    {
+        const auto name = entry.path().filename().string();
+        if(hpp::string_view(name).starts_with(prefix) && hpp::string_view(name).ends_with(LIBRARY_FILE_SUFFIX))
+        {
+            parts.push_back(lib.parent_path() / name);
+        }
+    }
+    std::sort(parts.begin(), parts.end());
+    return parts;
+}
+
+auto script_system::get_library_files(const fs::path& lib) -> std::vector<fs::path>
+{
+    auto files = find_library_parts(lib);
+    files.insert(files.begin(), lib);
+    return files;
 }
 
 auto script_system::find_dotnet_paths(const rtti::context& ctx) -> dotnet::compiler_paths
@@ -978,7 +1182,7 @@ auto script_system::load_app_domain(rtti::context& ctx, bool recompile) -> bool
     // Everything a load changes is set on this thread before the next frame reads it.
     ++libraries_version_;
     app_cache_.scriptable_component_types.clear();
-    app_cache_.assembly = {};
+    app_cache_.assemblies.clear();
     if(!is_deploy_mode && get_library_scripts(ctx.get_cached<asset_manager>(), "app").empty())
     {
         append_engine_scriptable_component_types();
@@ -994,8 +1198,7 @@ auto script_system::load_app_domain(rtti::context& ctx, bool recompile) -> bool
         APPLOG_TRACE("-------------------------------------------------------------");
         try
         {
-            auto assembly = app_domain_->get_assembly(app_script_lib.string());
-            // print_assembly_info(assembly);
+            const auto assemblies = load_library(*app_domain_, app_script_lib);
             if(!is_deploy_mode)
             {
                 gather_library_sources(ctx, "app");
@@ -1003,8 +1206,8 @@ auto script_system::load_app_domain(rtti::context& ctx, bool recompile) -> bool
 
             if(!has_compilation_errors_)
             {
-                app_cache_.assembly = assembly;
-                app_cache_.scriptable_component_types = get_addable_script_component_types(assembly);
+                app_cache_.assemblies = assemblies;
+                append_app_scriptable_component_types();
 
                 // Same-named types in the engine and app assemblies are two
                 // distinct .NET types - name-based lookups resolve app-first,
@@ -1046,9 +1249,11 @@ auto script_system::install_library(const std::string& library) -> fs::path
     {
         std::lock_guard<std::mutex> lock(library_files_mutex);
         fs::error_code ec;
+        bool is_replaced = true;
         if(fs::exists(temp, ec))
         {
-            if(copy_compiled_lib(temp, lib))
+            is_replaced = copy_compiled_lib(temp, lib);
+            if(is_replaced)
             {
                 std::lock_guard<std::mutex> installs_lock(container_mutex);
                 ++library_installs[library];
@@ -1059,20 +1264,73 @@ auto script_system::install_library(const std::string& library) -> fs::path
                                library);
             }
         }
+        if(is_replaced)
+        {
+            install_plugins(temp, lib);
+        }
     }
     reloads_pending_.erase(library);
     return lib;
 }
 
-void script_system::set_command_library(const std::string& library, const dotnet::assembly& assembly)
+auto script_system::get_plugin_folder(const fs::path& lib) -> fs::path
 {
-    if(assembly.valid())
+    const auto name = lib.filename().string();
+    return lib.parent_path() / (name.substr(0, name.rfind(LIBRARY_FILE_SUFFIX)) + "-plugins");
+}
+
+auto script_system::get_native_plugin_folder(const fs::path& lib) -> fs::path
+{
+    return get_plugin_folder(lib) / "native";
+}
+
+auto script_system::is_plugin_file(const fs::path& lib, const fs::path& file) -> bool
+{
+    if(!ex::is_format<plugin_library>(file.extension().generic_string()))
     {
-        command_libraries_[library] = assembly;
+        return false;
+    }
+    const auto native_folder = get_native_plugin_folder(lib);
+    const auto folder = file.parent_path();
+    const auto plugin_folder = folder.filename() == native_folder.filename() ? folder.parent_path() : folder;
+    return plugin_folder.filename() == native_folder.parent_path().filename();
+}
+
+void script_system::add_plugin_search_paths(const dotnet::domain& domain, const fs::path& lib)
+{
+#if !DOTNETPP_BACKEND_MONO
+    fs::error_code ec;
+    for(const auto& folder : {get_plugin_folder(lib), get_native_plugin_folder(lib)})
+    {
+        if(fs::is_directory(folder, ec))
+        {
+            domain.add_search_path(folder.string());
+        }
+    }
+#endif
+}
+
+auto script_system::load_library(const dotnet::domain& domain, const fs::path& lib) -> std::vector<dotnet::assembly>
+{
+    add_plugin_search_paths(domain, lib);
+    load_plugins(domain, lib);
+    std::vector<dotnet::assembly> assemblies;
+    for(const auto& file : get_library_files(lib))
+    {
+        assemblies.push_back(domain.get_assembly(file.string()));
+    }
+    return assemblies;
+}
+
+void script_system::set_command_library(const std::string& library, std::vector<dotnet::assembly> assemblies)
+{
+    if(assemblies.empty())
+    {
+        command_libraries_.erase(library);
     }
     else
     {
-        command_libraries_.erase(library);
+        command_libraries_[library] = std::move(assemblies);
     }
     ++libraries_version_;
 }
@@ -1089,6 +1347,27 @@ auto script_system::get_addable_script_component_types(const dotnet::assembly& a
                                }),
                 types.end());
     return types;
+}
+
+void script_system::append_app_scriptable_component_types()
+{
+    auto& types = app_cache_.scriptable_component_types;
+    std::set<std::string> names;
+    for(const auto& assembly : app_cache_.assemblies)
+    {
+        for(const auto& type : get_addable_script_component_types(assembly))
+        {
+            const auto fullname = type.get_fullname();
+            if(names.insert(fullname).second)
+            {
+                types.push_back(type);
+                continue;
+            }
+            APPLOG_WARNING("Two script libraries of the project have a script component named '{}'. An entity can take "
+                           "only the first one. Rename one of them.",
+                           fullname);
+        }
+    }
 }
 
 void script_system::append_engine_scriptable_component_types()
@@ -1768,12 +2047,6 @@ auto script_system::get_engine_assembly() const -> dotnet::assembly
     return domain_->get_assembly(engine_script_lib.string());
 }
 
-auto script_system::get_app_assembly() const -> dotnet::assembly
-{
-    auto app_script_lib = fs::resolve_protocol(get_lib_compiled_key("app"));
-    return app_domain_->get_assembly(app_script_lib.string());
-}
-
 namespace
 {
 /// One argument as ScriptComponent.internal_n2m_invoke decodes it; numbers for a vector cross as
@@ -1823,9 +2096,11 @@ auto get_api_doc_paths(const std::vector<std::string>& more_libraries = {}) -> s
     std::string paths;
     for(const auto& library : libraries)
     {
-        auto doc = fs::resolve_protocol(script_system::get_lib_compiled_key(library));
-        doc.replace_extension(".xml");
-        paths += (paths.empty() ? "" : ";") + doc.string();
+        for(auto& doc : script_system::get_library_files(fs::resolve_protocol(script_system::get_lib_compiled_key(library))))
+        {
+            doc.replace_extension(".xml");
+            paths += (paths.empty() ? "" : ";") + doc.string();
+        }
     }
     return paths;
 }
@@ -2374,7 +2649,7 @@ auto script_system::collect_script_commands() const -> script_command_list
     }
     APP_SCOPE_PERF("Script/Collect Commands");
     std::vector<std::string> command_library_names;
-    for(const auto& [name, library] : command_libraries_)
+    for(const auto& [name, assemblies] : command_libraries_)
     {
         command_library_names.push_back(name);
     }
@@ -2408,13 +2683,16 @@ auto script_system::collect_script_commands() const -> script_command_list
             log_exception(e);
         }
     };
-    if(app_cache_.assembly.valid())
-    {
-        add_library_of_types(app_cache_.assembly);
-    }
-    for(const auto& [name, library] : command_libraries_)
+    for(const auto& library : app_cache_.assemblies)
     {
         add_library_of_types(library);
+    }
+    for(const auto& [name, assemblies] : command_libraries_)
+    {
+        for(const auto& library : assemblies)
+        {
+            add_library_of_types(library);
+        }
     }
     add_library(get_engine_assembly(), cache_.script_component_type);
     return list;
@@ -2783,7 +3061,7 @@ auto script_system::get_script_source_file(const dotnet::type& type) const -> fs
 void script_system::gather_library_sources(rtti::context& ctx, const std::string& protocol)
 {
     library_sources sources;
-    sources.library = fs::resolve_protocol(get_lib_compiled_key(protocol));
+    sources.files = get_library_files(fs::resolve_protocol(get_lib_compiled_key(protocol)));
     for(const auto& key : get_library_scripts(ctx.get_cached<asset_manager>(), protocol))
     {
         sources.scripts.emplace_back(fs::resolve_protocol(key));
@@ -2807,9 +3085,15 @@ auto script_system::find_library_sources(const dotnet::type& type) const -> libr
     // the library that resolves the name to it.
     const auto fullname = type.get_fullname();
     const auto app = library_sources_.find("app");
-    if(app != library_sources_.end() && get_app_assembly().get_type(fullname).equals(type))
+    if(app != library_sources_.end())
     {
-        return &app->second;
+        for(const auto& file : app->second.files)
+        {
+            if(app_domain_->get_assembly(file.string()).get_type(fullname).equals(type))
+            {
+                return &app->second;
+            }
+        }
     }
     const auto engine = library_sources_.find("engine");
     if(engine != library_sources_.end() && get_engine_assembly().get_type(fullname).equals(type))
@@ -2828,7 +3112,10 @@ void script_system::read_library_symbols(library_sources& sources) const
     sources.are_symbols_read = true;
     auto type = get_engine_assembly().get_type("Unravel.Core", "ScriptSources");
     auto invoker = dotnet::make_method_invoker<std::string(std::string)>(type.get_method("internal_n2m_read", 1));
-    sources.files_by_type = parse_source_listing(invoker(sources.library.string()));
+    for(const auto& file : sources.files)
+    {
+        sources.files_by_type.merge(parse_source_listing(invoker(file.string())));
+    }
 }
 
 auto script_system::is_create_called() const -> bool
@@ -3185,7 +3472,7 @@ void script_system::set_script_debug_mode(bool debug)
 
 auto script_system::get_lib_name(const std::string& library) -> std::string
 {
-    return library + "-script.dll";
+    return library + LIBRARY_FILE_SUFFIX;
 }
 
 auto script_system::get_lib_data_key(const std::string& library) -> std::string

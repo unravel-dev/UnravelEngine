@@ -196,12 +196,12 @@ auto read_destructible_facts(const fs::path& file) -> hpp::optional<destructible
     return facts;
 }
 
-/// Whether the run reads facts of @p asset: one with import settings, or a Render Texture, a Video Clip or a
-/// destructible, which have none and are known by their key.
+/// Whether the run reads facts of @p asset: one with import settings, or a Render Texture, a Video Clip, a destructible
+/// or a library, which have none and are known by their key.
 auto has_facts(const asset_record& asset) -> bool
 {
     return asset.importer || is_render_texture_key(asset.key) || deployment::is_asset_key<video_clip>(asset.key) ||
-           deployment::is_asset_key<destructible>(asset.key);
+           deployment::is_asset_key<destructible>(asset.key) || asset_compiler::is_library_key(asset.key);
 }
 
 auto read_facts_of(const asset_record& asset, const fs::path& file) -> asset_facts
@@ -215,6 +215,11 @@ auto read_facts_of(const asset_record& asset, const fs::path& file) -> asset_fac
     if(deployment::is_asset_key<video_clip>(asset.key))
     {
         facts.video = read_video_facts(file);
+        return facts;
+    }
+    if(asset_compiler::is_library_key(asset.key))
+    {
+        facts.library = asset_compiler::read_library_kind(file);
         return facts;
     }
     if(deployment::is_asset_key<destructible>(asset.key))

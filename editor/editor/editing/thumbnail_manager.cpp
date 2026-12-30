@@ -349,6 +349,16 @@ auto thumbnail_manager::get_thumbnail<script>(const asset_handle<script>& asset)
 }
 
 template<>
+auto thumbnail_manager::get_thumbnail<plugin_library>(const asset_handle<plugin_library>& asset) -> gfx::texture::ptr
+{
+    if(!asset.is_valid())
+    {
+        return thumbnails_.transparent.get();
+    }
+    return thumbnails_.file.get();
+}
+
+template<>
 auto thumbnail_manager::get_thumbnail<physics_material>(const asset_handle<physics_material>& asset)
     -> gfx::texture::ptr
 {

@@ -19,6 +19,16 @@ REFLECT(script)
         });
 }
 
+REFLECT(plugin_library)
+{
+    entt::meta_factory<plugin_library>{}
+        .type("plugin_library"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "plugin_library"},
+            entt::attribute{"pretty_name", "Library"},
+        });
+}
+
 SAVE(script)
 {
 

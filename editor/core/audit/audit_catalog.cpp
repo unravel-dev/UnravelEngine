@@ -410,6 +410,17 @@ auto make_rules() -> std::vector<rule>
                     "Read the compiler's message and change the code, or ignore the issue with the reason it is fine.",
                     {},
                     false});
+    list.push_back({rules::NATIVE_LIBRARY_MISSING,
+                    "Native Library Missing for a Platform",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::scripts,
+                    "The project has a native library for some platforms, and none of its files is for the platform a "
+                    "profile builds for. A script that calls into it there fails with a DllNotFoundException.",
+                    "Add the library's file for that platform to the project, or keep the scripts from calling it there. "
+                    "A browser game loads no native library.",
+                    {},
+                    true});
 
     // Assets, judged with each profile's settings.
     list.push_back({rules::TEXTURE_UNCOMPRESSED,

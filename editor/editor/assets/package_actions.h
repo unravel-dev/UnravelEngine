@@ -32,6 +32,13 @@ auto install(rtti::context& ctx,
              const packages::import_plan& plan,
              const packages::project_view& project) -> packages::install_result;
 
+/**
+ * @brief Turns the Own Script Library of a package on or off, in its package.json where the project has its source folder
+ *        and in the project's record where it is installed, and builds the scripts that way. packages::check_own_library
+ *        says first whether they build. Main thread.
+ */
+auto set_own_library(rtti::context& ctx, const std::string& name, bool is_own, std::string& err) -> bool;
+
 /// Removes an installed package, its unchanged files to the trash. Main thread.
 auto remove(rtti::context& ctx, const packages::removal_plan& plan, const packages::project_view& project)
     -> packages::install_result;

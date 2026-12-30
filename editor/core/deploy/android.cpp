@@ -1111,6 +1111,10 @@ auto make_gradle_arguments(const android_toolchain& tools, const android_package
     {
         arguments.push_back("-Punravel.additions=" + fs::to_utf8_string(params.additions));
     }
+    if(!params.libraries.empty())
+    {
+        arguments.push_back("-Punravel.libraries=" + fs::to_utf8_string(params.libraries));
+    }
     return arguments;
 }
 

@@ -5,6 +5,7 @@
 #include "web_preview_server.h"
 
 #include <asset_compiler/audio_compression.h>
+#include <asset_compiler/project_libraries.h>
 #include <deploy/audio_variants.h>
 #include <deploy/video_variants.h>
 #include <deploy/cancellation.h>
@@ -85,6 +86,8 @@ constexpr std::size_t POST_COMMAND_ERROR_LINES = 15;
 /// Uncompiled assets named in the failed step before "and N more".
 constexpr std::size_t LISTED_UNCOMPILED_MAX = 10;
 constexpr const char* COOK_STAGING_PREFIX = "unravel-deploy-cook-";
+/// The folder of the staging with the native libraries an Android package takes, by processor.
+constexpr const char* ANDROID_LIBRARIES_FOLDER = "android-libraries";
 constexpr const char* SETTINGS_FOLDER = "settings";
 constexpr const char* SETTINGS_FILE = "settings.cfg";
 /// The player's symbols beside it, where its build put them (Windows).
@@ -124,6 +127,9 @@ struct deploy_plan
     fs::path cook_staging;
     /// The project's script library as the deploy builds it, in the cooked prefabs' folder of the staging.
     fs::path script_library;
+    /// The project's .NET and native libraries the build's scripts use.
+    std::vector<asset_compiler::project_library> dotnet_libraries;
+    std::vector<asset_compiler::project_library> native_libraries;
     /// The project's textures and the engine's, one plan per texture set: the first cooked to the profile's formats.
     /// A packed web deploy with a phone texture format of its own adds the textures cooked to it, a second set the page
     /// downloads where the browser's GPU does not read the first.
@@ -460,7 +466,7 @@ auto get_data_root(const deploy_settings& params) -> fs::path
 }
 
 /// How the plan's build trims the .NET framework: from the libraries it loads itself, which are its script
-/// libraries, the script bridge's libraries and the libraries among its extra files.
+/// libraries, the .NET libraries those use, the script bridge's libraries and the libraries among its extra files.
 auto make_framework_trim(const deploy_plan& plan) -> framework_trim
 {
     framework_trim trim;
@@ -468,6 +474,10 @@ auto make_framework_trim(const deploy_plan& plan) -> framework_trim
     trim.kept = split_assembly_names(plan.params.deploy_kept_assemblies);
     trim.roots = list_runtime_libraries(plan.runtime);
     trim.roots.push_back(plan.script_library);
+    for(const auto& library : plan.dotnet_libraries)
+    {
+        trim.roots.push_back(library.file);
+    }
     trim.roots.push_back(fs::resolve_protocol(script_system::get_lib_compiled_key(ENGINE_PROTOCOL)));
     for(const auto& name : list_extra_files(plan.extra_files))
     {
@@ -573,6 +583,10 @@ auto make_plan(rtti::context& ctx,
     plan.extra_files_record = get_profile_cache_folder(get_project_root(), params.profile) / EXTRA_FILES_RECORD_NAME;
     plan.post_command = params.deploy_post_command;
     plan.post_context = {plan.output, params.profile, get_platform_name(params.deploy_target), plan.runtime_settings.app.version};
+    const auto libraries = asset_compiler::list_project_libraries(get_project_root(), app_database);
+    plan.dotnet_libraries = asset_compiler::pick_libraries(libraries, asset_compiler::library_kind::dotnet, false);
+    plan.native_libraries =
+        asset_compiler::pick_libraries(libraries, asset_compiler::get_native_library_kind(params.deploy_target), false);
     plan.trim = make_framework_trim(plan);
     if(is_android(plan))
     {
@@ -581,6 +595,10 @@ auto make_plan(rtti::context& ctx,
         plan.runtime.framework_source.clear();
         plan.android = make_android_package_plan(ctx, params);
         plan.android.package.trim = plan.trim;
+        if(!plan.native_libraries.empty())
+        {
+            plan.android.package.libraries = staging / ANDROID_LIBRARIES_FOLDER;
+        }
     }
     if(is_web(plan))
     {
@@ -982,6 +1000,25 @@ void cook_texture_sets(const std::vector<texture_cook_plan>& sets)
     std::for_each(sets.begin(), sets.end(), cook_textures);
 }
 
+/// Puts the libraries the project's scripts use on the build's platform beside their library, in place of those for this
+/// computer. An Android game loads native code only from its package, which takes it from a folder of its own.
+void install_script_libraries(const deploy_plan& plan)
+{
+    const bool is_in_package = is_android(plan);
+    const auto loose = is_in_package ? std::vector<asset_compiler::project_library>{} : plan.native_libraries;
+    bool is_installed = asset_compiler::install_libraries(plan.dotnet_libraries, loose, plan.script_library);
+    if(is_in_package && !plan.native_libraries.empty())
+    {
+        is_installed =
+            asset_compiler::install_libraries_into(plan.native_libraries, plan.android.package.libraries / ANDROID_ABI) &&
+            is_installed;
+    }
+    if(!is_installed)
+    {
+        throw std::runtime_error("The project's .NET and native libraries were not copied. The Console names them.");
+    }
+}
+
 /// Builds the project's script library for the build: optimized, whatever mode the editor's scripts run in. It
 /// reads the script sources as the editor's own builds do.
 void build_script_library(asset_manager& am, const deploy_plan& plan)
@@ -990,6 +1027,7 @@ void build_script_library(asset_manager& am, const deploy_plan& plan)
     {
         throw std::runtime_error("The project's scripts did not compile. The Console lists the errors.");
     }
+    install_script_libraries(plan);
 }
 
 /// The cooks of a deploy, and the ones each data step packs the results of.

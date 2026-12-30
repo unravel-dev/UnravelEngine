@@ -4,6 +4,7 @@
 #include "limited_features.h"
 
 #include <asset_compiler/normal_map_green.h>
+#include <asset_compiler/project_libraries.h>
 #include <asset_compiler/texture_target.h>
 #include <deploy/content.h>
 #include <deploy/deploy_report.h>
@@ -124,6 +125,8 @@ struct asset_facts
     hpp::optional<mesh_facts> mesh;
     hpp::optional<video_facts> video;
     hpp::optional<destructible_facts> destructible;
+    /// What runs a library; unknown for another asset.
+    asset_compiler::library_kind library{};
 };
 
 /// A project asset as the asset database describes it.
@@ -490,8 +493,8 @@ struct code_tool_paths
     std::string dotnet;
     /// The analysis tool's assembly.
     fs::path tool;
-    /// The project's compiled script library, with its .pdb beside it.
-    fs::path assembly;
+    /// The project's compiled script library, then its parts, each with its .pdb beside it.
+    std::vector<fs::path> assemblies;
     /// Folders holding the assemblies it references: the engine's script library, the framework's reference set.
     std::vector<fs::path> reference_folders;
     /// The project's folder, to name script files by key.

@@ -19,6 +19,8 @@ namespace unravel::deployment
 
 /// The player template's folder name under the editor's players/ folder.
 constexpr const char* ANDROID_TEMPLATE_NAME = "android-arm64";
+/// The processor the game is built for, as a package names the folder of its native libraries.
+constexpr const char* ANDROID_ABI = "arm64-v8a";
 
 /**
  * @brief The Android player template beside the editor (cmake/android_player.cmake).
@@ -403,6 +405,8 @@ struct android_package_params
     fs::path permissions_manifest;
     /// The project's additions folder, whose Java sources, resources and libraries the package takes; empty: none.
     fs::path additions;
+    /// The folder with the native libraries the project's scripts use, in a subfolder named after ANDROID_ABI; empty: none.
+    fs::path libraries;
     /// How the package trims the runtime's managed framework (assembly_references.h).
     framework_trim trim;
     /// The file the names of the framework files the package leaves out are written to, one a line, which Gradle

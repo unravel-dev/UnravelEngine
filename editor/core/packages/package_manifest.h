@@ -42,8 +42,6 @@ struct package_file
     std::string meta_hash;
     /// Scenes and prefabs: the layout their document is written in; 0 for any other asset.
     std::uint32_t document_version{};
-    /// Scripts: the full names of the script types the file defines.
-    std::vector<std::string> script_types;
 };
 
 /// Another package this one needs, and the versions of it that do.
@@ -53,6 +51,9 @@ struct package_dependency
     /// A version range, see version_range.
     std::string range;
 };
+
+/// The entry of `dependencies` that names the package `name`; null when none does.
+auto find_dependency(const std::vector<package_dependency>& dependencies, const std::string& name) -> const package_dependency*;
 
 /// An engine asset the package's assets reference: not shipped, the engine that installs the package has it.
 struct package_engine_asset
@@ -83,16 +84,23 @@ struct package_manifest
     /// A scene to open after the import, by its path below the data folder.
     std::string entry_scene;
     std::vector<package_dependency> dependencies;
+    /// Its scripts build into script libraries of their own instead of the project's, unless the project that imports it
+    /// chooses otherwise.
+    bool own_script_library{};
     std::vector<package_engine_asset> engine_assets;
-    /// The full names of the script types the package's scripts define.
-    std::vector<std::string> script_types;
     std::vector<package_file> files;
 
     /// The display name, or the name when there is none.
     auto get_title() const -> const std::string&;
     /// The file at `path` (below the data folder); null when there is none.
     auto find_file(const std::string& path) const -> const package_file*;
+    auto has_scripts() const -> bool;
 };
+
+/// Whether an asset key or path names a C# script, by its extension.
+auto is_script_key(const std::string& key) -> bool;
+/// Whether an asset key or path names a file with code: a C# script, or a .NET or native library.
+auto is_code_key(const std::string& key) -> bool;
 
 /// Why a name cannot name a package; empty when it can.
 auto check_package_name(const std::string& name) -> std::string;

@@ -2,6 +2,7 @@
 #include "packages_widgets.h"
 
 #include "../deploy_panel/deploy_panel_widgets.h"
+#include "../inspector_panel/inspectors/inspector.h"
 #include "../panel_section.h"
 #include "../panel_toolbar.h"
 
@@ -30,6 +31,8 @@ using packages::file_status;
 
 constexpr float STATUS_COLUMN = 7.5f;
 constexpr float ACTION_COLUMN = 9.5f;
+/// How many types declared twice are named. A package next to a copy of its scripts clashes in every one.
+constexpr std::size_t CLASHES_SHOWN = 6;
 
 /// A counter of the review that filters its file list. A color of 0 draws the count in the text color.
 struct import_file_filter
@@ -167,7 +170,6 @@ void package_import_view::close()
     is_open_ = false;
     open_error_.clear();
     archive_.reset();
-    project_ = {};
     plan_job_ = {};
     has_plan_ = false;
     plan_ = {};
@@ -190,11 +192,10 @@ auto package_import_view::get_package_name() const -> const std::string&
 void package_import_view::start_planning(rtti::context& ctx)
 {
     has_plan_ = false;
-    project_ = package_actions::make_project_view(ctx);
     plan_job_ = ctx.get_cached<threader>()
                     .pool
                     ->schedule("Planning Package Import",
-                               [archive = archive_, project = project_]()
+                               [archive = archive_, project = package_actions::make_project_view(ctx)]()
                                {
                                    return packages::plan_import(*archive, project);
                                })
@@ -222,7 +223,6 @@ void package_import_view::poll_jobs(rtti::context& ctx)
 
 void package_import_view::finish_apply(rtti::context& ctx, apply_outcome outcome)
 {
-    project_ = std::move(outcome.project);
     if(outcome.is_plan_changed)
     {
         plan_ = std::move(outcome.plan);
@@ -269,6 +269,7 @@ auto package_import_view::draw(rtti::context& ctx) -> bool
         return draw_footer(ctx);
     }
     draw_notes();
+    draw_options();
     draw_filters();
     draw_files();
     draw_readme();
@@ -334,35 +335,69 @@ void package_import_view::draw_header()
 void package_import_view::draw_notes()
 {
     const ImU32 text_color = ImGui::GetColorU32(ImGuiCol_Text);
-    const bool has_scripts = !plan_.manifest.script_types.empty() ||
-                             std::any_of(plan_.manifest.files.begin(),
-                                         plan_.manifest.files.end(),
-                                         [](const packages::package_file& file)
-                                         {
-                                             return file.type == ".cs";
-                                         });
-    if(plan_.problems.empty() && plan_.clashes.empty() && plan_.warnings.empty() && !has_scripts)
+    const bool has_code = plan_.has_code();
+    const bool moves_packages = plan_.has_own_library() && !plan_.moved_packages.empty();
+    if(plan_.problems.empty() && plan_.clashes.empty() && plan_.warnings.empty() && !moves_packages && !has_code)
     {
         return;
     }
     deploy_widgets::draw_gap(packages_widgets::SECTION_GAP);
-    for(const auto* sentences : {&plan_.problems, &plan_.clashes})
+    for(const auto& problem : plan_.problems)
     {
-        for(const auto& problem : *sentences)
-        {
-            deploy_widgets::draw_icon_line(ICON_MDI_ALERT_OCTAGON, packages_widgets::COLOR_ERROR, problem.c_str(), text_color);
-        }
+        deploy_widgets::draw_icon_line(ICON_MDI_ALERT_OCTAGON, packages_widgets::COLOR_ERROR, problem.c_str(), text_color);
+    }
+    for(std::size_t index = 0; index < plan_.clashes.size() && index < CLASHES_SHOWN; ++index)
+    {
+        deploy_widgets::draw_icon_line(ICON_MDI_ALERT_OCTAGON, packages_widgets::COLOR_ERROR, plan_.clashes[index].c_str(), text_color);
+    }
+    if(plan_.clashes.size() > CLASHES_SHOWN)
+    {
+        const auto more = fmt::format("{} more type(s) would be declared twice.", plan_.clashes.size() - CLASHES_SHOWN);
+        deploy_widgets::draw_icon_line(ICON_MDI_ALERT_OCTAGON, packages_widgets::COLOR_ERROR, more.c_str(), text_color);
     }
     for(const auto& warning : plan_.warnings)
     {
         deploy_widgets::draw_icon_line(ICON_MDI_ALERT, packages_widgets::COLOR_EDITED, warning.c_str(), text_color);
     }
-    if(has_scripts)
+    for(const auto& note : plan_.library_notes)
+    {
+        deploy_widgets::draw_icon_line(ICON_MDI_ALERT, packages_widgets::COLOR_EDITED, note.c_str(), text_color);
+    }
+    if(moves_packages)
+    {
+        const auto note = fmt::format("It has a script library of its own and needs {}, which will build into script libraries "
+                                      "of their own too. Scripts there that use the project's scripts will no longer build.",
+                                      fmt::join(plan_.moved_packages, ", "));
+        deploy_widgets::draw_icon_line(ICON_MDI_ALERT, packages_widgets::COLOR_EDITED, note.c_str(), text_color);
+    }
+    if(const auto native = plan_.list_native_libraries(); !native.empty())
+    {
+        const auto note = fmt::format("It holds native libraries: {}. Native code can do all that the editor can, so import it "
+                                      "only from people you trust.",
+                                      fmt::join(native, ", "));
+        deploy_widgets::draw_icon_line(ICON_MDI_ALERT, packages_widgets::COLOR_EDITED, note.c_str(), text_color);
+    }
+    else if(has_code)
     {
         deploy_widgets::draw_icon_line(ICON_MDI_LANGUAGE_CSHARP,
                                        imgui_style::get_muted_text_color_u32(),
-                                       "It holds C# scripts. Scripts run in the editor, so import packages from people you trust.",
+                                       "It holds C# code. Code runs in the editor, so import packages from people you trust.",
                                        imgui_style::get_muted_text_color_u32());
+    }
+}
+
+void package_import_view::draw_options()
+{
+    // An update keeps what the project chose; the package's details change it.
+    if(plan_.is_update() || !plan_.manifest.has_scripts())
+    {
+        return;
+    }
+    deploy_widgets::draw_gap(packages_widgets::SECTION_GAP);
+    property_layout_group group("##import_options");
+    if(packages_widgets::draw_own_library_row(plan_.own_script_library, plan_.own_library_dependent))
+    {
+        packages::update_script_clashes(plan_);
     }
 }
 
@@ -522,7 +557,7 @@ void package_import_view::draw_file_choice(std::size_t index)
             {
                 planned.action = choice;
                 // Which scripts get written decides whether a type would be defined twice.
-                packages::update_script_clashes(plan_, project_);
+                packages::update_script_clashes(plan_);
             }
         }
         ImGui::EndCombo();
@@ -538,12 +573,12 @@ void package_import_view::draw_removal_choice(std::size_t index)
         if(packages_widgets::draw_choice(TRASH_CHOICE_NAME, TRASH_CHOICE_DESCRIPTION, removal.is_removed))
         {
             removal.is_removed = true;
-            packages::update_script_clashes(plan_, project_);
+            packages::update_script_clashes(plan_);
         }
         if(packages_widgets::draw_choice(KEEP_CHOICE_NAME, KEEP_CHOICE_DESCRIPTION, !removal.is_removed))
         {
             removal.is_removed = false;
-            packages::update_script_clashes(plan_, project_);
+            packages::update_script_clashes(plan_);
         }
         ImGui::EndCombo();
     }
@@ -670,18 +705,14 @@ void package_import_view::apply(rtti::context& ctx)
                                 [context = &ctx, archive = archive_, picked = plan_, project = package_actions::make_project_view(ctx)]()
                                 {
                                     apply_outcome outcome;
-                                    outcome.project = project;
-                                    auto fresh = packages::plan_import(*archive, project);
-                                    if(!packages::is_same_plan(picked, fresh))
+                                    outcome.plan = packages::plan_import(*archive, project);
+                                    packages::carry_actions(picked, outcome.plan);
+                                    packages::update_script_clashes(outcome.plan);
+                                    outcome.is_plan_changed = !packages::is_same_plan(picked, outcome.plan);
+                                    if(!outcome.is_plan_changed)
                                     {
-                                        packages::carry_actions(picked, fresh);
-                                        packages::update_script_clashes(fresh, project);
-                                        outcome.is_plan_changed = true;
-                                        outcome.plan = std::move(fresh);
-                                        return outcome;
+                                        outcome.result = package_actions::install(*context, *archive, outcome.plan, project);
                                     }
-                                    outcome.result = package_actions::install(*context, *archive, picked, project);
-                                    outcome.plan = picked;
                                     return outcome;
                                 })
                      .share();

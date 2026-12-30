@@ -5,6 +5,7 @@
 
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/meta/video/video_clip.hpp>
+#include <engine/scripting/ecs/systems/script_system.h>
 
 #include <algorithm>
 
@@ -111,6 +112,40 @@ auto make_shipped_source(const protocol_job& job) -> fs::mirror_source
     };
 }
 
+/// Whether @p file belongs to a script library the deploy built (one of @p job's cooked files) that has no such part any
+/// more: a package's scripts build into it or into a part, and that changes.
+auto is_outdated_library_part(const protocol_job& job, const fs::path& file) -> bool
+{
+    const auto library = file.parent_path() / script_system::get_lib_name(job.protocol);
+    if(!is_loose_only_file(file) || !script_system::is_library_file(library, file))
+    {
+        return false;
+    }
+    auto part = file.filename();
+    part.replace_extension(library.extension());
+    return std::any_of(job.cooked.begin(),
+                       job.cooked.end(),
+                       [&library, &part](const fs::path& cooked)
+                       {
+                           return is_present(cooked / library.filename()) && !is_present(cooked / part);
+                       });
+}
+
+/// Whether @p file is a .NET or native library the project's scripts use in the editor and not in the build: the deploy
+/// puts those of the build's platform among @p job's cooked files.
+auto is_editor_plugin(const protocol_job& job, const fs::path& file, const fs::path& relative) -> bool
+{
+    return script_system::is_plugin_file(script_system::get_lib_name(job.protocol), file) &&
+           get_shipped_variant(job.cooked, relative, {}).empty();
+}
+
+/// Whether the build ships @p file, one the runtime loads by path.
+auto is_shipped_loose_file(const protocol_job& job, const fs::path& file, const fs::path& relative) -> bool
+{
+    return is_shipped_compiled_file(file, job.with_debug_symbols) && !is_outdated_library_part(job, file) &&
+           !is_editor_plugin(job, file, relative);
+}
+
 auto make_shipped_filter(const protocol_job& job) -> compiled_file_filter
 {
     return [&job](const fs::path& file, const fs::path& relative)
@@ -123,8 +158,8 @@ auto make_shipped_filter(const protocol_job& job) -> compiled_file_filter
         {
             return job.nav_files.count(relative.generic_string()) != 0;
         }
-        return is_shipped_compiled_file(file, job.with_debug_symbols) && !is_other_shader_variant(file, job.shader_variants) &&
-               !job.left_out.contains(get_source_key(job.protocol, relative));
+        return is_shipped_loose_file(job, file, relative) &&
+               !is_other_shader_variant(file, job.shader_variants) && !job.left_out.contains(get_source_key(job.protocol, relative));
     };
 }
 
@@ -157,7 +192,7 @@ void deploy_packed(const protocol_job& job, const fs::path& destination, const f
 {
     const compiled_file_filter is_loose = [&](const fs::path& file, const fs::path& relative)
     {
-        return is_loose_only_file(file) ? is_shipped_compiled_file(file, job.with_debug_symbols)
+        return is_loose_only_file(file) ? is_shipped_loose_file(job, file, relative)
                                         : is_page_media_file(job, file) && is_shipped(file, relative);
     };
     // A script library the deploy built ships in place of the editor's, a cooked clip's data in place of the editor's.
@@ -200,7 +235,7 @@ void deploy_protocol_data(const protocol_job& job)
                       index,
                       [&job](const std::string& location)
                       {
-                          return !is_asset_key<script>(location) && !job.left_out.contains(location);
+                          return !is_code_asset_key(location) && !job.left_out.contains(location);
                       });
     const auto is_shipped = make_shipped_filter(job);
     remove_unshipped_set_packs(job.protocol_root, ex::TEXTURE_SET_NAMES, job.texture_sets);

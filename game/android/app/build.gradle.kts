@@ -53,6 +53,9 @@ val permissionsManifest: File = pathProperty("unravel.permissions")
 // permissions into it.
 val additionsDir: File? = providers.gradleProperty("unravel.additions").orNull?.let { file(it) }
 
+// unravel.libraries: a folder with the native libraries among the project's assets, in <abi>/, when it has some.
+val librariesDir: File? = providers.gradleProperty("unravel.libraries").orNull?.let { file(it) }
+
 // unravel.trimmedFramework: a file naming, one a line, the files of the runtime's managed framework the
 // package leaves out: the assemblies nothing in the game references, when the deploy trims the framework.
 val trimmedFrameworkList: File = pathProperty("unravel.trimmedFramework")
@@ -250,6 +253,9 @@ android {
                 java.directories.add(additionsDir.resolve("java").path)
                 res.directories.add(additionsDir.resolve("res").path)
                 jniLibs.directories.add(additionsDir.resolve("jniLibs").path)
+            }
+            if (librariesDir != null) {
+                jniLibs.directories.add(librariesDir.path)
             }
         }
         getByName("debug") {

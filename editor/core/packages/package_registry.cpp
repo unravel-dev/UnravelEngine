@@ -1,4 +1,5 @@
 #include "package_registry.h"
+#include "package_manifest.hpp"
 
 #include <engine/meta/core/common/basetypes.hpp>
 #include <serialization/associative_archive.h>
@@ -11,6 +12,16 @@
 
 namespace unravel::packages
 {
+
+auto installed_package::has_scripts() const -> bool
+{
+    return std::any_of(files.begin(),
+                       files.end(),
+                       [](const installed_file& file)
+                       {
+                           return is_script_key(file.path);
+                       });
+}
 
 SAVE(installed_file)
 {
@@ -41,6 +52,8 @@ SAVE(installed_package)
     try_save(ar, ser20::make_nvp("source_file", obj.source_file));
     try_save(ar, ser20::make_nvp("source_hash", obj.source_hash));
     try_save(ar, ser20::make_nvp("installed_with", obj.installed_with));
+    save_if_set(ar, "dependencies", obj.dependencies);
+    save_if_set(ar, "own_script_library", obj.own_script_library);
     try_save(ar, ser20::make_nvp("files", obj.files));
 }
 
@@ -55,6 +68,8 @@ LOAD(installed_package)
     try_load(ar, ser20::make_nvp("source_file", obj.source_file));
     try_load(ar, ser20::make_nvp("source_hash", obj.source_hash));
     try_load(ar, ser20::make_nvp("installed_with", obj.installed_with));
+    try_load(ar, ser20::make_nvp("dependencies", obj.dependencies));
+    try_load(ar, ser20::make_nvp("own_script_library", obj.own_script_library));
     try_load(ar, ser20::make_nvp("files", obj.files));
 }
 
@@ -95,22 +110,21 @@ auto package_registry::find(const std::string& name) const -> const installed_pa
     return found == packages.end() ? nullptr : &*found;
 }
 
-auto package_registry::find_owner(const hpp::uuid& uid) const -> const installed_package*
+auto package_registry::collect_files_of_others(const std::string& name) const -> std::unordered_set<hpp::uuid>
 {
+    std::unordered_set<hpp::uuid> uids;
     for(const auto& package : packages)
     {
-        const bool owns = std::any_of(package.files.begin(),
-                                      package.files.end(),
-                                      [&uid](const installed_file& file)
-                                      {
-                                          return file.uid == uid;
-                                      });
-        if(owns)
+        if(package.name == name)
         {
-            return &package;
+            continue;
+        }
+        for(const auto& file : package.files)
+        {
+            uids.insert(file.uid);
         }
     }
-    return nullptr;
+    return uids;
 }
 
 void package_registry::put(installed_package package)

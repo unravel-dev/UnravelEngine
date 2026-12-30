@@ -5,7 +5,9 @@
 #include "packages_widgets.h"
 
 #include <context/context.hpp>
+#include <engine/threading/threader.h>
 #include <packages/package_install.h>
+#include <packages/package_libraries.h>
 #include <packages/package_library.h>
 #include <packages/package_registry.h>
 
@@ -69,6 +71,12 @@ private:
                              const std::string& description,
                              const char* state,
                              ImU32 state_color);
+    /// The package's Own Script Library option, with what checking a switch found.
+    void draw_installed_scripts(rtti::context& ctx, const packages::installed_package& package);
+    /// Checks in the background whether the package's Own Script Library can be turned on or off.
+    void start_library_switch(rtti::context& ctx, const std::string& name, bool is_own);
+    /// Turns it on or off once the check found that it can.
+    void finish_library_switch(rtti::context& ctx);
     void draw_installed_files(const packages::installed_package& package);
     void draw_library_files(const packages::package_manifest& manifest);
     void on_project_closed(rtti::context& ctx);
@@ -85,8 +93,6 @@ private:
     void show_packages_folder();
     auto find_item(const std::string& name) const -> const list_item*;
     auto is_item_shown(const list_item& item) const -> bool;
-    /// Whether the project holds the package's source folder (its package.json): it can export a new version.
-    auto is_authored_here(const packages::installed_package& package) const -> bool;
 
     imgui_panels* parent_{};
     bool show_request_{};
@@ -94,8 +100,6 @@ private:
     bool is_refresh_pending_{true};
     /// A row was clicked: the selection's state is read on the next frame.
     bool is_selection_pending_{};
-    /// The selected installed package's source folder is in this project.
-    bool is_selected_authored_{};
     packages::package_registry registry_;
     /// Why packages.cfg did not read; empty when it did. Imports and removals refuse to run meanwhile.
     std::string registry_error_;
@@ -114,6 +118,16 @@ private:
     package_export_view export_view_;
     packages_widgets::file_list_state installed_files_state_;
     packages_widgets::file_list_state library_files_state_;
+    /// The switch of a package's Own Script Library that was asked for last.
+    struct library_switch
+    {
+        std::string package;
+        bool is_own{};
+        tpp::shared_future<packages::own_library_check> job;
+        /// What the check found; its reason is shown until the package is switched or another one is.
+        packages::own_library_check check;
+    };
+    library_switch library_switch_;
     /// What the last action did, shown under the details.
     std::string message_;
     bool is_message_error_{};

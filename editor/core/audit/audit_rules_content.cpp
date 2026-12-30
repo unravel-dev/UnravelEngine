@@ -2,9 +2,13 @@
 #include "audit_facts.h"
 #include "audit_rules.h"
 
+#include <asset_compiler/asset_compiler.h>
+#include <asset_compiler/project_libraries.h>
 #include <logging/logging.h>
 
+#include <algorithm>
 #include <map>
+#include <set>
 
 namespace unravel::audit::detail
 {
@@ -142,6 +146,54 @@ void check_build_growth(rule_context& context, const profile_record& profile)
     context.add(std::move(item));
 }
 
+/// A native library the game's scripts can call into: the project's files of it, one for each platform it has.
+struct native_library
+{
+    /// The first of its files by key.
+    std::string key;
+    std::set<asset_compiler::library_kind> kinds;
+};
+
+auto collect_native_libraries(const std::vector<asset_record>& assets) -> std::map<std::string, native_library>
+{
+    std::map<std::string, native_library> libraries;
+    for(const auto& asset : assets)
+    {
+        if(!asset_compiler::is_native_library(asset.facts.library) || asset_compiler::is_editor_script_key(asset.key))
+        {
+            continue;
+        }
+        auto& library = libraries[asset_compiler::get_native_library_name(fs::path(asset.key).filename().generic_string())];
+        library.kinds.insert(asset.facts.library);
+        library.key = library.key.empty() ? asset.key : std::min(library.key, asset.key);
+    }
+    return libraries;
+}
+
+void check_native_libraries(rule_context& context)
+{
+    const auto& in = context.get_input();
+    for(const auto& [name, library] : collect_native_libraries(in.assets))
+    {
+        for(const auto& profile : in.profiles)
+        {
+            if(library.kinds.count(asset_compiler::get_native_library_kind(profile.platform)) != 0)
+            {
+                continue;
+            }
+            auto item = context.make(rules::NATIVE_LIBRARY_MISSING,
+                                     {subject_kind::asset, library.key, {}, {}, 0},
+                                     profile.platform == target_platform::web
+                                         ? fmt::format("A browser game loads no native library, so scripts cannot call {} there.", name)
+                                         : fmt::format("The project has no file of the native library {} for the platform of this "
+                                                       "profile's builds.",
+                                                       name));
+            item.profiles.push_back(profile.name);
+            context.add(std::move(item));
+        }
+    }
+}
+
 } // namespace
 
 void check_content(rule_context& context)
@@ -178,6 +230,7 @@ void check_scripts(rule_context& context)
                                  "The scripts did not compile, and the compiler named no file.");
         context.add(std::move(item));
     }
+    check_native_libraries(context);
 }
 
 } // namespace unravel::audit::detail

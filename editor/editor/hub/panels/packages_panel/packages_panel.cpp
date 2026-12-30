@@ -16,6 +16,7 @@
 #include <editor/imgui/integration/imgui_messagebox.h>
 #include <editor/imgui/integration/imgui_style.h>
 #include <editor/system/project_manager.h>
+#include <engine/assets/asset_manager.h>
 #include <packages/package_archive.h>
 #include <packages/package_version.h>
 
@@ -99,6 +100,7 @@ void packages_panel::init(rtti::context& ctx)
 void packages_panel::on_project_closed(rtti::context& /*ctx*/)
 {
     close_reviews();
+    library_switch_ = {};
     registry_ = {};
     registry_error_.clear();
     library_.clear();
@@ -108,7 +110,6 @@ void packages_panel::on_project_closed(rtti::context& /*ctx*/)
     selected_state_ = {};
     selected_readme_.clear();
     is_selection_pending_ = false;
-    is_selected_authored_ = false;
     search_.Clear();
     installed_files_state_.clear();
     library_files_state_.clear();
@@ -195,6 +196,7 @@ void packages_panel::draw_ui(rtti::context& ctx)
         panel_hint::draw_centered("No project is open", "Open a project to manage its packages.");
         return;
     }
+    finish_library_switch(ctx);
     if(is_refresh_pending_)
     {
         refresh(ctx);
@@ -503,12 +505,12 @@ void packages_panel::draw_installed_details(rtti::context& ctx, const list_item&
         ctx.get_cached<editing_manager>().focus_path(fs::resolve_protocol(packages::get_data_key(package.root)));
     }
     ImGui::SetItemTooltipEx("%s", "Show the package's folder in the Content Browser.");
-    if(is_selected_authored_)
+    if(!selected_state_.source_root.empty())
     {
         ImGui::SameLine();
         if(deploy_widgets::draw_button(ICON_MDI_PACKAGE_UP " Export New Version", false, true))
         {
-            open_export(ctx, packages::get_data_key(package.root));
+            open_export(ctx, packages::get_data_key(selected_state_.source_root));
         }
         ImGui::SetItemTooltipEx("%s", "The package's source folder is in this project. Export it again as the next version.");
     }
@@ -541,6 +543,7 @@ void packages_panel::draw_installed_details(rtti::context& ctx, const list_item&
                                 item.newest != nullptr ? item.newest->manifest.version : std::string("-"),
                                 has_update ? packages_widgets::COLOR_UPDATE : text_color,
                                 width);
+    draw_installed_scripts(ctx, package);
     draw_installed_files(package);
     if(panel_section::draw_header("##installed_details", ICON_MDI_INFORMATION_OUTLINE, "Details", false).is_open)
     {
@@ -552,6 +555,97 @@ void packages_panel::draw_installed_details(rtti::context& ctx, const list_item&
         draw_value_row("Installed With", "The engine version that installed it.", package.installed_with);
         draw_value_row("Record", "Where the project records its packages. It belongs in version control.", packages::PACKAGE_REGISTRY_FILE_NAME);
     }
+}
+
+void packages_panel::draw_installed_scripts(rtti::context& ctx, const packages::installed_package& package)
+{
+    if(!package.has_scripts())
+    {
+        return;
+    }
+    deploy_widgets::draw_gap(packages_widgets::SECTION_GAP);
+    if(!panel_section::draw_header("##installed_scripts", ICON_MDI_LANGUAGE_CSHARP, "Scripts", true).is_open)
+    {
+        return;
+    }
+    const bool is_of_package = library_switch_.package == package.name;
+    const bool is_checking = library_switch_.job.valid();
+    {
+        property_layout_group group("##installed_scripts_rows");
+        bool is_own = is_checking && is_of_package ? library_switch_.is_own : selected_state_.own_script_library;
+        ImGui::BeginDisabled(is_checking || !registry_error_.empty());
+        const bool is_switched = packages_widgets::draw_own_library_row(is_own, selected_state_.own_library_dependent);
+        ImGui::EndDisabled();
+        if(is_switched)
+        {
+            start_library_switch(ctx, package.name, is_own);
+            return;
+        }
+    }
+    if(!is_of_package)
+    {
+        return;
+    }
+    const ImU32 muted = imgui_style::get_muted_text_color_u32();
+    if(is_checking)
+    {
+        deploy_widgets::draw_icon_line(ICON_MDI_PROGRESS_CLOCK, muted, "Building the project's scripts that way first.", muted);
+        return;
+    }
+    const auto& check = library_switch_.check;
+    if(check.is_possible())
+    {
+        return;
+    }
+    const auto refusal = fmt::format("It stays {}. {}", library_switch_.is_own ? "off" : "on", check.reason);
+    deploy_widgets::draw_icon_line(ICON_MDI_ALERT_OCTAGON, packages_widgets::COLOR_ERROR, refusal.c_str(), ImGui::GetColorU32(ImGuiCol_Text));
+    packages_widgets::draw_compiler_errors(check.errors);
+}
+
+void packages_panel::start_library_switch(rtti::context& ctx, const std::string& name, bool is_own)
+{
+    library_switch_ = {.package = name, .is_own = is_own};
+    library_switch_.job =
+        ctx.get_cached<threader>()
+            .pool
+            ->schedule("Checking Script Libraries",
+                       [root = fs::resolve_protocol("app:/"),
+                        registry = registry_,
+                        database = ctx.get_cached<asset_manager>().get_database_snapshot("app:/"),
+                        name,
+                        is_own]()
+                       {
+                           return packages::check_own_library(root, registry, database, name, is_own);
+                       })
+            .share();
+}
+
+void packages_panel::finish_library_switch(rtti::context& ctx)
+{
+    // An import's job writes the project's record of its packages, which the switch writes too.
+    if(!library_switch_.job.valid() || !library_switch_.job.is_ready() || import_view_.is_busy())
+    {
+        return;
+    }
+    try
+    {
+        library_switch_.check = library_switch_.job.get();
+    }
+    catch(const std::exception& e)
+    {
+        library_switch_.check = {.reason = std::string("Checking the scripts failed: ") + e.what()};
+    }
+    library_switch_.job = {};
+    if(!library_switch_.check.is_possible())
+    {
+        return;
+    }
+    std::string err;
+    if(!package_actions::set_own_library(ctx, library_switch_.package, library_switch_.is_own, err))
+    {
+        library_switch_.check = {.reason = std::move(err)};
+    }
+    refresh(ctx);
 }
 
 void packages_panel::draw_installed_files(const packages::installed_package& package)
@@ -676,19 +770,23 @@ void packages_panel::draw_library_files(const packages::package_manifest& manife
 
 void packages_panel::confirm_remove(rtti::context& ctx)
 {
-    const std::size_t edited = std::size_t(std::count_if(selected_state_.files.begin(),
-                                                         selected_state_.files.end(),
-                                                         [](const packages::planned_removal& file)
-                                                         {
-                                                             return file.is_edited;
-                                                         }));
-    const std::size_t trashed = selected_state_.files.size() - edited;
+    const std::size_t trashed = std::size_t(std::count_if(selected_state_.files.begin(),
+                                                          selected_state_.files.end(),
+                                                          [](const packages::planned_removal& file)
+                                                          {
+                                                              return file.is_removed;
+                                                          }));
     const auto title = fmt::format("Remove {}?", selected_state_.package.get_title());
-    const auto message = fmt::format("{} file(s) go to the project's trash, where they can be restored. {} edited file(s) stay in the "
-                                     "project, no longer part of the package.\n\nScenes that use the removed files lose those "
-                                     "references.",
-                                     trashed,
-                                     edited);
+    auto message = fmt::format("{} file(s) go to the project's trash, where they can be restored. {} file(s) that you edited or that "
+                               "another package has too stay in the project.\n\nScenes that use the removed files lose those "
+                               "references.",
+                               trashed,
+                               selected_state_.files.size() - trashed);
+    if(!selected_state_.dependents.empty())
+    {
+        message += fmt::format("\n\nOther packages need it: {}. Their files may miss references, and their scripts may not build.",
+                               fmt::join(selected_state_.dependents, ", "));
+    }
     ImBox::ShowConfirmation(title,
                             message,
                             [this, context = &ctx, name = selected_state_.package.name](ImBox::ModalResult result)
@@ -713,7 +811,7 @@ void packages_panel::remove_package(rtti::context& ctx, const std::string& name)
     const auto plan = packages::plan_removal(project, name);
     const auto result = package_actions::remove(ctx, plan, project);
     is_message_error_ = !result.is_done;
-    message_ = result.is_done ? fmt::format("Removed {}: {} file(s) went to the trash and {} edited file(s) stayed.",
+    message_ = result.is_done ? fmt::format("Removed {}: {} file(s) went to the trash and {} stayed.",
                                             plan.package.get_title(),
                                             result.removed_keys.size(),
                                             result.kept_count)
@@ -767,7 +865,6 @@ void packages_panel::select(rtti::context& ctx, const std::string& name)
     selected_name_ = name;
     selected_state_ = {};
     selected_readme_.clear();
-    is_selected_authored_ = false;
     const auto* item = find_item(name);
     if(item == nullptr)
     {
@@ -776,7 +873,6 @@ void packages_panel::select(rtti::context& ctx, const std::string& name)
     if(item->installed != nullptr)
     {
         selected_state_ = packages::plan_removal(package_actions::make_project_view(ctx), name);
-        is_selected_authored_ = is_authored_here(*item->installed);
         return;
     }
     packages::package_archive archive;
@@ -832,19 +928,6 @@ auto packages_panel::is_item_shown(const list_item& item) const -> bool
     const auto& title = item.installed != nullptr ? item.installed->get_title() : item.newest->manifest.get_title();
     const auto& author = item.installed != nullptr ? item.installed->author : item.newest->manifest.author;
     return search_.PassFilter(item.name.c_str()) || search_.PassFilter(title.c_str()) || search_.PassFilter(author.c_str());
-}
-
-auto packages_panel::is_authored_here(const packages::installed_package& package) const -> bool
-{
-    if(package.root.empty())
-    {
-        return false;
-    }
-    packages::package_manifest definition;
-    std::string err;
-    fs::error_code ec;
-    const auto path = packages::get_definition_path(fs::resolve_protocol("app:/"), package.root);
-    return fs::exists(path, ec) && packages::load_manifest(path, definition, err) && definition.name == package.name;
 }
 
 } // namespace unravel

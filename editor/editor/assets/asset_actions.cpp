@@ -1002,7 +1002,8 @@ auto is_script_file(const fs::path& path) -> bool
 }
 
 /// Why a script cannot be duplicated by renaming the type named after its file; empty when it can.
-auto find_script_copy_obstacle(const std::string& stem, const std::vector<std::string>& types) -> std::string
+auto find_script_copy_obstacle(const std::string& stem, const std::vector<asset_compiler::declared_script_type>& types)
+    -> std::string
 {
     if(types.empty())
     {
@@ -1011,7 +1012,7 @@ auto find_script_copy_obstacle(const std::string& stem, const std::vector<std::s
     std::string others;
     for(const auto& type : types)
     {
-        others += type == stem ? std::string{} : (others.empty() ? "" : ", ") + type;
+        others += type.name == stem ? std::string{} : (others.empty() ? "" : ", ") + type.name;
     }
     return others.empty() ? std::string{}
                           : "A copy would define these types a second time: " + others +
@@ -1028,8 +1029,10 @@ auto collect_project_script_types() -> std::set<std::string>
         std::string text;
         if(is_script_file(it->path()) && read_text_file(it->path(), text))
         {
-            const auto declared = asset_compiler::get_declared_script_types(text);
-            types.insert(declared.begin(), declared.end());
+            for(const auto& declared : asset_compiler::get_declared_script_types(text))
+            {
+                types.insert(declared.name);
+            }
         }
     }
     return types;

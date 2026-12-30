@@ -51,7 +51,6 @@ private:
         /// The project changed since the plan was made: `plan` is the plan made now, and nothing was written.
         bool is_plan_changed{};
         packages::import_plan plan;
-        packages::project_view project;
         packages::install_result result;
     };
 
@@ -63,6 +62,8 @@ private:
     void draw_open_error();
     void draw_header();
     void draw_notes();
+    /// The choices about the package as a whole.
+    void draw_options();
     /// The counters of the files, which also filter the list.
     void draw_filters();
     void draw_files();
@@ -88,7 +89,6 @@ private:
     std::string open_error_;
     /// Shared with the background jobs, which outlive a closed review.
     std::shared_ptr<const packages::package_archive> archive_;
-    packages::project_view project_;
     tpp::shared_future<packages::import_plan> plan_job_;
     bool has_plan_{};
     packages::import_plan plan_;

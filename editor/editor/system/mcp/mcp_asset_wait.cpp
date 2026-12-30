@@ -115,6 +115,7 @@ using loadable_asset_types = asset_type_list<material,
                                              destructible,
                                              font,
                                              script,
+                                             plugin_library,
                                              ui_tree,
                                              style_sheet>;
 
