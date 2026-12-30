@@ -60,7 +60,7 @@ if(UNRAVEL_UNITY_BUILD AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
                                 PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 endif()
 
-if (CMAKE_C_COMPILER_ID MATCHES GNU|Clang AND NOT WIN32)
+if (CMAKE_C_COMPILER_ID MATCHES GNU|Clang AND NOT WIN32 AND NOT APPLE)
   target_link_options(${target_name} PRIVATE -no-pie)
 endif()
 

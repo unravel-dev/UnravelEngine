@@ -181,6 +181,17 @@ if(EMSCRIPTEN)
     set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 endif()
 
+# Static libraries that need the same library put it on a link line more than once, which linkers that read the
+# line in order rely on. Apple's linker does not and warns about each one. Its versions before Xcode 15 know
+# neither the warning nor this option.
+if(APPLE)
+    include(CheckLinkerFlag)
+    check_linker_flag(CXX "LINKER:-no_warn_duplicate_libraries" UNRAVEL_LINKER_HAS_DUPLICATE_LIBRARIES_WARNING)
+    if(UNRAVEL_LINKER_HAS_DUPLICATE_LIBRARIES_WARNING)
+        add_link_options("LINKER:-no_warn_duplicate_libraries")
+    endif()
+endif()
+
 # Set compiler flags based on the compiler and platform
 if (MSVC)
   # For Microsoft Visual C++, use /bigobj

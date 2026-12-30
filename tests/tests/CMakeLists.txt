@@ -51,6 +51,6 @@ set_target_properties(${target_name} PROPERTIES
     WINDOWS_EXPORT_ALL_SYMBOLS ON
 )
 
-if (CMAKE_C_COMPILER_ID MATCHES GNU|Clang AND NOT WIN32)
+if (CMAKE_C_COMPILER_ID MATCHES GNU|Clang AND NOT WIN32 AND NOT APPLE)
   target_link_options(${target_name} PRIVATE -no-pie)
 endif()
