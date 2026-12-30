@@ -256,6 +256,8 @@ inline path persistent_path()
 } // namespace fs
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <pwd.h>
+#include <unistd.h>
 namespace fs
 {
 inline path executable_path(const char* argv0)
@@ -298,7 +300,26 @@ inline void show_in_graphical_env(const path& _path)
 }
 inline path persistent_path()
 {
-	return {};
+	path home;
+	const char* home_variable = getenv("HOME");
+	if(home_variable)
+	{
+		home = home_variable;
+	}
+	if(home.empty())
+	{
+		// A program started without the user's environment still has the user's account.
+		const passwd* account = getpwuid(getuid());
+		if(account && account->pw_dir)
+		{
+			home = account->pw_dir;
+		}
+	}
+	if(home.empty())
+	{
+		return {};
+	}
+	return home / "Library" / "Application Support";
 }
 } // namespace fs
 #elif defined(__linux__)
