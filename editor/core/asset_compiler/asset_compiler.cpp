@@ -20,7 +20,7 @@
 #include <graphics/texture.h>
 #include <graphics/utils/bgfx_utils.h>
 #include <logging/logging.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <serialization/associative_archive.h>
 #include <serialization/binary_archive.h>

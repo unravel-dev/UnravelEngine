@@ -6,7 +6,7 @@
 
 #include <hpp/optional.hpp>
 #include <serialization/document_paths.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <functional>
 #include <limits>

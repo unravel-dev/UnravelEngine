@@ -9,7 +9,7 @@
 #include <engine/scripting/ecs/systems/script_interop.h>
 #include <dotnetpp/dotnetpp.h>
 #include <math/math.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 namespace unravel
 {

@@ -4,7 +4,7 @@
 #include <archive/zip_extract.h>
 #include <filesystem/shared_file.h>
 #include <https/https_download.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <chrono>
 #include <exception>

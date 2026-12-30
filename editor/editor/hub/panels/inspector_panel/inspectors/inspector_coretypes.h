@@ -4,7 +4,7 @@
 #include <chrono>
 #include <filesystem/filesystem.h>
 #include <string>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 namespace unravel
 {

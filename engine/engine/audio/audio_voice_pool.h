@@ -8,7 +8,7 @@
 
 #include <hpp/optional.hpp>
 #include <math/math.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <array>
 #include <chrono>

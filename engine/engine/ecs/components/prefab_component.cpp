@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <hpp/string_view.hpp>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 namespace unravel
 {

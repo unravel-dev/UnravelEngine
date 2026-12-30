@@ -13,7 +13,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include "../threading/threader.h"
 

@@ -56,7 +56,7 @@
 #include <filesystem/filesystem.h>
 #include <graphics/texture.h>
 #include <hpp/optional.hpp>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <algorithm>
 #include <atomic>

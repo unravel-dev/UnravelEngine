@@ -2,7 +2,7 @@
 #include "package_version.h"
 
 #include <engine/meta/ecs/entity.hpp>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <logging/logging.h>
 

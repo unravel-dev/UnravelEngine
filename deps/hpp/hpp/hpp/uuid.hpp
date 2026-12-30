@@ -434,8 +434,9 @@ public:
 
 	[[nodiscard]] constexpr bool is_nil() const noexcept
 	{
-		const constexpr std::array<value_type, 16> nil{{0}};
-		return data == nil;
+		// Not named nil: Apple's headers define that word as a macro.
+		const constexpr std::array<value_type, 16> zeros{{0}};
+		return data == zeros;
 	}
 
 	void swap(uuid& other) noexcept

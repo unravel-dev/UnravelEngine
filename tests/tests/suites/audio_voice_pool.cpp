@@ -35,7 +35,7 @@
 #include <audiopp/device.h>
 #include <audiopp/exception.h>
 #include <audiopp/source.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <chrono>
 #include <cmath>

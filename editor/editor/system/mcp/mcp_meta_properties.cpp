@@ -32,7 +32,7 @@
 #include <math/color.h>
 #include <math/curve.h>
 #include <reflection/reflection.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <array>
 #include <cctype>

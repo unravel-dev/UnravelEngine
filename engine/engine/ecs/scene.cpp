@@ -4,7 +4,7 @@
 
 #include <algorithm>
 #include <functional>
-#include "uuid/uuid.h"
+#include "uuid/generate_uuid.h"
 #include <engine/ecs/components/id_component.h>
 #include <engine/ecs/components/layer_component.h>
 #include <engine/ecs/components/tag_component.h>

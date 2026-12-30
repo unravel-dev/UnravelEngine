@@ -23,7 +23,7 @@
 #include "entt/entity/fwd.hpp"
 #include "logging/logging.h"
 #include "reflection/reflection.h"
-#include "uuid/uuid.h"
+#include "uuid/generate_uuid.h"
 #include <version/version.h>
 
 #include <algorithm>

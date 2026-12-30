@@ -5,7 +5,7 @@
 #include <editor/assets/asset_actions.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <filesystem/filesystem.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <algorithm>
 #include <cstring>

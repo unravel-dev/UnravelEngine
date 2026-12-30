@@ -7,7 +7,7 @@
 
 #include <context/context.hpp>
 #include <hpp/optional.hpp>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <cstdint>
 #include <string>

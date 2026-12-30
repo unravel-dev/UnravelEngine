@@ -11,7 +11,7 @@
 #include <serialization/associative_archive.h>
 #include <serialization/serialization.h>
 #include <string_utils/utils.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <algorithm>
 #include <charconv>

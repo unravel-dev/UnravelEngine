@@ -4,7 +4,7 @@
 #include <engine/assets/asset_manager.h>
 
 #include <dotnetpp/dotnetpp.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 namespace unravel
 {

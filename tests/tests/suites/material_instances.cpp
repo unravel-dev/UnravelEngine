@@ -41,7 +41,7 @@
 #include <engine/rendering/model.h>
 
 #include <hpp/string_view.hpp>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 #include <serialization/associative_archive.h>
 #include <serialization/binary_archive.h>
 #include <serialization/document_paths.h>

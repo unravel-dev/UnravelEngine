@@ -3,7 +3,7 @@
 #include <engine/assets/impl/asset_extensions.h>
 
 #include <box3d/types.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <algorithm>
 #include <cmath>

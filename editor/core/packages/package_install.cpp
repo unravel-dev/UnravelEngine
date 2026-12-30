@@ -1,7 +1,7 @@
 #include "package_install.h"
 
 #include <engine/assets/impl/asset_writer.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 #include <version/version.h>
 
 #include <logging/logging.h>

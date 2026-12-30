@@ -46,7 +46,7 @@
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <filesystem/filesystem.h>
 #include <process/subprocess.hpp>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <algorithm>
 #include <fstream>

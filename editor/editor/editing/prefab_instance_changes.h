@@ -5,7 +5,7 @@
 #include <engine/meta/ecs/entity.hpp>
 
 #include <entt/entity/handle.hpp>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <memory>
 #include <string>

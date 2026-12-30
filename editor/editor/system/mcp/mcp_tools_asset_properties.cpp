@@ -24,7 +24,7 @@
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_instance.h>
 #include <filesystem/filesystem.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <algorithm>
 #include <string>

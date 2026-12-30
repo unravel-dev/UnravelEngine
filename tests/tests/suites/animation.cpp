@@ -31,7 +31,7 @@
 #include <engine/animation/animation_player.h>
 #include <engine/animation/ecs/components/animation_component.h>
 #include <engine/threading/threader.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <logging/logging.h>
 

@@ -11,7 +11,7 @@
 #include <math/math.h>
 #include <functional>
 #include <sstream>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 #include <vector>
 
 namespace unravel

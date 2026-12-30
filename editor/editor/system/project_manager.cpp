@@ -34,7 +34,7 @@
 // must be below all
 #include <engine/assets/impl/asset_writer.h>
 
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <algorithm>
 #include <filesystem/watcher.h>

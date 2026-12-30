@@ -10,7 +10,7 @@
 #include <engine/rendering/material_graph/material_graph.h>
 #include <engine/rendering/material_instance.h>
 #include <hpp/optional.hpp>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 #include <audiopp/source.h>
 
 namespace gfx

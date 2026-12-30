@@ -9,7 +9,7 @@
 #include <hpp/string_view.hpp>
 #include <set>
 #include <vector>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 namespace unravel
 {

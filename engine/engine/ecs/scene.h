@@ -1,7 +1,7 @@
 #pragma once
 #include <engine/engine_export.h>
 
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include "prefab.h"
 #include "scene_group.h"

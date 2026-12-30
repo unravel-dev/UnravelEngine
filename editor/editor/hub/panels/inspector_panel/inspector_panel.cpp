@@ -21,7 +21,7 @@
 #include <engine/ecs/components/id_component.h>
 #include <engine/ecs/scene.h>
 #include <engine/meta/ecs/entity.hpp>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <algorithm>

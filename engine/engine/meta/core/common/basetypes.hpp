@@ -1,6 +1,6 @@
 #pragma once
 
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 #include <base/basetypes.hpp>
 #include <serialization/serialization.h>
 

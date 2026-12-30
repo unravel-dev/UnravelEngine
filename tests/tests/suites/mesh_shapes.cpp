@@ -37,7 +37,7 @@
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/mesh_shape.h>
 #include <graphics/graphics.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <algorithm>
 #include <chrono>

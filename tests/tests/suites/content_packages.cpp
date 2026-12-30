@@ -41,7 +41,7 @@
 
 #include <engine/meta/assets/asset_database.hpp>
 #include <filesystem/filesystem.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 #include <version/version.h>
 
 #include <algorithm>

@@ -6,7 +6,7 @@
 #include <engine/rendering/pipeline/passes/blit_pass.h>
 #include <graphics/frame_buffer.h>
 #include <graphics/render_view.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <memory>
 #include <unordered_map>

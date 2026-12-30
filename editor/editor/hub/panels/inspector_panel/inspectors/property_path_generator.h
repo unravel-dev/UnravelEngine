@@ -3,7 +3,7 @@
 #include <reflection/reflection.h>
 #include <string>
 #include <vector>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 namespace unravel
 {

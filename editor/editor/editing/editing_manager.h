@@ -2,7 +2,7 @@
 #include "editor_actions.h"
 #include "gizmo_settings.h"
 #include "view_setup.h"
-#include "uuid/uuid.h"
+#include "uuid/generate_uuid.h"
 
 #include <base/basetypes.hpp>
 #include <context/context.hpp>
@@ -11,7 +11,7 @@
 #include <engine/ecs/components/tag_component.h>
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <math/math.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <editor/imgui/integration/imgui.h>
 #include <editor/hub/panels/inspector_panel/inspectors/inspectors.h>

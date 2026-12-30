@@ -95,7 +95,7 @@
 #include <engine/rendering/material_instance.h>
 #include <engine/rendering/particles/ps/particle_gpu_schema.h>
 #include <engine/rendering/skinning_palette_buffer.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 #include <filesystem/filesystem.h>
 #include <graphics/graphics.h>
 #include <serialization/associative_archive.h>

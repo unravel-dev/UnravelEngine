@@ -4,7 +4,7 @@
 #include <engine/terrain/ecs/systems/terrain_system.h>
 #include <engine/terrain/terrain_gi.h>
 #include <engine/terrain/terrain_renderer.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <engine/rendering/gi/gi_constants.h>
 #include <engine/rendering/gi/gi_hash.h>

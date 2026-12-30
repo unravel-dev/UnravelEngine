@@ -70,7 +70,7 @@
 #include <serialization/document_paths.h>
 #include <serialization/serialization.h>
 #include <threadpp/thread_pool.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <algorithm>
 #include <cmath>

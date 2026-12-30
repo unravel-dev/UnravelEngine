@@ -16,7 +16,7 @@
 #include <editor/system/project_manager.h>
 #include <math/color.h>
 #include <math/math.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <engine/assets/asset_handle.h>
 #include <engine/assets/impl/asset_extensions.h>

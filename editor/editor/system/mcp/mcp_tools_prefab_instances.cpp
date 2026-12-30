@@ -9,7 +9,7 @@
 #include <editor/editing/prefab_instance_changes.h>
 #include <editor/system/mcp_manager.h>
 #include <engine/ecs/components/prefab_component.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <fstream>
 #include <memory>

@@ -35,7 +35,7 @@
 #include <graphics/texture.h>
 #include <hpp/finally.hpp>
 #include <hpp/optional.hpp>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <map>
 #include <sstream>

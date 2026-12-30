@@ -17,7 +17,7 @@
 #include <filesystem/filesystem.h>
 #include <seq/seq.h>
 #include <simulation/simulation.h>
-#include <uuid/uuid.h>
+#include <uuid/generate_uuid.h>
 
 #include <algorithm>
 #include <iterator>
