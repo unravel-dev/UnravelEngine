@@ -70,7 +70,8 @@ constexpr std::uint32_t RANDOM_SEED = 12345u;
 constexpr std::streamoff SEEK_PROBE_OFFSET = 70000;
 constexpr int PARALLEL_READERS = 4;
 constexpr int PARALLEL_MOUNT_ROUNDS = 200;
-constexpr auto PARALLEL_ROUND_TIMEOUT = std::chrono::milliseconds(200);
+/// Ends a round no reader finds the entry in; far more than a loaded machine needs.
+constexpr auto PARALLEL_ROUND_LIMIT = std::chrono::seconds(30);
 // The format's layout, as the tests that edit a pack by hand need it (filesystem/pack_format.h).
 constexpr std::size_t PACK_TEST_BLOCK_SIZE = 64 * 1024;
 constexpr std::size_t PACK_TEST_FOOTER_SIZE = 48;
@@ -507,7 +508,9 @@ void test_parallel_reads_during_mounts()
     std::string error;
     check(fs::write_pack(get_temp_folder() / "parallel.pak", inputs, {}, error), "the pack is written");
     std::atomic<bool> is_done{false};
-    std::atomic<int> found_count{0};
+    // The round whose pack is mounted, and the round of the last read that found the entry.
+    std::atomic<int> mounted_round{0};
+    std::atomic<int> found_round{0};
     std::atomic<int> torn_count{0};
     std::vector<std::thread> readers;
     for(int i = 0; i < PARALLEL_READERS; ++i)
@@ -517,35 +520,40 @@ void test_parallel_reads_during_mounts()
             {
                 while(!is_done.load())
                 {
+                    const int round = mounted_round.load();
                     const auto file = fs::find_packed_file(get_protocol_path("compiled/parallel.asset"));
                     if(!file.is_found())
                     {
                         continue;
                     }
-                    ++found_count;
                     const bool is_whole = file.size == compressed.size() && std::memcmp(file.data, compressed.data(), file.size) == 0;
                     torn_count += is_whole ? 0 : 1;
+                    found_round.store(round);
                 }
             });
     }
-    for(int round = 0; round < PARALLEL_MOUNT_ROUNDS; ++round)
+    int completed_rounds = 0;
+    for(int round = 1; round <= PARALLEL_MOUNT_ROUNDS; ++round)
     {
-        fs::mount_pack(TEST_PROTOCOL, get_temp_folder() / "parallel.pak", error);
-        // Unmount only once a reader found the entry, so reads and unmounts overlap every round.
-        const int found_before = found_count.load();
-        const auto deadline = std::chrono::steady_clock::now() + PARALLEL_ROUND_TIMEOUT;
-        while(found_count.load() == found_before && std::chrono::steady_clock::now() < deadline)
-        {
-            std::this_thread::yield();
-        }
+        const bool is_mounted = fs::mount_pack(TEST_PROTOCOL, get_temp_folder() / "parallel.pak", error);
+        mounted_round.store(round);
+        // Unmount only once a read that began in this round found the entry, so reads and unmounts overlap every round.
+        const bool is_found = is_mounted && wait_until([&]() { return found_round.load() == round; },
+                                                       PARALLEL_ROUND_LIMIT,
+                                                       "a reader finds the entry of the mounted pack");
         fs::unmount_packs();
+        if(!is_found)
+        {
+            break;
+        }
+        ++completed_rounds;
     }
     is_done = true;
     for(auto& reader : readers)
     {
         reader.join();
     }
-    check(found_count.load() >= PARALLEL_MOUNT_ROUNDS, "readers found the entry in every round");
+    check_eq(completed_rounds, PARALLEL_MOUNT_ROUNDS, "readers found the entry in every round");
     check(torn_count.load() == 0, "every read during mounts and unmounts returns the whole entry or nothing");
 }
 

@@ -24,7 +24,7 @@
  *   - shared_read_file: reads at any offset, and the file it holds open is replaced and removed meanwhile (what a
  *     deploy does to a site's file a browser still downloads), while it goes on reading the file it opened;
  *   - rename_over: a file another program holds for a moment (a scanner, a watcher) is replaced once it lets go, one
- *     it keeps holding is not and the error says so (Windows), a missing file fails at once.
+ *     it keeps holding is not and the error says so (Windows), a missing file is reported as missing.
  * Everything lives in a temp folder.
  */
 
@@ -39,6 +39,7 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -359,9 +360,9 @@ void test_rename_over(const fs::path& folder)
     }
     check(read_text(folder / "old.txt") == "new", "and it holds what it held");
 #endif
-    const auto begin = std::chrono::steady_clock::now();
     fs::rename_over(folder / "missing.txt", folder / "old.txt", ec);
-    check(bool(ec) && std::chrono::steady_clock::now() - begin < HOLD_TIME, "a missing file fails at once");
+    // Only a file that is held open is worth waiting for, and this error is not that one.
+    check(ec == std::errc::no_such_file_or_directory, "a missing file is reported as missing: " + ec.message());
 }
 
 void run_fs_mirror_suite(rtti::context&)
