@@ -140,7 +140,7 @@ void draw_placeholder(ImDrawList* draw_list,
                       const char* glyph)
 {
     draw_gradient(draw_list, rect, get_name_color(name), rounding, corners);
-    draw_list->AddRect(rect.Min, rect.Max, SCREEN_ART_INNER_BORDER_COLOR, rounding, corners);
+    draw_list->AddRect(rect.Min, rect.Max, SCREEN_ART_INNER_BORDER_COLOR, rounding, 1.0f, corners);
     const std::string initial = glyph != nullptr ? std::string(glyph) : get_monogram(name);
     // The icon glyphs are merged into the bold weight, not into the black one.
     ImFont* font = ImGui::GetFont(glyph != nullptr ? ImGui::Font::Bold : ImGui::Font::Black);
@@ -153,8 +153,8 @@ void draw_placeholder(ImDrawList* draw_list,
 void draw_spinner(ImDrawList* draw_list, const ImVec2& center, float radius, float thickness, ImU32 color)
 {
     const float start_angle = static_cast<float>(ImGui::GetTime()) * SCREEN_ART_SPINNER_SPEED;
-    draw_list->AddCircle(center, radius, SCREEN_ART_SPINNER_TRACK_COLOR, 0, thickness);
+    draw_list->AddCircle(center, radius, SCREEN_ART_SPINNER_TRACK_COLOR, 0, thickness, ImDrawFlags_StrokeCenter);
     draw_list->PathArcTo(center, radius, start_angle, start_angle + SCREEN_ART_SPINNER_ARC);
-    draw_list->PathStroke(color, ImDrawFlags_None, thickness);
+    draw_list->PathStroke(color, thickness);
 }
 } // namespace unravel::screen_art

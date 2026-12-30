@@ -75,7 +75,7 @@ namespace ImGui {
                 const ImVec2 p1 = {barArea.Min.x + (float)i * (perFrameWidth / (float)primaryFrames), barArea.Max.y};
                 const ImVec2 p2 = {barArea.Min.x + (float)i * (perFrameWidth / (float)primaryFrames), barArea.Max.y - lineHeight};
 
-                drawList->AddLine(p1,p2, IM_COL32_WHITE, 1.0f);
+                drawList->AddLineV(p1.x, p2.y, p1.y, IM_COL32_WHITE);
 
                 if(drawFrameText && secondaryFrame) {
                     char text[10];
@@ -109,7 +109,7 @@ namespace ImGui {
     {
         if(!drawList) drawList = ImGui::GetWindowDrawList();
 
-        drawList->AddRect(cursor,cursor + size,ColorConvertFloat4ToU32(color),rounding, 0, borderSize);
+        drawList->AddRect(cursor,cursor + size,ColorConvertFloat4ToU32(color),rounding, borderSize);
     }
 
     void RenderNeoTimelane(bool selected,const ImVec2 & cursor, const ImVec2& size, const ImVec4& highlightColor, ImDrawList *drawList) {
@@ -148,7 +148,7 @@ namespace ImGui {
 
         const auto pair = getCurrentFrameLine(pointerBB, timelineHeight);
 
-        drawList->AddLine(pair.a, pair.b, ColorConvertFloat4ToU32(color), lineWidth);
+        drawList->AddLineV(pair.a.x, pair.a.y, pair.b.y, ColorConvertFloat4ToU32(color), lineWidth, ImDrawFlags_StrokeCenterBiased);
 
         drawList->PopClipRect();
 

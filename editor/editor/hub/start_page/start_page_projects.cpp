@@ -362,7 +362,7 @@ void start_page::draw_project_card(const project_entry& entry, const ImVec2& siz
     widgets::draw_card_frame(draw_list, rect, rounding, is_hovered, state.is_selected);
     // Inside the border, so the frame stays whole around the picture.
     const ImRect image_rect(pos + ImVec2(1.0f, 1.0f), ImVec2(rect.Max.x - 1.0f, pos.y + ImFloor(size.x * PROJECTS_VIEW_IMAGE_ASPECT)));
-    draw_project_image(draw_list, entry, image_rect, rounding - 1.0f, ImDrawFlags_RoundCornersTop);
+    draw_project_image(draw_list, entry, image_rect, rounding - 1.0f, ImDrawFlags_RoundTop);
     const float padding = to_pixels(PROJECTS_VIEW_CARD_PADDING);
     const float text_x = pos.x + padding;
     const float max_x = rect.Max.x - padding;
@@ -396,7 +396,7 @@ void start_page::draw_project_row(const project_entry& entry, const item_state& 
     const float image_height = size.y - 2.0f * padding;
     const ImVec2 image_min(pos.x + padding, pos.y + padding);
     const ImRect image_rect(image_min, image_min + ImVec2(ImFloor(image_height / PROJECTS_VIEW_IMAGE_ASPECT), image_height));
-    draw_project_image(draw_list, entry, image_rect, to_pixels(PROJECTS_VIEW_IMAGE_ROUNDING), ImDrawFlags_RoundCornersAll);
+    draw_project_image(draw_list, entry, image_rect, to_pixels(PROJECTS_VIEW_IMAGE_ROUNDING), ImDrawFlags_RoundAll);
     const project_meta meta{entry.modified_label, entry.engine_version, entry.is_missing, entry.is_engine_older, entry.is_engine_newer};
     const float line_gap = to_pixels(PROJECTS_VIEW_LINE_GAP);
     const float top = ImFloor(rect.GetCenter().y - ImGui::GetFontSize() - line_gap * 0.5f);

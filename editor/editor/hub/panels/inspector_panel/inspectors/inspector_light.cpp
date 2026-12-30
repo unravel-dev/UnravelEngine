@@ -112,12 +112,12 @@ void draw_temperature_bar(const ImVec2& bar_min,
                              ImVec2(bar_min.x + cap + 1.0f, bar_max.y),
                              get_color_at(0.0f),
                              rounding,
-                             ImDrawFlags_RoundCornersLeft);
+                             ImDrawFlags_RoundLeft);
     draw_list->AddRectFilled(ImVec2(bar_max.x - cap - 1.0f, bar_min.y),
                              bar_max,
                              get_color_at(1.0f),
                              rounding,
-                             ImDrawFlags_RoundCornersRight);
+                             ImDrawFlags_RoundRight);
     const float width = bar_max.x - bar_min.x;
     const float band_width = (width - 2.0f * cap) / float(TEMPERATURE_BAR_SEGMENTS);
     if(band_width <= 0.0f)
@@ -442,9 +442,10 @@ void draw_cascade_bar_segments(const std::array<float, shadow::max_cascade_count
 {
     auto* draw_list = ImGui::GetWindowDrawList();
     const float width = bar_max.x - bar_min.x;
+    // Whole pixels, so that neighbouring segments meet.
     const auto to_x = [&](float distance)
     {
-        return bar_min.x + width * std::clamp(distance / far_plane, 0.0f, 1.0f);
+        return ImRoundSigned(bar_min.x + width * std::clamp(distance / far_plane, 0.0f, 1.0f));
     };
     const ImU32 faded_color = ImGui::GetColorU32(ImGuiCol_FrameBg);
     draw_list->AddRectFilled(bar_min, bar_max, faded_color);

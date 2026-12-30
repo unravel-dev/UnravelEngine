@@ -32,8 +32,8 @@ struct hierarchy_search
     /// The first matching component of each entity found by one.
     std::unordered_map<entt::entity, hierarchy_component_match> component_matches;
     std::unordered_set<entt::entity> shown;
-    /// The first term that is not for components only, marked in the names that match.
-    std::string highlight;
+    /// The words of the first term that is not for components only, marked in the names that match.
+    std::vector<std::string> highlighted_words;
     bool is_active{};
 
     auto is_shown(entt::entity entity) const -> bool

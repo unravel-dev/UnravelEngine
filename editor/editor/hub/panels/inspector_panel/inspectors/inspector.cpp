@@ -153,7 +153,7 @@ void update_divider(const std::string& row_name, float divider_x)
     if(hovered || held || storage->GetBool(DIVIDER_HELD_KEY))
     {
         const ImU32 color = ImGui::GetColorU32(hovered && !held ? ImGuiCol_SeparatorHovered : ImGuiCol_SeparatorActive);
-        window->DrawList->AddLine(ImVec2(divider_x, bb.Min.y), ImVec2(divider_x, bb.Max.y), color, DIVIDER_LINE_THICKNESS);
+        window->DrawList->AddLineV(divider_x, bb.Min.y, bb.Max.y, color, DIVIDER_LINE_THICKNESS);
     }
 }
 

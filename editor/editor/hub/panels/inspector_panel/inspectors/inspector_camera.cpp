@@ -544,12 +544,12 @@ void draw_viewport_rect_drag_marks(ImDrawList* draw_list,
     if(drag.snapped_x >= 0.0f)
     {
         const float x = ImFloor(canvas.to_window(drag.snapped_x, 0.0f).x);
-        draw_list->AddLine(ImVec2(x, canvas.min.y), ImVec2(x, canvas.get_max().y), guide_color);
+        draw_list->AddLineV(x, canvas.min.y, canvas.get_max().y, guide_color);
     }
     if(drag.snapped_y >= 0.0f)
     {
         const float y = ImFloor(canvas.to_window(0.0f, drag.snapped_y).y);
-        draw_list->AddLine(ImVec2(canvas.min.x, y), ImVec2(canvas.get_max().x, y), guide_color);
+        draw_list->AddLineH(canvas.min.x, canvas.get_max().x, y, guide_color);
     }
     if(!screen.size.is_valid())
     {
@@ -585,8 +585,8 @@ void draw_viewport_rect_canvas(ImDrawList* draw_list,
 
     const ImU32 middle_color = ImGui::GetColorU32(ImGuiCol_Text, 0.08f);
     const ImVec2 middle = canvas.to_window(0.5f, 0.5f);
-    draw_list->AddLine(ImVec2(ImFloor(middle.x), canvas.min.y), ImVec2(ImFloor(middle.x), max.y), middle_color);
-    draw_list->AddLine(ImVec2(canvas.min.x, ImFloor(middle.y)), ImVec2(max.x, ImFloor(middle.y)), middle_color);
+    draw_list->AddLineV(ImFloor(middle.x), canvas.min.y, max.y, middle_color);
+    draw_list->AddLineH(canvas.min.x, max.x, ImFloor(middle.y), middle_color);
 
     const ImRect shown = canvas.to_window(rect);
     const size_t drawn_before = std::min(screen.drawn_before, screen.cameras.size());
@@ -600,7 +600,7 @@ void draw_viewport_rect_canvas(ImDrawList* draw_list,
         draw_viewport_rect_neighbour(draw_list, canvas, screen.cameras[i]);
     }
     const float line = std::max(1.0f, ImFloor(VIEWPORT_RECT_LINE_EM * ImGui::GetFontSize()));
-    draw_list->AddRect(shown.Min, shown.Max, get_viewport_rect_accent(1.0f), 0.0f, 0, line);
+    draw_list->AddRect(shown.Min, shown.Max, get_viewport_rect_accent(1.0f), 0.0f, line);
     if(look.is_editable && (look.is_hovered || look.is_dragging))
     {
         draw_viewport_rect_handles(draw_list, shown, look.part);

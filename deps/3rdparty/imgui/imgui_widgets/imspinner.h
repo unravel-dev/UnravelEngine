@@ -206,7 +206,7 @@ struct SpinnerConfig
             ImVec2 p = point_func(i);                                                                                  \
             window->DrawList->PathLineTo(ImVec2(centre.x + p.x, centre.y + p.y));                                      \
         }                                                                                                              \
-        window->DrawList->PathStroke(dbc, 0, dth);                                                                     \
+        window->DrawList->PathStroke(dbc, dth);                                                                     \
     }
 
 inline ImColor color_alpha(ImColor c, float alpha)
@@ -734,7 +734,7 @@ inline void SpinnerLoadingRing(const char* label,
         const float begin_ang = start_ang - PI_DIV_2 + delta_angle * i;
         ImColor c = ImColor::HSV(out_h + i * (1.f / segments * 2.f), out_s, out_v);
         window->DrawList->PathArcTo(centre, radius, begin_ang, begin_ang + delta_angle, num_segments);
-        window->DrawList->PathStroke(color_alpha(c, 1.f), false, thickness);
+        window->DrawList->PathStroke(color_alpha(c, 1.f), thickness);
     }
 }
 
@@ -1089,7 +1089,7 @@ inline void SpinnerVDots(const char* label,
         const float a = start + (i * angle_offset);
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius, centre.y + ImSin(a) * radius));
     }
-    window->DrawList->PathStroke(color_alpha(color, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(color, 1.f), thickness);
 }
 
 inline void SpinnerBounceDots(const char* label,
@@ -1845,7 +1845,7 @@ inline void SpinnerTwinAng(const char* label,
             break;
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius1, centre.y + ImSin(a) * radius1));
     }
-    window->DrawList->PathStroke(color_alpha(color1, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(color1, 1.f), thickness);
 
     window->DrawList->PathClear();
     for(size_t i = 0; i < num_segments / 2; i++)
@@ -1856,7 +1856,7 @@ inline void SpinnerTwinAng(const char* label,
             break;
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius2, centre.y + ImSin(a) * radius2));
     }
-    window->DrawList->PathStroke(color_alpha(color2, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(color2, 1.f), thickness);
 }
 
 inline void SpinnerFilling(const char* label,
@@ -1888,7 +1888,7 @@ inline void SpinnerFilling(const char* label,
             break;
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius, centre.y + ImSin(a) * radius));
     }
-    window->DrawList->PathStroke(color_alpha(color2, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(color2, 1.f), thickness);
 }
 
 inline void SpinnerFillingMem(const char* label,
@@ -1926,7 +1926,7 @@ inline void SpinnerFillingMem(const char* label,
             break;
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius, centre.y + ImSin(a) * radius));
     }
-    window->DrawList->PathStroke(color_alpha(color, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(color, 1.f), thickness);
 }
 
 inline void SpinnerTopup(const char* label,
@@ -1950,8 +1950,8 @@ inline void SpinnerTopup(const char* label,
     window->DrawList->PathClear();
     window->DrawList->PathArcTo(centre, radius1, abegin, aend, num_segments * 2);
 
-    ImDrawListFlags save = window->DrawList->Flags;
-    window->DrawList->Flags &= ~ImDrawListFlags_AntiAliasedFill;
+    ImDrawFlags save = window->DrawList->Flags;
+    window->DrawList->Flags &= ~ImDrawFlags_AAFill;
 
     window->DrawList->PathFillConvex(color_alpha(color, 1.f));
 
@@ -2011,7 +2011,7 @@ inline void SpinnerTwinAng180(const char* label,
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(ared) * radiusmode(ared, radius2, -1.1f),
                                             centre.y + ImSin(ared) * radiusmode(ared, radius2, -1.1f)));
     }
-    window->DrawList->PathStroke(color_alpha(color2, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(color2, 1.f), thickness);
 
     window->DrawList->PathClear();
     for(size_t i = 0; i <= 2 * num_segments + 1; i++)
@@ -2026,7 +2026,7 @@ inline void SpinnerTwinAng180(const char* label,
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radiusmode(a, radius1, 1.f),
                                             centre.y + ImSin(a) * radiusmode(a, radius1, 1.f)));
     }
-    window->DrawList->PathStroke(color_alpha(color1, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(color1, 1.f), thickness);
 }
 
 inline void SpinnerTwinAng360(const char* label,
@@ -2063,7 +2063,7 @@ inline void SpinnerTwinAng360(const char* label,
             break;
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(ared) * radius2, centre.y + ImSin(ared) * radius2));
     }
-    window->DrawList->PathStroke(color_alpha(color2, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(color2, 1.f), thickness);
 
     window->DrawList->PathClear();
     for(size_t i = 0; i <= num_segments + 1; i++)
@@ -2076,7 +2076,7 @@ inline void SpinnerTwinAng360(const char* label,
             break;
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(-ared) * radius1, centre.y + ImSin(-ared) * radius1));
     }
-    window->DrawList->PathStroke(color_alpha(color1, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(color1, 1.f), thickness);
 }
 
 inline void SpinnerIncDots(const char* label,
@@ -2343,7 +2343,7 @@ inline void SpinnerAngTwin(const char* label,
         const float a = start + (i * bg_angle_offset);
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius1, centre.y + ImSin(a) * radius1));
     }
-    window->DrawList->PathStroke(color_alpha(bg, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(bg, 1.f), thickness);
 
     const float angle_offset = angle / num_segments;
     for(size_t arc_num = 0; arc_num < arcs; ++arc_num)
@@ -2362,7 +2362,7 @@ inline void SpinnerAngTwin(const char* label,
             const float a = start + b + arc_start * arc_num + (i * angle_offset);
             window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius2, centre.y + ImSin(a) * radius2));
         }
-        window->DrawList->PathStroke(color_alpha(color, 1.f), false, thickness);
+        window->DrawList->PathStroke(color_alpha(color, 1.f), thickness);
     }
 }
 
@@ -2390,7 +2390,7 @@ inline void SpinnerArcRotation(const char* label,
             const float a = start + b + arc_angle * arc_num + (i * angle_offset);
             window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius, centre.y + ImSin(a) * radius));
         }
-        window->DrawList->PathStroke(c, false, thickness);
+        window->DrawList->PathStroke(c, thickness);
     }
 }
 
@@ -2448,7 +2448,7 @@ inline void SpinnerArcFade(const char* label,
             c.Value.w = ImMax(0.05f, c.Value.w + woff);
         }
 
-        window->DrawList->PathStroke(color_alpha(c, 1.f), false, thickness);
+        window->DrawList->PathStroke(color_alpha(c, 1.f), thickness);
     }
 }
 
@@ -2472,7 +2472,7 @@ inline void SpinnerSimpleArcFade(const char* label,
             const float a = t * start + arc_angle * arc_num + (i * angle_offset) - PI_DIV_2 - PI_DIV_4 + delta;
             window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius * k, centre.y + ImSin(a) * radius * k));
         }
-        window->DrawList->PathStroke(color_alpha(c, 1.f), false, thickness);
+        window->DrawList->PathStroke(color_alpha(c, 1.f), thickness);
     };
 
     for(size_t arc_num = 0; arc_num < 2; ++arc_num)
@@ -3180,7 +3180,7 @@ inline void SpinnerFilledArcRing(const char* label,
         const float ar_b = (i * (pi_mul_2 / num_segments));
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(ar_b) * radius, centre.y + ImSin(ar_b) * radius));
     }
-    window->DrawList->PathStroke(color_alpha(bg, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(bg, 1.f), thickness);
 
     for(size_t arc_num = 0; arc_num < arcs; ++arc_num)
     {
@@ -3208,7 +3208,7 @@ inline void SpinnerFilledArcRing(const char* label,
             const float ar_b = arc_angle * arc_num + (i * angle_offset) - pi_div_2;
             window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(ar_b) * radius, centre.y + ImSin(ar_b) * radius));
         }
-        window->DrawList->PathStroke(color_alpha(color, ImMax(0.f, 1.f - alpha)), false, thickness);
+        window->DrawList->PathStroke(color_alpha(color, ImMax(0.f, 1.f - alpha)), thickness);
     }
 }
 
@@ -3270,7 +3270,7 @@ inline void SpinnerTwinBall(const char* label,
         const float a = start + (i * bg_angle_offset);
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius1, centre.y + ImSin(a) * radius1));
     }
-    window->DrawList->PathStroke(color_alpha(bg, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(bg, 1.f), thickness);
 
     for(size_t b_num = 0; b_num < balls; ++b_num)
     {
@@ -3358,7 +3358,7 @@ inline void SpinnerSolarArcs(const char* label,
             const float a = (ii * bg_angle_offset);
             window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * rb, centre.y + ImSin(a) * rb * mul));
         }
-        window->DrawList->PathStroke(color_alpha(bg, 1.f), false, thickness * 0.8f);
+        window->DrawList->PathStroke(color_alpha(bg, 1.f), thickness * 0.8f);
     }
 
     for(int i = 0; i < balls; ++i)
@@ -3441,7 +3441,7 @@ inline void SpinnerRainbowCircle(const char* label,
                 window->DrawList->PathLineTo(
                     ImVec2(centre.x + ImCos(IM_PI - alpha_start - a) * rb, centre.y + ImSin(a) * rb * mul + py));
             }
-            window->DrawList->PathStroke(color_alpha(c, 1.f), false, thickness * 0.8f);
+            window->DrawList->PathStroke(color_alpha(c, 1.f), thickness * 0.8f);
         }
     }
 }
@@ -3525,7 +3525,7 @@ inline void SpinnerPulsarBall(const char* label,
             const float a = b + arc_start * arc_num + (i * angle_offset);
             window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * maxht, centre.y + ImSin(a) * maxht));
         }
-        window->DrawList->PathStroke(color_alpha(color, 1.f), false, thickness);
+        window->DrawList->PathStroke(color_alpha(color, 1.f), thickness);
     }
 }
 
@@ -3613,7 +3613,7 @@ inline void SpinnerAngTriple(const char* label,
         const float a = start1 + (i * angle_offset);
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius1, centre.y + ImSin(a) * radius1));
     }
-    window->DrawList->PathStroke(color_alpha(c1, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(c1, 1.f), thickness);
 
     float start2 = (float)ImGui::GetTime() * 1.2f * speed;
     window->DrawList->PathClear();
@@ -3622,7 +3622,7 @@ inline void SpinnerAngTriple(const char* label,
         const float a = start2 + (i * angle_offset);
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(-a) * radius2, centre.y + ImSin(-a) * radius2));
     }
-    window->DrawList->PathStroke(color_alpha(c2, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(c2, 1.f), thickness);
 
     float start3 = (float)ImGui::GetTime() * 0.9f * speed;
     window->DrawList->PathClear();
@@ -3631,7 +3631,7 @@ inline void SpinnerAngTriple(const char* label,
         const float a = start3 + (i * angle_offset);
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius3, centre.y + ImSin(a) * radius3));
     }
-    window->DrawList->PathStroke(color_alpha(c3, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(c3, 1.f), thickness);
 }
 
 inline void SpinnerAngEclipse(const char* label,
@@ -4087,7 +4087,7 @@ inline void SpinnerCircleDrop(const char* label,
         const float a = (i * bg_angle_offset);
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius, centre.y + ImSin(a) * radius));
     }
-    window->DrawList->PathStroke(color_alpha(bg, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(bg, 1.f), thickness);
 }
 
 inline void SpinnerSurroundedIndicator(const char* label,
@@ -4113,7 +4113,7 @@ inline void SpinnerSurroundedIndicator(const char* label,
         for(int i = 0; i <= num_segments; i++)
             window->DrawList->PathLineTo(
                 ImVec2(centre.x + ImCos(i * bg_angle_offset) * radius, centre.y + ImSin(i * bg_angle_offset) * radius));
-        window->DrawList->PathStroke(color_alpha(c, 1.f), false, th);
+        window->DrawList->PathStroke(color_alpha(c, 1.f), th);
     };
 
     lerp_koeff = (ImSin((float)ImGui::GetTime() * speed * 1.6f) + 1.f) * 0.5f;
@@ -4148,7 +4148,7 @@ inline void SpinnerWifiIndicator(const char* label,
         for(int i = 0; i <= num_segments; i++)
             window->DrawList->PathLineTo(
                 ImVec2(pc.x + ImCos(as + i * bg_angle_offset) * r, pc.y + ImSin(as + i * bg_angle_offset) * r));
-        window->DrawList->PathStroke(color_alpha(c, 1.f), false, th);
+        window->DrawList->PathStroke(color_alpha(c, 1.f), th);
     };
 
     const float interval = (size.x * 0.7f) / dots;
@@ -4282,7 +4282,7 @@ inline void SpinnerFlowingGradient(const char* label,
         const float a = (i * bg_angle_offset);
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * radius, centre.y + ImSin(a) * radius));
     }
-    window->DrawList->PathStroke(bg, false, thickness);
+    window->DrawList->PathStroke(bg, thickness);
 
     auto draw_gradient = [&](const std::function<float(size_t)>& b,
                              const std::function<float(size_t)>& e,
@@ -4360,7 +4360,7 @@ inline void SpinnerRotateSegments(const char* label,
                 window->DrawList->PathLineTo(
                     ImVec2(centre.x + ImCos(a * reverse) * r, centre.y + ImSin(a * reverse) * r));
             }
-            window->DrawList->PathStroke(color_alpha(color, 1.f), false, thickness);
+            window->DrawList->PathStroke(color_alpha(color, 1.f), thickness);
         }
 
         r -= (thickness + 1);
@@ -4414,7 +4414,7 @@ inline void SpinnerRotateGear(const char* label,
         const float a = (i * bg_angle_offset);
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * bg_radius, centre.y + ImSin(a) * bg_radius));
     }
-    window->DrawList->PathStroke(color_alpha(color, 1.f), false, bg_radius / 2);
+    window->DrawList->PathStroke(color_alpha(color, 1.f), bg_radius / 2);
 
     const float rmin = bg_radius;
     const float rmax = radius;
@@ -4452,7 +4452,7 @@ inline void SpinnerRotateWheel(const char* label,
             const float a = (i * bg_angle_offset);
             window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * r, centre.y + ImSin(a) * r));
         }
-        window->DrawList->PathStroke(color_alpha(c, 1.f), false, th);
+        window->DrawList->PathStroke(color_alpha(c, 1.f), th);
     };
 
     auto draw_pins = [window, centre, pins, start](float rmin, float rmax, const ImColor& c, float th)
@@ -4500,7 +4500,7 @@ inline void SpinnerAtom(const char* label,
             float yy = b * ImSin(anga) * ImCos(alpha) - a * ImCos(anga) * ImSin(alpha) + centre.y;
             window->DrawList->PathLineTo({xx, yy});
         }
-        window->DrawList->PathStroke(color_alpha(color, 1.f), false, thickness);
+        window->DrawList->PathStroke(color_alpha(color, 1.f), thickness);
 
         float anga = ImFmod(start, PI_2);
         float x = a * ImCos(anga) * ImCos(alpha) + b * ImSin(anga) * ImSin(alpha) + centre.x;
@@ -4552,7 +4552,7 @@ inline void SpinnerPatternRings(const char* label,
             float yy = b * ImSin(anga) * ImCos(alpha) - a * ImCos(anga) * ImSin(alpha) + centre.y + y;
             window->DrawList->PathLineTo({xx, yy});
         }
-        window->DrawList->PathStroke(c, false, thickness);
+        window->DrawList->PathStroke(c, thickness);
     };
 
     for(int i = 0; i < elipses; ++i)
@@ -4591,7 +4591,7 @@ inline void SpinnerPatternEclipse(const char* label,
             float yy = b * ImSin(anga) * ImCos(alpha) - a * ImCos(anga) * ImSin(alpha) + pp.y + y;
             window->DrawList->PathLineTo({xx, yy});
         }
-        window->DrawList->PathStroke(c, false, thickness);
+        window->DrawList->PathStroke(c, thickness);
     };
 
     for(int i = 0; i < elipses; ++i)
@@ -4635,7 +4635,7 @@ inline void SpinnerPatternSphere(const char* label,
             float yy = b * ImSin(anga) * ImCos(alpha) - a * ImCos(anga) * ImSin(alpha) + pos.y + y;
             window->DrawList->PathLineTo({xx, yy});
         }
-        window->DrawList->PathStroke(c, false, thickness);
+        window->DrawList->PathStroke(c, thickness);
     };
 
     float offset = 0;
@@ -4687,7 +4687,7 @@ inline void SpinnerRingSynchronous(const char* label,
             const float yy = b * ImSin(ared) * ImCos(alpha) - a * ImCos(ared) * ImSin(alpha) + pos.y + y;
             window->DrawList->PathLineTo(ImVec2(xx, yy));
         }
-        window->DrawList->PathStroke(color_alpha(color, 1.f), false, thickness);
+        window->DrawList->PathStroke(color_alpha(color, 1.f), thickness);
     };
 
     for(int i = 0; i < elipses; ++i)
@@ -4736,7 +4736,7 @@ inline void SpinnerRingWatermarks(const char* label,
             const float yy = b * ImSin(ared) * ImCos(alpha) - a * ImCos(ared) * ImSin(alpha) + pos.y + y;
             window->DrawList->PathLineTo(ImVec2(xx, yy));
         }
-        window->DrawList->PathStroke(color_alpha(color, 1.f), false, thickness);
+        window->DrawList->PathStroke(color_alpha(color, 1.f), thickness);
     };
 
     for(int i = 0; i < elipses; ++i)
@@ -5734,7 +5734,7 @@ inline void SpinnerSineArcs(const char* label,
             if(arc > dangle)
                 break;
         }
-        window->DrawList->PathStroke(color_alpha(color, 1.f), false, thickness);
+        window->DrawList->PathStroke(color_alpha(color, 1.f), thickness);
     };
 
     draw_spring(1);
@@ -5922,7 +5922,6 @@ inline void SpinnerCurvedCircle(const char* label,
             window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a) * r, centre.y + ImSin(a) * r));
         }
         window->DrawList->PathStroke(color_alpha(ImColor::HSV(out_h + (j * 1.f / circles), out_s, out_v), 1.f),
-                                     false,
                                      thickness);
     }
 }
@@ -5946,7 +5945,7 @@ inline void SpinnerModCircle(const char* label,
         const float ay = ((i / 90.f) * PI_2 * ang_max);
         window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(ax) * radius, centre.y + ImSin(ay) * radius));
     }
-    window->DrawList->PathStroke(color_alpha(color, 1.f), false, thickness);
+    window->DrawList->PathStroke(color_alpha(color, 1.f), thickness);
 
     start = (start < IM_PI) ? (start * 2.f) : (PI_2 - start) * 2.f;
     window->DrawList->AddCircleFilled(
@@ -6063,7 +6062,7 @@ inline void SpinnerRotateSegmentsPulsar(const char* label,
                 window->DrawList->PathLineTo(ImVec2(centre.x + ImCos(a * reverse) * (r * radius_k),
                                                     centre.y + ImSin(a * reverse) * (r * radius_k)));
             }
-            window->DrawList->PathStroke(c, false, thickness);
+            window->DrawList->PathStroke(c, thickness);
         }
     }
 }

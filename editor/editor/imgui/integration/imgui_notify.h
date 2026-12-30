@@ -628,7 +628,7 @@ namespace ImGui
 												window->Pos + ImVec2(NOTIFY_ROUNDING * 2.0f, window->Size.y),
 												GetColorU32(edge_color),
 												NOTIFY_ROUNDING,
-												ImDrawFlags_RoundCornersLeft);
+												ImDrawFlags_RoundLeft);
 				window->DrawList->PopClipRect();
 			}
 

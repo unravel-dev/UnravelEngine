@@ -234,7 +234,6 @@ void draw_outline(const layout& frame, ImU32 color, float thickness)
                                         frame.body.Max + expand,
                                         color,
                                         frame.body_rounding + gap,
-                                        0,
                                         thickness);
 }
 

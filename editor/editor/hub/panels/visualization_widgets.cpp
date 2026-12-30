@@ -55,7 +55,7 @@ constexpr ImU32 FIELD_ACTIVE_COLOR = IM_COL32(255, 255, 255, 30);
 constexpr ImU32 FIELD_BUTTON_COLOR = IM_COL32(255, 255, 255, 20);
 constexpr ImU32 FIELD_BUTTON_HOVERED_COLOR = IM_COL32(255, 255, 255, 34);
 constexpr ImU32 FIELD_BUTTON_ACTIVE_COLOR = IM_COL32(255, 255, 255, 44);
-constexpr int FIELD_STYLE_COLORS = 6;
+constexpr int FIELD_STYLE_COLORS = 7;
 
 auto get_accent_color(float alpha) -> ImU32
 {
@@ -299,6 +299,7 @@ auto draw_segmented(const char* id, const char* const* labels, const int* badges
 void push_field_style()
 {
     ImGui::PushStyleColor(ImGuiCol_FrameBg, FIELD_COLOR);
+    ImGui::PushStyleColor(ImGuiCol_CheckboxSelectedBg, FIELD_COLOR);
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, FIELD_HOVERED_COLOR);
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, FIELD_ACTIVE_COLOR);
     ImGui::PushStyleColor(ImGuiCol_Button, FIELD_BUTTON_COLOR);

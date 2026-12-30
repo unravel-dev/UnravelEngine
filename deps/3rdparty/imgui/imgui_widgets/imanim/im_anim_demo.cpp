@@ -61,7 +61,7 @@ static void DrawRotatedRect(ImDrawList* dl, ImVec2 ctr, ImVec2 size, float angle
 	}
 	dl->AddConvexPolyFilled(pts, 4, fill);
 	if ((border & IM_COL32_A_MASK) > 0)
-		dl->AddPolyline(pts, 4, border, ImDrawFlags_Closed, 1.5f);
+		dl->AddPolyline(pts, 4, border, 1.5f, ImDrawFlags_Closed);
 }
 
 static void ShowHeroAnimation()
@@ -3312,7 +3312,7 @@ static void ShowClipSystemDemo()
 				cards_draw_list->AddRect(
 					ImVec2(x + offset_x, y + offset_y),
 					ImVec2(x + offset_x + scaled_w, y + offset_y + scaled_h),
-					IM_COL32(180, 180, 175, a), 6.0f, 0, 1.5f);
+					IM_COL32(180, 180, 175, a), 6.0f, 1.5f);
 
 				// Suit text
 				ImU32 text_col = (card_colors[i] & 0x00FFFFFF) | ((a & 0xFF) << 24);
@@ -4791,12 +4791,12 @@ static void ShowDrawListDemo()
 		for (int g = 3; g >= 1; --g) {
 			int glow_alpha = (int)(pulse * 30.0f / g);
 			draw_list->AddPolyline(heart_points, HEART_SEGMENTS, IM_COL32(255, 50, 80, glow_alpha),
-				ImDrawFlags_Closed, 2.0f + g * 3.0f);
+				2.0f + g * 3.0f, ImDrawFlags_Closed);
 		}
 
 		draw_list->AddConvexPolyFilled(heart_points, HEART_SEGMENTS, IM_COL32(180, 30, 60, heart_alpha));
 		draw_list->AddPolyline(heart_points, HEART_SEGMENTS, IM_COL32(255, 80, 100, 255),
-			ImDrawFlags_Closed, 2.0f);
+			2.0f, ImDrawFlags_Closed);
 
 		// ECG Line (right side)
 		float ecg_left = canvas_pos.x + 160.0f;
@@ -4838,7 +4838,7 @@ static void ShowDrawListDemo()
 			ecg_pts[i] = ImVec2(ecg_left + x_norm * ecg_width, ecg_center_y - y);
 		}
 
-		draw_list->AddPolyline(ecg_pts, ECG_POINTS, IM_COL32(80, 255, 80, 255), 0, 2.0f);
+		draw_list->AddPolyline(ecg_pts, ECG_POINTS, IM_COL32(80, 255, 80, 255), 2.0f);
 
 		// Scanning dot
 		float dot_x = ecg_left + beat_phase * ecg_width;
@@ -7423,7 +7423,7 @@ static void ShowStressTestDemo()
 						int g = (int)(ImClamp(val.y, 0.0f, 1.0f) * 255);
 						int b = (int)(ImClamp(val.z, 0.0f, 1.0f) * 255);
 						dl->AddRectFilled(ImVec2(cell_left, cell_top), ImVec2(cell_right, cell_bottom), IM_COL32(r, g, b, 255));
-						dl->AddRect(ImVec2(cell_left, cell_top), ImVec2(cell_right, cell_bottom), IM_COL32(255, 255, 255, 100), 0.0f, 0, 1.0f);
+						dl->AddRect(ImVec2(cell_left, cell_top), ImVec2(cell_right, cell_bottom), IM_COL32(255, 255, 255, 100), 0.0f, 1.0f);
 						break;
 					}
 					case 4: // Mixed - different visualization per cell type

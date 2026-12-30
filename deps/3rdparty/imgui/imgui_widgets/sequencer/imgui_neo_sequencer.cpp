@@ -766,20 +766,18 @@ namespace ImGui
 
         // Inner
         drawList->AddRectFilled(
-                context.SelectionMouseStart,
-                currentMousePosition,
+                sel.Min,
+                sel.Max,
                 ColorConvertFloat4ToU32(style.Colors[ImGuiNeoSequencerCol_Selection])
         );
 
         // border
         drawList->AddRect(
-                context.SelectionMouseStart,
-                currentMousePosition,
+                sel.Min,
+                sel.Max,
                 ColorConvertFloat4ToU32(style.Colors[ImGuiNeoSequencerCol_SelectionBorder]),
                 0.0f,
-                0,
-                0.5f
-        );
+                0.5f);
     }
 
     static bool groupBehaviour(const ImGuiID id, bool* open, const ImVec2 labelSize)

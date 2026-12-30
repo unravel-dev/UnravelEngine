@@ -191,6 +191,9 @@ struct theme_desc
 constexpr float TABLE_ROW_ALT_ALPHA = 0.02f;
 /// How far a modal darkens what is behind it.
 constexpr float MODAL_DIM_ALPHA = 0.65f;
+/// The arrows of trees, combos and menus: filled triangles, wider than they are tall.
+constexpr ImVec2 ARROW_SIZE_FACTOR{0.70f, 0.60f};
+constexpr float ARROW_THICKNESS_FACTOR = 0.0f;
 
 /// The greys and the blue of Unity's dark (Pro) skin, at the sizes of the panel toolbars.
 constexpr theme_desc UNRAVEL_DARK_THEME{
@@ -629,6 +632,7 @@ void apply_palette(const theme_palette& palette)
     colors[ImGuiCol_ScrollbarGrabHovered] = palette.scrollbar_grab_hovered;
     colors[ImGuiCol_ScrollbarGrabActive] = palette.scrollbar_grab_active;
     colors[ImGuiCol_CheckMark] = palette.accent;
+    colors[ImGuiCol_CheckboxSelectedBg] = palette.field;
     colors[ImGuiCol_SliderGrab] = palette.accent;
     colors[ImGuiCol_SliderGrabActive] = palette.accent_hovered;
     colors[ImGuiCol_Separator] = palette.border;
@@ -683,6 +687,8 @@ void apply_metrics(const theme_metrics& metrics)
     style.TabBarOverlineSize = metrics.tab_bar_overline_size;
     style.SeparatorTextBorderSize = metrics.separator_text_border_size;
     style.WindowMenuButtonPosition = metrics.window_menu_button_position;
+    style.SymbolArrowSizeFactor = ARROW_SIZE_FACTOR;
+    style.SymbolArrowThicknessFactor = ARROW_THICKNESS_FACTOR;
 }
 } // namespace
 

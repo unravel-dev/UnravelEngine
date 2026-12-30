@@ -341,11 +341,11 @@ void start_page::draw_sample_card(rtti::context& ctx, const sample_info& sample,
     const gfx::texture::ptr image = get_sample_image(ctx, sample);
     if(image)
     {
-        screen_art::draw_image_cover(draw_list, image, image_rect, rounding - 1.0f, ImDrawFlags_RoundCornersTop);
+        screen_art::draw_image_cover(draw_list, image, image_rect, rounding - 1.0f, ImDrawFlags_RoundTop);
     }
     else
     {
-        screen_art::draw_placeholder(draw_list, image_rect, sample.title.c_str(), rounding - 1.0f, ImDrawFlags_RoundCornersTop, sample.icon);
+        screen_art::draw_placeholder(draw_list, image_rect, sample.title.c_str(), rounding - 1.0f, ImDrawFlags_RoundTop, sample.icon);
     }
     const float inset = to_pixels(SAMPLES_VIEW_PILL_INSET);
     if(sample.is_new)

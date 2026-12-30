@@ -182,9 +182,8 @@ void start_page::draw(rtti::context& ctx)
                                  ImVec2(card_min.x + sidebar_width, card_min.y + card_size.y),
                                  START_PAGE_SIDEBAR_COLOR,
                                  screen_card::get_rounding(),
-                                 ImDrawFlags_RoundCornersLeft);
-        draw_list->AddLine(ImVec2(card_min.x + sidebar_width, card_min.y),
-                           ImVec2(card_min.x + sidebar_width, card_min.y + card_size.y),
+                                 ImDrawFlags_RoundLeft);
+        draw_list->AddLineV(card_min.x + sidebar_width, card_min.y, card_min.y + card_size.y,
                            START_PAGE_DIVIDER_COLOR);
         draw_sidebar(ctx, ImVec2(sidebar_width, card_size.y));
         ImGui::SameLine(0.0f, 0.0f);
@@ -519,7 +518,7 @@ auto start_page::draw_nav_item(const char* id,
                                  ImVec2(rect.Min.x + to_pixels(START_PAGE_NAV_BAR_WIDTH), rect.Max.y),
                                  widgets::get_accent_color(1.0f),
                                  rounding,
-                                 ImDrawFlags_RoundCornersLeft);
+                                 ImDrawFlags_RoundLeft);
     }
     else if(is_hovered)
     {
@@ -598,11 +597,11 @@ void start_page::draw_featured_sample(rtti::context& ctx)
     const gfx::texture::ptr image = get_sample_image(ctx, sample);
     if(image)
     {
-        screen_art::draw_image_cover(draw_list, image, image_rect, rounding, ImDrawFlags_RoundCornersTop, IM_COL32(255, 255, 255, static_cast<int>(fade * 255.0f)));
+        screen_art::draw_image_cover(draw_list, image, image_rect, rounding, ImDrawFlags_RoundTop, IM_COL32(255, 255, 255, static_cast<int>(fade * 255.0f)));
     }
     else
     {
-        screen_art::draw_placeholder(draw_list, image_rect, sample.title.c_str(), rounding, ImDrawFlags_RoundCornersTop, sample.icon);
+        screen_art::draw_placeholder(draw_list, image_rect, sample.title.c_str(), rounding, ImDrawFlags_RoundTop, sample.icon);
     }
     if(sample.is_new)
     {

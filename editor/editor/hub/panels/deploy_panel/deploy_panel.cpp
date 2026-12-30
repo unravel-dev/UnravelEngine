@@ -569,7 +569,7 @@ auto make_device_tooltip(const deployment::android_device& device) -> std::strin
 
 /**
  * @brief Draws the closed device list's text: the chosen device, the serial of a chosen device that is not
- * connected, or the prompt. Call right after the combo opened with ImGuiComboFlags_CustomPreview.
+ * connected, or the prompt. Call right after the combo.
  */
 void draw_device_preview(const deployment::android_device* chosen, const std::string& chosen_serial)
 {
@@ -670,10 +670,12 @@ void deploy_panel::on_frame_ui_render(rtti::context& ctx, const char* name)
         return;
     }
 
+    // Asked before the fields are drawn: Escape is for the field being dragged or typed into, which lets go as it takes it.
+    const bool is_field_active = ImGui::IsAnyItemActive();
     settings_editor_.sync(ctx);
     draw_ui(ctx);
 
-    const bool is_escape_pressed = ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive();
+    const bool is_escape_pressed = ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !is_field_active;
     if(draw_close_button() || is_escape_pressed)
     {
         close_window();
@@ -1564,7 +1566,7 @@ auto deploy_panel::draw_android_device_picker(rtti::context& ctx) -> bool
     const ImVec2 refresh_size(ImGui::GetFrameHeight(), ImGui::GetFrameHeight());
     ImGui::SetNextItemWidth(ImMax(1.0f, ImGui::GetContentRegionAvail().x - refresh_size.x - ImGui::GetStyle().ItemSpacing.x));
     // The preview and the rows draw the devices' text themselves (draw_device_text).
-    if(ImGui::BeginCombo("##android_device", "", ImGuiComboFlags_CustomPreview))
+    if(ImGui::BeginCombo("##android_device", ""))
     {
         if(devices.empty())
         {

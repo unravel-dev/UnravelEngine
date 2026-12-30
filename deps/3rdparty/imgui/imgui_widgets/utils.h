@@ -64,6 +64,15 @@ IMGUI_API bool IsItemKeyReleased(ImGuiKey key);
 // Useful for detecting navigation via keyboard/gamepad
 IMGUI_API bool IsItemFocusChanged();
 
+// Fills a rectangle from whole pixel to whole pixel. For rectangles that share an edge at a computed position:
+// AddRectFilled softens an edge between two pixels, and the background shows through where two of them meet.
+IMGUI_API void AddRectFilledSnapped(ImDrawList* draw_list,
+                                    const ImVec2& p_min,
+                                    const ImVec2& p_max,
+                                    ImU32 color,
+                                    float rounding = 0.0f,
+                                    ImDrawFlags flags = ImDrawFlags_None);
+
 IMGUI_API void RenderFocusFrame(ImVec2 p_min, ImVec2 p_max, ImU32 color = GetColorU32(ImGuiCol_NavCursor), float thickness = 2.0f);
 IMGUI_API void RenderFrameEx(ImVec2 p_min, ImVec2 p_max, float rounding = -1.0f, float thickness = 1.0f);
 

@@ -129,7 +129,7 @@ void draw_ring(const camera& camera,
         return;
     }
     auto* draw_list = ImGui::GetWindowDrawList();
-    draw_list->AddPolyline(ring.data(), count, color, ImDrawFlags_Closed, 2.0f);
+    draw_list->AddPolyline(ring.data(), count, color, 2.0f, ImDrawFlags_Closed);
     if(const auto centre = image.world_to_window(camera, point))
     {
         draw_list->AddCircleFilled(*centre, 3.0f, color);

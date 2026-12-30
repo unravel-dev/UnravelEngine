@@ -370,7 +370,6 @@ void draw_preview_content(ImDrawList* draw_list, const ImRect& bounds, const cur
         draw_list->AddPolyline(points.data(),
                                int(points.size()),
                                channel_view.color,
-                               ImDrawFlags_None,
                                CURVE_HAIRLINE_THICKNESS);
     }
 }
@@ -385,6 +384,7 @@ void draw_preview_frame(ImDrawList* draw_list, const ImRect& bounds, const curve
                                                     bounds.Min,
                                                     bounds.Max,
                                                     0,
+                                                    ImGui::GetStyle().Alpha,
                                                     bounds.GetHeight() * 0.5f,
                                                     ImVec2(0.0f, 0.0f),
                                                     rounding);
@@ -399,7 +399,7 @@ void draw_preview_frame(ImDrawList* draw_list, const ImRect& bounds, const curve
     draw_list->PopClipRect();
 
     const ImU32 border = is_hovered ? get_accent_color() : ImGui::GetColorU32(ImGuiCol_Border);
-    draw_list->AddRect(bounds.Min, bounds.Max, border, rounding, 0, CURVE_HAIRLINE_THICKNESS);
+    draw_list->AddRect(bounds.Min, bounds.Max, border, rounding, CURVE_HAIRLINE_THICKNESS);
 }
 
 // ---------------------------------------------------------------------------------
@@ -419,8 +419,7 @@ void draw_grid(ImDrawList* draw_list, const projection& proj)
     {
         const float x = proj.to_screen(position, 0.0f).x;
         const bool is_axis = std::fabs(position) < step_x * 0.5f;
-        draw_list->AddLine(ImVec2(x, proj.plot.Min.y),
-                           ImVec2(x, proj.plot.Max.y),
+        draw_list->AddLineV(x, proj.plot.Min.y, proj.plot.Max.y,
                            is_axis ? CURVE_AXIS_COLOR : CURVE_GRID_COLOR,
                            CURVE_HAIRLINE_THICKNESS);
         std::snprintf(label, sizeof(label), "%.3g", position);
@@ -431,8 +430,7 @@ void draw_grid(ImDrawList* draw_list, const projection& proj)
     {
         const float y = proj.to_screen(0.0f, value).y;
         const bool is_axis = std::fabs(value) < step_y * 0.5f;
-        draw_list->AddLine(ImVec2(proj.plot.Min.x, y),
-                           ImVec2(proj.plot.Max.x, y),
+        draw_list->AddLineH(proj.plot.Min.x, proj.plot.Max.x, y,
                            is_axis ? CURVE_AXIS_COLOR : CURVE_GRID_COLOR,
                            CURVE_HAIRLINE_THICKNESS);
         std::snprintf(label, sizeof(label), "%.3g", value);
@@ -535,7 +533,7 @@ void draw_curves(ImDrawList* draw_list, const projection& proj, const curve_view
             const float position = proj.domain_min + (proj.domain_max - proj.domain_min) * alpha;
             points.push_back(proj.to_screen(position, channel_view.channel->sample(position)));
         }
-        draw_list->AddPolyline(points.data(), int(points.size()), line_color, ImDrawFlags_None, CURVE_LINE_THICKNESS);
+        draw_list->AddPolyline(points.data(), int(points.size()), line_color, CURVE_LINE_THICKNESS);
     }
 }
 
@@ -1410,6 +1408,7 @@ auto draw_gradient_view(const curve_view& view, editor_state& state, const ImVec
                                                 strip.Min,
                                                 strip.Max,
                                                 0,
+                                                ImGui::GetStyle().Alpha,
                                                 strip.GetHeight() * 0.25f,
                                                 ImVec2(0.0f, 0.0f),
                                                 ImGui::GetStyle().FrameRounding);
@@ -1430,7 +1429,6 @@ auto draw_gradient_view(const curve_view& view, editor_state& state, const ImVec
                        strip.Max,
                        ImGui::GetColorU32(ImGuiCol_Border),
                        ImGui::GetStyle().FrameRounding,
-                       0,
                        CURVE_HAIRLINE_THICKNESS);
 
     // A marker per key: a pointer at the strip, and the key's own color as a swatch under it.
@@ -1457,13 +1455,13 @@ auto draw_gradient_view(const curve_view& view, editor_state& state, const ImVec
                                                     swatch.Min,
                                                     swatch.Max,
                                                     ImGui::ColorConvertFloat4ToU32(color),
+                                                    ImGui::GetStyle().Alpha,
                                                     swatch.GetWidth() * 0.5f,
                                                     ImVec2(0.0f, 0.0f));
         draw_list->AddRect(swatch.Min,
                            swatch.Max,
                            selected ? ImGui::GetColorU32(ImGuiCol_Text) : ImGui::GetColorU32(ImGuiCol_Border),
                            0.0f,
-                           0,
                            selected ? CURVE_SELECTION_THICKNESS : CURVE_HAIRLINE_THICKNESS);
     }
 
@@ -1566,15 +1564,16 @@ auto draw_canvas(const curve_view& view, editor_state& state, const ImVec2& size
     if(state.drag == drag_mode::rubber_band)
     {
         const ImVec2 mouse = ImGui::GetIO().MousePos;
-        draw_list->AddRectFilled(state.rubber_band_origin, mouse, CURVE_SELECTION_FILL_COLOR);
-        draw_list->AddRect(state.rubber_band_origin, mouse, get_accent_color(), 0.0f, 0, CURVE_HAIRLINE_THICKNESS);
+        const ImVec2 band_min = ImMin(state.rubber_band_origin, mouse);
+        const ImVec2 band_max = ImMax(state.rubber_band_origin, mouse);
+        draw_list->AddRectFilled(band_min, band_max, CURVE_SELECTION_FILL_COLOR);
+        draw_list->AddRect(band_min, band_max, get_accent_color(), 0.0f, CURVE_HAIRLINE_THICKNESS);
     }
     draw_list->PopClipRect();
     draw_list->AddRect(canvas.Min,
                        canvas.Max,
                        ImGui::GetColorU32(ImGuiCol_Border),
                        ImGui::GetStyle().FrameRounding,
-                       0,
                        CURVE_HAIRLINE_THICKNESS);
 
     const edit_result footer = draw_footer(view, state, proj, is_hovered);

@@ -1213,7 +1213,6 @@ auto process_script_drop_target(rtti::context& ctx, entt::handle& data, inspect_
                                             frame.Max,
                                             ImGui::GetColorU32(DRAG_DROP_TARGET_COLOR),
                                             ImGui::GetStyle().FrameRounding,
-                                            0,
                                             SCRIPT_DROP_FRAME_THICKNESS);
     }
     if(!ImGui::BeginDragDropTarget())

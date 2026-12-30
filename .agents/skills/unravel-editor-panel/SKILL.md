@@ -165,9 +165,17 @@ override paths (`unravel-prefabs`).
 - A tool that uses Alt claims it with `ImGui::SetKeyOwner(ImGuiMod_Alt, id)` while active:
   with keyboard navigation on, an Alt release otherwise toggles the menu layer
   (`scene_panel.cpp`, orbit).
-- `InputScalar` and `InputInt` assert on `ImGuiInputTextFlags_EnterReturnsTrue` (ImGui 1.92):
-  keep the typed value while the field is active and commit it on
-  `IsItemDeactivatedAfterEdit` (`audit_panel_rules.cpp`).
+- A typed number changes its value with every key: `beginFrame` (`imgui.cpp`) turns on
+  `ImGuiItemFlags_LiveEditOnInputScalar` for the whole editor. A field whose value applies only
+  once it is left pushes that flag false around itself, or keeps the typed value and commits it on
+  `IsItemDeactivatedAfterEdit` (`audit_panel_rules.cpp`); `ImGuiInputTextFlags_EnterReturnsTrue`
+  misses a field left with Tab or a click.
+- Rectangles that share an edge at a computed position are filled with
+  `ImGui::AddRectFilledSnapped`, or their positions are rounded once with `ImRoundSigned` when an
+  outline or a line follows the same edge: `AddRectFilled` softens an edge between two pixels, and
+  a line of the background shows where two of them meet.
+- An outline (`AddRect`, `AddCircle`) lies inside the shape it is given. A ring that another shape
+  must line up with (an arc, a second ring of another thickness) takes `ImDrawFlags_StrokeCenter`.
 - Inside `BeginGroup`, `SameLine(x)` adds the group's offset to `x`, so
   `SameLine(GetCursorPosX() + ...)` lands too far right: right-align by screen position.
 - `ImStricmp` returns `str2 - str1`, the opposite sign of `strcmp`; sort case-insensitively

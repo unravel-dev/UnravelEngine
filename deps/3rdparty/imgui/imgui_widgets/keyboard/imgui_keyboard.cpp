@@ -741,7 +741,7 @@ static void RenderKey(ImDrawList *draw_list, const ImVec2 &key_min, const ImVec2
 	ImVec2 face_min = ImVec2(key_min.x + key_face_pos.x, key_min.y + key_face_pos.y);
 	ImVec2 face_max = ImVec2(face_min.x + key_face_size.x, face_min.y + key_face_size.y);
 	draw_list->AddRect(face_min, face_max, GetColorU32(ImGuiKeyboardCol_KeyFaceBorder), key_face_rounding,
-					   ImDrawFlags_None, style.KeyFaceBorderSize);
+					   style.KeyFaceBorderSize);
 	draw_list->AddRectFilled(face_min, face_max, GetColorU32(ImGuiKeyboardCol_KeyFace), key_face_rounding);
 
 	// Label rendering
@@ -1065,17 +1065,17 @@ static void RenderISOEnterKey(ImDrawList *draw_list, const ImVec2 &row1_pos, con
 
 	// Draw the L-shape border using line segments (clockwise from top-left)
 	// 1. Top edge (full width of top part)
-	draw_list->AddLine(ImVec2(key_left_top, key_top), ImVec2(key_right, key_top), border_color);
+	draw_list->AddLineH(key_left_top, key_right, key_top, border_color);
 	// 2. Right edge (full height)
-	draw_list->AddLine(ImVec2(key_right, key_top), ImVec2(key_right, key_bottom), border_color);
+	draw_list->AddLineV(key_right, key_top, key_bottom, border_color);
 	// 3. Bottom edge (width of bottom part)
-	draw_list->AddLine(ImVec2(key_right, key_bottom), ImVec2(key_left_bottom, key_bottom), border_color);
+	draw_list->AddLineH(key_left_bottom, key_right, key_bottom, border_color);
 	// 4. Left edge of bottom part (going up to step)
-	draw_list->AddLine(ImVec2(key_left_bottom, key_bottom), ImVec2(key_left_bottom, key_row1_bottom), border_color);
+	draw_list->AddLineV(key_left_bottom, key_row1_bottom, key_bottom, border_color);
 	// 5. Step edge (horizontal, going left)
-	draw_list->AddLine(ImVec2(key_left_bottom, key_row1_bottom), ImVec2(key_left_top, key_row1_bottom), border_color);
+	draw_list->AddLineH(key_left_top, key_left_bottom, key_row1_bottom, border_color);
 	// 6. Left edge of top part (going up to close)
-	draw_list->AddLine(ImVec2(key_left_top, key_row1_bottom), ImVec2(key_left_top, key_top), border_color);
+	draw_list->AddLineV(key_left_top, key_top, key_row1_bottom, border_color);
 
 	// Key face (inner raised area)
 	const ImVec2 face_offset(style.KeyFaceOffset.x * scale, style.KeyFaceOffset.y * scale);

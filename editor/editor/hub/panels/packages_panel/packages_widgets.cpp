@@ -383,7 +383,7 @@ auto draw_filter_tile(const char* id, const filter_tile& tile, float width) -> b
     if(tile.is_active)
     {
         draw_list->AddRectFilled(min, max, with_alpha(tile.color, FILTER_ACTIVE_FILL_ALPHA), rounding);
-        draw_list->AddRect(min, max, tile.color, rounding, ImDrawFlags_None, ImMax(1.0f, font_size * FILTER_BORDER_WIDTH));
+        draw_list->AddRect(min, max, tile.color, rounding, ImMax(1.0f, font_size * FILTER_BORDER_WIDTH));
     }
     else
     {

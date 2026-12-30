@@ -93,7 +93,7 @@ auto draw_nav_status_chip(rtti::context& ctx, const ImRect& view) -> bool
             draw_list->AddCircle(center, radius, ImGui::GetColorU32(ImGuiCol_TextDisabled), 0, 2.0f);
             const float start = -IM_PI * 0.5f;
             draw_list->PathArcTo(center, radius, start, start + IM_PI * 2.0f * chip.progress);
-            draw_list->PathStroke(ImGui::GetColorU32(ImGuiCol_CheckMark), 0, 2.0f);
+            draw_list->PathStroke(ImGui::GetColorU32(ImGuiCol_CheckMark), 2.0f);
             ImGui::Dummy(ImVec2(ring - ImGui::GetStyle().ItemSpacing.x, ImGui::GetFrameHeight()));
             ImGui::SameLine();
         }

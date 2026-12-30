@@ -1012,7 +1012,7 @@ void content_browser_panel::draw_external_drop_overlay() const
                              ImGui::GetColorU32(ImGuiCol_ModalWindowDimBg, 0.72f));
 
     const ImU32 border_color = ImGui::GetColorU32(ImGuiCol_ButtonActive, 0.95f);
-    draw_list->AddRect(bounds.Min, bounds.Max, border_color, 0.0f, 0, 2.0f);
+    draw_list->AddRect(bounds.Min, bounds.Max, border_color, 0.0f, 2.0f);
 
     const char* headline = ICON_MDI_IMPORT "  Drop to import";
     const std::string folder_line = fmt::format("Import into: {}", cache_.get_path().generic_string());
@@ -1045,7 +1045,7 @@ void content_browser_panel::draw_external_drop_overlay() const
     const ImVec2 card_max(center.x + card_width * 0.5f, center.y + card_height * 0.5f);
 
     draw_list->AddRectFilled(card_min, card_max, ImGui::GetColorU32(ImGuiCol_PopupBg, 0.98f), 8.0f);
-    draw_list->AddRect(card_min, card_max, border_color, 8.0f, 0, 1.5f);
+    draw_list->AddRect(card_min, card_max, border_color, 8.0f, 1.5f);
 
     ImVec2 text_pos(card_min.x + card_padding, card_min.y + card_padding);
     draw_list->AddText(headline_font,

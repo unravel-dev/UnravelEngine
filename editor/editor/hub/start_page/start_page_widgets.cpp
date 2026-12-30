@@ -256,7 +256,7 @@ void draw_card_frame(ImDrawList* draw_list, const ImRect& rect, float rounding, 
     if(is_selected)
     {
         draw_list->AddRectFilled(rect.Min, rect.Max, get_accent_color(WIDGETS_SELECTED_FILL_ALPHA), rounding);
-        draw_list->AddRect(rect.Min, rect.Max, get_accent_color(1.0f), rounding, ImDrawFlags_None, WIDGETS_SELECTED_BORDER);
+        draw_list->AddRect(rect.Min, rect.Max, get_accent_color(1.0f), rounding, WIDGETS_SELECTED_BORDER);
         return;
     }
     draw_list->AddRect(rect.Min, rect.Max, is_hovered ? WIDGETS_CARD_HOVERED_BORDER_COLOR : WIDGETS_CARD_BORDER_COLOR, rounding);

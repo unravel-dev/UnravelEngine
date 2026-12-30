@@ -1163,15 +1163,13 @@ void material_graph_view::draw_grid(ImDrawList* draw_list) const
     for(float x = offset_x; x < size_.x; x += step)
     {
         const int line = int(std::floor((x - pan_.x * zoom_) / step + 0.5f));
-        draw_list->AddLine(ImVec2(origin_.x + x, origin_.y),
-                           ImVec2(origin_.x + x, origin_.y + size_.y),
+        draw_list->AddLineV(origin_.x + x, origin_.y, origin_.y + size_.y,
                            line % CANVAS_GRID_MAJOR_EVERY == 0 ? COL_MATERIAL_GRID_MAJOR : COL_MATERIAL_GRID);
     }
     for(float y = offset_y; y < size_.y; y += step)
     {
         const int line = int(std::floor((y - pan_.y * zoom_) / step + 0.5f));
-        draw_list->AddLine(ImVec2(origin_.x, origin_.y + y),
-                           ImVec2(origin_.x + size_.x, origin_.y + y),
+        draw_list->AddLineH(origin_.x, origin_.x + size_.x, origin_.y + y,
                            line % CANVAS_GRID_MAJOR_EVERY == 0 ? COL_MATERIAL_GRID_MAJOR : COL_MATERIAL_GRID);
     }
 }
@@ -1195,12 +1193,11 @@ void material_graph_view::draw_comments(ImDrawList* draw_list, const material_gr
         const float rounding = COMMENT_ROUNDING * zoom_;
         const bool selected = selection.comment == int(i);
         draw_list->AddRectFilled(min, max, COL_MATERIAL_COMMENT, rounding);
-        draw_list->AddRectFilled(min, ImVec2(max.x, min.y + COMMENT_TITLE_HEIGHT * zoom_), COL_MATERIAL_COMMENT_TITLE, rounding, ImDrawFlags_RoundCornersTop);
+        draw_list->AddRectFilled(min, ImVec2(max.x, min.y + COMMENT_TITLE_HEIGHT * zoom_), COL_MATERIAL_COMMENT_TITLE, rounding, ImDrawFlags_RoundTop);
         draw_list->AddRect(min,
                            max,
                            selected ? COL_MATERIAL_SELECTED : COL_MATERIAL_COMMENT_BORDER,
                            rounding,
-                           0,
                            selected ? SELECTED_BORDER_THICKNESS : NODE_OUTLINE_THICKNESS);
         const float font_size = get_base_font_size() * zoom_;
         if(font_size >= MIN_FONT_SIZE)
@@ -1290,7 +1287,6 @@ void material_graph_view::draw_reroute(ImDrawList* draw_list, int index, bool se
                        rect.Max,
                        selected ? COL_MATERIAL_SELECTED : scale_color_alpha(color, 0.6f),
                        radius,
-                       0,
                        selected ? SELECTED_BORDER_THICKNESS : NODE_OUTLINE_THICKNESS);
     const pin_ref hovered = ImGui::IsItemHovered() ? hit_pin(ImGui::GetIO().MousePos) : pin_ref{};
     for(const auto& slot : geometry.slots)
@@ -1331,7 +1327,7 @@ void material_graph_view::draw_node(ImDrawList* draw_list, const material_graph&
     const bool has_error = !diagnostics.empty() && diagnostics.front()->severity == material_graph_severity::error;
     ImU32 border = has_error ? COL_MATERIAL_ERROR : scale_color_alpha(COL_MATERIAL_NODE_BORDER, alpha);
     border = selected ? COL_MATERIAL_SELECTED : border;
-    draw_list->AddRect(rect.Min, rect.Max, border, rounding, 0, selected || has_error ? SELECTED_BORDER_THICKNESS : NODE_OUTLINE_THICKNESS);
+    draw_list->AddRect(rect.Min, rect.Max, border, rounding, selected || has_error ? SELECTED_BORDER_THICKNESS : NODE_OUTLINE_THICKNESS);
     draw_node_badge(draw_list, graph, index);
 }
 
@@ -1345,7 +1341,7 @@ void material_graph_view::draw_node_header(ImDrawList* draw_list, const material
                              geometry.header.Max,
                              scale_color_alpha(color, alpha),
                              NODE_CORNER_RADIUS * zoom_,
-                             ImDrawFlags_RoundCornersTop);
+                             ImDrawFlags_RoundTop);
     const std::string title = geometry.def ? std::string(get_material_category_icon(geometry.def->category)) + " " + get_node_title(node, *geometry.def)
                                            : std::string(ICON_MDI_ALERT " ") + node.type;
     const float font_size = get_base_font_size() * zoom_;

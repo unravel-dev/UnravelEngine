@@ -459,15 +459,13 @@ void animation_graph_view::draw_grid(ImDrawList* draw_list) const
     for(float x = offset_x; x < size_.x; x += step)
     {
         const int line = int(std::floor((x - pan_.x * zoom_) / step + 0.5f));
-        draw_list->AddLine(ImVec2(origin_.x + x, origin_.y),
-                           ImVec2(origin_.x + x, origin_.y + size_.y),
+        draw_list->AddLineV(origin_.x + x, origin_.y, origin_.y + size_.y,
                            line % 4 == 0 ? COL_GRID_MAJOR : COL_GRID);
     }
     for(float y = offset_y; y < size_.y; y += step)
     {
         const int line = int(std::floor((y - pan_.y * zoom_) / step + 0.5f));
-        draw_list->AddLine(ImVec2(origin_.x, origin_.y + y),
-                           ImVec2(origin_.x + size_.x, origin_.y + y),
+        draw_list->AddLineH(origin_.x, origin_.x + size_.x, origin_.y + y,
                            line % 4 == 0 ? COL_GRID_MAJOR : COL_GRID);
     }
 }
@@ -616,7 +614,7 @@ void animation_graph_view::draw_node(ImDrawList* draw_list,
                              ImVec2(rect.min.x + NODE_ACCENT_WIDTH * zoom_, rect.max.y),
                              accent,
                              rounding,
-                             ImDrawFlags_RoundCornersLeft);
+                             ImDrawFlags_RoundLeft);
     if(progress >= 0.0f)
     {
         const float inset = PROGRESS_INSET * zoom_;
@@ -629,7 +627,7 @@ void animation_graph_view::draw_node(ImDrawList* draw_list,
                                  progress_color,
                                  PROGRESS_ROUNDING);
     }
-    draw_list->AddRect(rect.min, rect.max, selected ? COL_SELECTED : COL_NODE_BORDER, rounding, 0, selected ? SELECTED_NODE_BORDER_THICKNESS : NODE_BORDER_THICKNESS);
+    draw_list->AddRect(rect.min, rect.max, selected ? COL_SELECTED : COL_NODE_BORDER, rounding, selected ? SELECTED_NODE_BORDER_THICKNESS : NODE_BORDER_THICKNESS);
     ImFont* font = ImGui::GetFont();
     const float font_size = ImGui::GetFontSize() * zoom_;
     if(font_size < MIN_NODE_FONT_SIZE)
@@ -703,7 +701,6 @@ void animation_graph_view::draw_nodes(ImDrawList* draw_list,
                                ImVec2(rect.max.x + 2.0f, rect.max.y + 2.0f),
                                is_next ? COL_PROGRESS_NEXT : COL_ACTIVE,
                                NODE_ROUNDING * zoom_ + 2.0f,
-                               0,
                                1.5f);
         }
     }

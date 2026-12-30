@@ -231,7 +231,7 @@ void draw_lod_bar_steps(const std::vector<lod_bar_stretch>& drawn,
         const ImRect rect(left, bar.min.y, bar.get_x(stretch.end), bar.max.y);
         if(!step.is_hidden)
         {
-            draw_list->AddRectFilled(rect.Min, rect.Max, get_lod_step_color(stretch.index));
+            ImGui::AddRectFilledSnapped(draw_list, rect.Min, rect.Max, get_lod_step_color(stretch.index));
         }
         split_bar::draw_label(rect,
                               {step.name.c_str(), step.short_name.c_str()},

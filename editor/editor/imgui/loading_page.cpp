@@ -12,6 +12,7 @@
 #include <graphics/graphics.h>
 #include <imgui/imgui.h>
 #include <imgui/imgui_internal.h>
+#include <imgui_widgets/utils.h>
 #include <logging/logging.h>
 #include <version/version.h>
 
@@ -513,14 +514,15 @@ void draw_bar(const page_cursor& cursor, float height, const std::array<bar_shar
         const float share_max_x = ImMin(share_min_x + width, track_max.x);
         // The ends of the fill are round, the seam between two shares is not.
         const bool is_last = std::none_of(shares.begin() + index + 1, shares.end(), is_visible);
-        const ImDrawFlags left_corners = share_min_x > track_min.x ? ImDrawFlags_None : ImDrawFlags_RoundCornersLeft;
-        const ImDrawFlags right_corners = is_last ? ImDrawFlags_RoundCornersRight : ImDrawFlags_None;
+        const ImDrawFlags left_corners = share_min_x > track_min.x ? ImDrawFlags_None : ImDrawFlags_RoundLeft;
+        const ImDrawFlags right_corners = is_last ? ImDrawFlags_RoundRight : ImDrawFlags_None;
         const ImDrawFlags corners = left_corners | right_corners;
-        cursor.draw_list->AddRectFilled(ImVec2(share_min_x, track_min.y),
-                                        ImVec2(share_max_x, track_max.y),
-                                        share.color,
-                                        corners == ImDrawFlags_None ? 0.0f : rounding,
-                                        corners);
+        ImGui::AddRectFilledSnapped(cursor.draw_list,
+                                    ImVec2(share_min_x, track_min.y),
+                                    ImVec2(share_max_x, track_max.y),
+                                    share.color,
+                                    corners == ImDrawFlags_None ? 0.0f : rounding,
+                                    corners);
         share_min_x = share_max_x;
     }
 }

@@ -135,11 +135,6 @@ void draw_grip(ImDrawList* dl, ImRect r, ImU32 col)
     }
 }
 
-bool IsItemDisabled()
-{
-    return ImGui::GetItemFlags() & ImGuiItemFlags_Disabled;
-}
-
 ImRect RectExpanded(const ImRect& rect, float x, float y)
 {
     ImRect result = rect;
@@ -491,19 +486,19 @@ bool IsItemFocusChanged()
     return false;
 }
 
+void AddRectFilledSnapped(ImDrawList* draw_list,
+                          const ImVec2& p_min,
+                          const ImVec2& p_max,
+                          ImU32 color,
+                          float rounding,
+                          ImDrawFlags flags)
+{
+    draw_list->AddRectFilled(ImRoundSigned(p_min), ImRoundSigned(p_max), color, rounding, flags);
+}
+
 void RenderFocusFrame(ImVec2 p_min, ImVec2 p_max, ImU32 color, float thickness)
 {
-    ImGuiNavRenderCursorFlags flags = ImGuiNavRenderCursorFlags_None;
-
-    ImGuiContext& g = *GetCurrentContext();
-    ImGuiWindow* window = GetCurrentWindow();
-
-    ImRect bb(p_min, p_max);
-
-    float rounding = (flags & ImGuiNavRenderCursorFlags_NoRounding) ? 0.0f : g.Style.FrameRounding;
-    ImRect display_rect = bb;
-
-    window->DrawList->AddRect(display_rect.Min, display_rect.Max, color, rounding, 0, thickness);
+    GetWindowDrawList()->AddRect(p_min, p_max, color, GetStyle().FrameRounding, thickness);
 }
 
 void SetItemFocusFrame(ImU32 color, float thickness)
@@ -529,9 +524,8 @@ void RenderFrameEx(ImVec2 p_min, ImVec2 p_max, float rounding, float thickness)
                               p_max + ImVec2(1, 1),
                               GetColorU32(ImGuiCol_BorderShadow),
                               rounding,
-                              0,
                               thickness);
-    window->DrawList->AddRect(p_min, p_max, GetColorU32(ImGuiCol_Border), rounding, 0, thickness);
+    window->DrawList->AddRect(p_min, p_max, GetColorU32(ImGuiCol_Border), rounding, thickness);
 }
 
 void Spinner(float diameter, float thickness, int num_segments, float speed, ImU32 color)
@@ -572,7 +566,7 @@ void Spinner(float diameter, float thickness, int num_segments, float speed, ImU
         window->DrawList->PathLineTo(
             {centre.x + ImCos(a + time * 8) * radius, centre.y + ImSin(a + time * 8) * radius});
     }
-    window->DrawList->PathStroke(GetColorU32(color), false, thickness);
+    window->DrawList->PathStroke(GetColorU32(color), thickness);
 }
 
 void ImageWithAspect(ImTextureID texture,
@@ -952,20 +946,20 @@ void DrawItemActivityOutline(OutlineFlags flags, ImColor colourHighlight, float 
     {
         if(flags & OutlineFlags_HighlightActive)
         {
-            drawList->AddRect(rect.Min, rect.Max, colourHighlight, rounding, 0, 1.5f);
+            drawList->AddRect(rect.Min, rect.Max, colourHighlight, rounding, 1.5f);
         }
         else
         {
-            drawList->AddRect(rect.Min, rect.Max, ImColor(60, 60, 60), rounding, 0, 1.5f);
+            drawList->AddRect(rect.Min, rect.Max, ImColor(60, 60, 60), rounding, 1.5f);
         }
     }
     else if((flags & OutlineFlags_WhenHovered) && ImGui::IsItemHovered() && !ImGui::IsItemActive())
     {
-        drawList->AddRect(rect.Min, rect.Max, ImColor(60, 60, 60), rounding, 0, 1.5f);
+        drawList->AddRect(rect.Min, rect.Max, ImColor(60, 60, 60), rounding, 1.5f);
     }
     else if((flags & OutlineFlags_WhenInactive) && !ImGui::IsItemHovered() && !ImGui::IsItemActive())
     {
-        drawList->AddRect(rect.Min, rect.Max, ImColor(50, 50, 50), rounding, 0, 1.0f);
+        drawList->AddRect(rect.Min, rect.Max, ImColor(50, 50, 50), rounding, 1.0f);
     }
 }
 
@@ -1402,12 +1396,11 @@ bool ReorderableList(
     if(have_preview)
     {
         const float pad = 6.0f;
-        dl->AddLine(
-            ImVec2(preview_x0 + pad, preview_y),
-            ImVec2(preview_x1 - pad, preview_y),
+        dl->AddLineH(
+            preview_x0 + pad, preview_x1 - pad, preview_y,
             ImGui::GetColorU32(ImGuiCol_DragDropTarget),
-            2.0f
-        );
+            2.0f,
+            ImDrawFlags_StrokeCenterBiased);
     }
 
     // Execute pending move after loop
@@ -1656,11 +1649,11 @@ bool CollapsingSection(const char* label, ImGuiTreeNodeFlags flags)
     if(separator_thickness > 0.0f)
     {
         if(sep1_x2 > pos.x)
-            window->DrawList->AddLine(ImVec2(pos.x, seps_y), ImVec2(sep1_x2, seps_y),
-                                      sep_col, separator_thickness);
+            window->DrawList->AddLineH(pos.x, sep1_x2, seps_y,
+                                      sep_col, separator_thickness, ImDrawFlags_StrokeCenterBiased);
         if(bb.Max.x > sep2_x1)
-            window->DrawList->AddLine(ImVec2(sep2_x1, seps_y), ImVec2(bb.Max.x, seps_y),
-                                      sep_col, separator_thickness);
+            window->DrawList->AddLineH(sep2_x1, bb.Max.x, seps_y,
+                                      sep_col, separator_thickness, ImDrawFlags_StrokeCenterBiased);
     }
 
     const ImU32 text_col = GetColorU32(ImGuiCol_Text);

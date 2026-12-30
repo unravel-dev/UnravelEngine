@@ -236,8 +236,7 @@ inline void UnderLine(ImColor col_)
 {
     ImVec2 min = ImGui::GetItemRectMin();
     ImVec2 max = ImGui::GetItemRectMax();
-    min.y = max.y;
-    ImGui::GetWindowDrawList()->AddLine(min, max, col_, 1.0f);
+    ImGui::GetWindowDrawList()->AddLineH(min.x, max.x, max.y, col_);
 }
 
 inline void RenderLine(const char* markdown_, Line& line_, TextRegion& textRegion_, const MarkdownConfig& mdConfig_)

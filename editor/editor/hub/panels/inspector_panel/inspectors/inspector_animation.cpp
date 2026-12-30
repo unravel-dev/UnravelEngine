@@ -143,14 +143,14 @@ void draw_clip_strip(animation_player& player, const strip_desc& d)
     if(progress > 0.0f)
     {
         const float fill_end = min.x + width * progress;
-        const ImDrawFlags corners = progress > 0.995f ? ImDrawFlags_RoundCornersAll : ImDrawFlags_RoundCornersLeft;
+        const ImDrawFlags corners = progress > 0.995f ? ImDrawFlags_RoundAll : ImDrawFlags_RoundLeft;
         dl->AddRectFilled(min, ImVec2(fill_end, max.y), with_alpha(d.accent, 0.25f), STRIP_ROUNDING, corners);
-        dl->AddLine(ImVec2(fill_end, min.y + 1.0f), ImVec2(fill_end, max.y - 1.0f), with_alpha(d.accent, 0.9f), 2.0f);
+        dl->AddLineV(fill_end, min.y + 1.0f, max.y - 1.0f, with_alpha(d.accent, 0.9f), 2.0f, ImDrawFlags_StrokeCenterBiased);
     }
     for(int i = 1; i < 4; ++i)
     {
         const float x = min.x + width * 0.25f * float(i);
-        dl->AddLine(ImVec2(x, max.y - 5.0f), ImVec2(x, max.y - 1.0f), COL_GRID, 1.0f);
+        dl->AddLineV(x, max.y - 5.0f, max.y - 1.0f, COL_GRID);
     }
     const float font_size = ImGui::GetFontSize();
     const float text_y = min.y + (STRIP_HEIGHT - ImGui::GetTextLineHeight()) * 0.5f;
@@ -211,7 +211,7 @@ void draw_clip_strip(animation_player& player, const strip_desc& d)
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
         const float mouse_t = std::clamp((ImGui::GetIO().MousePos.x - min.x) / width, 0.0f, 1.0f);
         const float ghost_x = min.x + width * mouse_t;
-        dl->AddLine(ImVec2(ghost_x, min.y + 1.0f), ImVec2(ghost_x, max.y - 1.0f), with_alpha(COL_PLAYHEAD, 0.35f), 1.0f);
+        dl->AddLineV(ghost_x, min.y + 1.0f, max.y - 1.0f, with_alpha(COL_PLAYHEAD, 0.35f));
         if(d.tooltip.empty())
         {
             ImGui::SetTooltip("%s\n%.2f s - drag to seek", d.name.c_str(), mouse_t * d.duration);
@@ -260,9 +260,9 @@ void draw_crossfade_graph(const animation_player& player,
     for(int i = 1; i < 4; ++i)
     {
         const float y = gmin.y + gh * 0.25f * float(i);
-        dl->AddLine(ImVec2(gmin.x, y), ImVec2(gmax.x, y), COL_GRID, 1.0f);
+        dl->AddLineH(gmin.x, gmax.x, y, COL_GRID);
         const float x = gmin.x + gw * 0.25f * float(i);
-        dl->AddLine(ImVec2(x, gmin.y), ImVec2(x, gmax.y), COL_GRID, 1.0f);
+        dl->AddLineV(x, gmin.y, gmax.y, COL_GRID);
     }
     ImVec2 target_points[CURVE_SAMPLE_COUNT + 1];
     ImVec2 source_points[CURVE_SAMPLE_COUNT + 1];
@@ -281,13 +281,19 @@ void draw_crossfade_graph(const animation_player& player,
         const float x1 = target_points[i + 1].x;
         const float target_y = (target_points[i].y + target_points[i + 1].y) * 0.5f;
         const float source_y = (source_points[i].y + source_points[i + 1].y) * 0.5f;
-        dl->AddRectFilled(ImVec2(x0, target_y), ImVec2(x1, gmax.y), with_alpha(COL_TARGET, consumed ? 0.28f : 0.10f));
-        dl->AddRectFilled(ImVec2(x0, source_y), ImVec2(x1, gmax.y), with_alpha(COL_SOURCE, consumed ? 0.22f : 0.08f));
+        ImGui::AddRectFilledSnapped(dl,
+                                    ImVec2(x0, target_y),
+                                    ImVec2(x1, gmax.y),
+                                    with_alpha(COL_TARGET, consumed ? 0.28f : 0.10f));
+        ImGui::AddRectFilledSnapped(dl,
+                                    ImVec2(x0, source_y),
+                                    ImVec2(x1, gmax.y),
+                                    with_alpha(COL_SOURCE, consumed ? 0.22f : 0.08f));
     }
-    dl->AddPolyline(source_points, CURVE_SAMPLE_COUNT + 1, with_alpha(COL_SOURCE, 0.9f), ImDrawFlags_None, 1.5f);
-    dl->AddPolyline(target_points, CURVE_SAMPLE_COUNT + 1, with_alpha(COL_TARGET, 0.95f), ImDrawFlags_None, 2.0f);
+    dl->AddPolyline(source_points, CURVE_SAMPLE_COUNT + 1, with_alpha(COL_SOURCE, 0.9f), 1.5f);
+    dl->AddPolyline(target_points, CURVE_SAMPLE_COUNT + 1, with_alpha(COL_TARGET, 0.95f), 2.0f);
     const float playhead_x = gmin.x + gw * progress;
-    dl->AddLine(ImVec2(playhead_x, gmin.y), ImVec2(playhead_x, gmax.y), COL_PLAYHEAD, 1.5f);
+    dl->AddLineV(playhead_x, gmin.y, gmax.y, COL_PLAYHEAD, 1.5f, ImDrawFlags_StrokeCenterBiased);
     const ImVec2 target_dot(playhead_x, gmax.y - gh * factor);
     const ImVec2 source_dot(playhead_x, gmax.y - gh * (1.0f - factor));
     dl->AddCircleFilled(source_dot, 3.5f, COL_SOURCE);
@@ -1284,9 +1290,10 @@ void inspector_animation_component::draw_trace(size_t layer_index) const
         // Newest samples land at the right edge.
         const float x1 = max.x - float(trace.count - k - 1) * slice_width;
         const float x0 = x1 - slice_width;
-        dl->AddRectFilled(ImVec2(x0, max.y - (TRACE_HEIGHT - 3.0f) * value - 1.0f),
-                          ImVec2(x1, max.y - 1.0f),
-                          with_alpha(COL_TARGET, 0.5f));
+        ImGui::AddRectFilledSnapped(dl,
+                                    ImVec2(x0, max.y - (TRACE_HEIGHT - 3.0f) * value - 1.0f),
+                                    ImVec2(x1, max.y - 1.0f),
+                                    with_alpha(COL_TARGET, 0.5f));
     }
     dl->AddRect(min, max, COL_TRACK_BORDER, 3.0f);
     dl->AddText(ImVec2(min.x + 5.0f, min.y + 2.0f), COL_TEXT_DIM, ICON_MDI_CHART_TIMELINE_VARIANT);

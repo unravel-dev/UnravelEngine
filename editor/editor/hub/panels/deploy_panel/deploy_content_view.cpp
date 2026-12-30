@@ -168,7 +168,7 @@ void draw_tree_guides(const ImVec2& cell_min, std::size_t depth, float row_heigh
     for(std::size_t level = 0; level < depth; ++level)
     {
         const float x = ImFloor(cell_min.x + indent * float(level) + ImGui::GetFontSize() * 0.5f);
-        draw_list->AddLine(ImVec2(x, cell_min.y), ImVec2(x, cell_min.y + row_height), color);
+        draw_list->AddLineV(x, cell_min.y, cell_min.y + row_height, color);
     }
 }
 

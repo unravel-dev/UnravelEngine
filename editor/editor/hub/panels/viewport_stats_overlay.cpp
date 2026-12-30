@@ -273,8 +273,8 @@ void draw_frame_graph(const state& overlay_state)
     {
         return plot.Max.y - std::min(ms / range_ms, 1.0f) * plot.GetHeight();
     };
-    const float guide_y = ImFloor(to_y(TARGET_FRAME_MS)) + 0.5f;
-    draw_list->AddLine(ImVec2(plot.Min.x, guide_y), ImVec2(plot.Max.x, guide_y), GUIDE_COLOR);
+    const float guide_y = ImFloor(to_y(TARGET_FRAME_MS));
+    draw_list->AddLineH(plot.Min.x, plot.Max.x, guide_y, GUIDE_COLOR);
     if(count < 2)
     {
         return;
@@ -294,7 +294,6 @@ void draw_frame_graph(const state& overlay_state)
     draw_list->AddPolyline(points.data(),
                            static_cast<int>(count),
                            get_accent_color(),
-                           ImDrawFlags_None,
                            ImGui::GetFontSize() * GRAPH_LINE_THICKNESS);
 }
 
@@ -509,9 +508,8 @@ void draw_meter(float fraction, const ImVec4& color, float marker_fraction = -1.
     {
         return;
     }
-    const float marker_x = ImFloor(track.Min.x + track.GetWidth() * std::min(marker_fraction, 1.0f)) + 0.5f;
-    ImGui::GetWindowDrawList()->AddLine(ImVec2(marker_x, track.Min.y - 1.0f),
-                                        ImVec2(marker_x, track.Max.y + 1.0f),
+    const float marker_x = ImFloor(track.Min.x + track.GetWidth() * std::min(marker_fraction, 1.0f));
+    ImGui::GetWindowDrawList()->AddLineV(marker_x, track.Min.y - 1.0f, track.Max.y + 1.0f,
                                         METER_MARKER_COLOR);
 }
 

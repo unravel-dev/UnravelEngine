@@ -237,7 +237,7 @@ void draw_caret(ImDrawList* draw_list, const ImVec2& center, ImU32 color)
     const ImVec2 points[3] = {ImVec2(center.x - half_span, center.y - half_rise),
                               ImVec2(center.x, center.y + half_rise),
                               ImVec2(center.x + half_span, center.y - half_rise)};
-    draw_list->AddPolyline(points, 3, color, ImDrawFlags_None, ImGui::GetFontSize() * CARET_THICKNESS);
+    draw_list->AddPolyline(points, 3, color, ImGui::GetFontSize() * CARET_THICKNESS);
 }
 
 /// The caret turned to point right.
@@ -248,7 +248,7 @@ void draw_path_chevron(ImDrawList* draw_list, const ImVec2& center, ImU32 color)
     const ImVec2 points[3] = {ImVec2(center.x - half_rise, center.y - half_span),
                               ImVec2(center.x + half_rise, center.y),
                               ImVec2(center.x - half_rise, center.y + half_span)};
-    draw_list->AddPolyline(points, 3, color, ImDrawFlags_None, ImGui::GetFontSize() * CARET_THICKNESS);
+    draw_list->AddPolyline(points, 3, color, ImGui::GetFontSize() * CARET_THICKNESS);
 }
 
 auto calc_active_fill_color(const item_desc& desc) -> ImU32
@@ -814,8 +814,8 @@ void separator()
         return;
     }
     const float line_inset = height * (1.0f - SEPARATOR_HEIGHT) * 0.5f;
-    const float x = ImFloor(bb.Min.x + margin) + 0.5f;
-    window->DrawList->AddLine(ImVec2(x, bb.Min.y + line_inset), ImVec2(x, bb.Max.y - line_inset), SEPARATOR_COLOR);
+    const float x = ImFloor(bb.Min.x + margin);
+    window->DrawList->AddLineV(x, bb.Min.y + line_inset, bb.Max.y - line_inset, SEPARATOR_COLOR);
 }
 
 void path_separator()

@@ -80,7 +80,7 @@ void draw_dot(ImDrawList* draw_list, const ImVec2& center, float radius, const s
     }
     if(state.state == server_state::stopped)
     {
-        draw_list->AddCircle(center, radius - PULSE_THICKNESS * 0.5f, state.color, 0, PULSE_THICKNESS);
+        draw_list->AddCircle(center, radius, state.color, 0, PULSE_THICKNESS);
         return;
     }
     draw_list->AddCircleFilled(center, radius, state.color);

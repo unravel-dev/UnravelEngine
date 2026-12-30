@@ -487,8 +487,7 @@ void draw_cell(bool* flag, const char* id, const char* tooltip, float center_x, 
     {
         const float half_width = ImFloor(to_pixels(NO_FLAG_MARK_WIDTH) * 0.5f);
         const float y = ImFloor(center_y);
-        ImGui::GetWindowDrawList()->AddLine(ImVec2(center_x - half_width, y),
-                                            ImVec2(center_x + half_width, y),
+        ImGui::GetWindowDrawList()->AddLineH(center_x - half_width, center_x + half_width, y,
                                             imgui_style::get_muted_text_color_u32());
         return;
     }
@@ -726,8 +725,8 @@ void draw_marker(const ImVec2& center)
 {
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     const float radius = to_pixels(MARKER_RADIUS);
-    draw_list->AddCircle(center, radius, MARKER_SHADOW_COLOR, 0, to_pixels(MARKER_SHADOW_THICKNESS));
-    draw_list->AddCircle(center, radius, MARKER_COLOR, 0, ImMax(1.0f, to_pixels(MARKER_THICKNESS)));
+    draw_list->AddCircle(center, radius, MARKER_SHADOW_COLOR, 0, to_pixels(MARKER_SHADOW_THICKNESS), ImDrawFlags_StrokeCenter);
+    draw_list->AddCircle(center, radius, MARKER_COLOR, 0, ImMax(1.0f, to_pixels(MARKER_THICKNESS)), ImDrawFlags_StrokeCenter);
 }
 
 } // namespace

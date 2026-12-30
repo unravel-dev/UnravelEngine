@@ -58,10 +58,11 @@ auto draw_grip(const ImRect& grip, float x) -> grip_state
     {
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     }
-    ImGui::GetWindowDrawList()->AddLine(ImVec2(x, grip.Min.y),
-                                        ImVec2(x, grip.Max.y),
+    // On the whole pixel where the stretches beside it meet.
+    ImGui::GetWindowDrawList()->AddLineV(ImRoundSigned(x), grip.Min.y, grip.Max.y,
                                         ImGui::GetColorU32(state.is_engaged ? ImGuiCol_Text : ImGuiCol_Border),
-                                        state.is_engaged ? 2.0f : 1.0f);
+                                        state.is_engaged ? 2.0f : 1.0f,
+                                        ImDrawFlags_StrokeCenterBiased);
     return state;
 }
 

@@ -136,7 +136,7 @@ void Mouse(ImGuiMouseLayout layout, ImGuiMouseFlags flags) {
 	draw_list->AddRectFilled(body_pos, ImVec2(body_pos.x + body_width, body_pos.y + body_height),
 							 GetColorU32(ImGuiMouseCol_Background), body_rounding);
 	draw_list->AddRect(body_pos, ImVec2(body_pos.x + body_width, body_pos.y + body_height),
-					   GetColorU32(ImGuiMouseCol_Border), body_rounding, 0, 2.0f * scale);
+					   GetColorU32(ImGuiMouseCol_Border), body_rounding, 2.0f * scale);
 
 	// Calculate button layout
 	const bool threeButton = (layout == ImGuiMouseLayout_ThreeButton);
@@ -169,9 +169,9 @@ void Mouse(ImGuiMouseLayout layout, ImGuiMouseFlags flags) {
 	ImVec2 left_btn_min(body_pos.x, body_pos.y);
 	ImVec2 left_btn_max(body_pos.x + left_button_width, body_pos.y + button_height);
 	draw_list->AddRectFilled(left_btn_min, left_btn_max, GetColorU32(ImGuiMouseCol_ButtonBackground), body_rounding,
-							 ImDrawFlags_RoundCornersTopLeft);
+							 ImDrawFlags_RoundTopLeft);
 	draw_list->AddRect(left_btn_min, left_btn_max, GetColorU32(ImGuiMouseCol_ButtonBorder), body_rounding,
-					   ImDrawFlags_RoundCornersTopLeft);
+					   1.0f, ImDrawFlags_RoundTopLeft);
 
 	// Left button pressed/highlighted/recorded overlay
 	bool leftPressed = showPressed && ImGui::IsMouseDown(ImGuiMouseButton_Left);
@@ -188,13 +188,13 @@ void Mouse(ImGuiMouseLayout layout, ImGuiMouseFlags flags) {
 
 	if (leftPressed) {
 		draw_list->AddRectFilled(left_btn_min, left_btn_max, GetColorU32(ImGuiMouseCol_ButtonPressed), body_rounding,
-								 ImDrawFlags_RoundCornersTopLeft);
+								 ImDrawFlags_RoundTopLeft);
 	} else if (leftHighlighted) {
 		draw_list->AddRectFilled(left_btn_min, left_btn_max, GetColorU32(ImGuiMouseCol_ButtonHighlighted),
-								 body_rounding, ImDrawFlags_RoundCornersTopLeft);
+								 body_rounding, ImDrawFlags_RoundTopLeft);
 	} else if (leftRecorded) {
 		draw_list->AddRectFilled(left_btn_min, left_btn_max, GetColorU32(ImGuiMouseCol_ButtonRecorded), body_rounding,
-								 ImDrawFlags_RoundCornersTopLeft);
+								 ImDrawFlags_RoundTopLeft);
 	}
 
 	// Right button
@@ -202,9 +202,9 @@ void Mouse(ImGuiMouseLayout layout, ImGuiMouseFlags flags) {
 	ImVec2 right_btn_min(right_btn_x, body_pos.y);
 	ImVec2 right_btn_max(right_btn_x + right_button_width, body_pos.y + button_height);
 	draw_list->AddRectFilled(right_btn_min, right_btn_max, GetColorU32(ImGuiMouseCol_ButtonBackground), body_rounding,
-							 ImDrawFlags_RoundCornersTopRight);
+							 ImDrawFlags_RoundTopRight);
 	draw_list->AddRect(right_btn_min, right_btn_max, GetColorU32(ImGuiMouseCol_ButtonBorder), body_rounding,
-					   ImDrawFlags_RoundCornersTopRight);
+					   1.0f, ImDrawFlags_RoundTopRight);
 
 	// Right button pressed/highlighted/recorded overlay
 	bool rightPressed = showPressed && ImGui::IsMouseDown(ImGuiMouseButton_Right);
@@ -221,13 +221,13 @@ void Mouse(ImGuiMouseLayout layout, ImGuiMouseFlags flags) {
 
 	if (rightPressed) {
 		draw_list->AddRectFilled(right_btn_min, right_btn_max, GetColorU32(ImGuiMouseCol_ButtonPressed), body_rounding,
-								 ImDrawFlags_RoundCornersTopRight);
+								 ImDrawFlags_RoundTopRight);
 	} else if (rightHighlighted) {
 		draw_list->AddRectFilled(right_btn_min, right_btn_max, GetColorU32(ImGuiMouseCol_ButtonHighlighted),
-								 body_rounding, ImDrawFlags_RoundCornersTopRight);
+								 body_rounding, ImDrawFlags_RoundTopRight);
 	} else if (rightRecorded) {
 		draw_list->AddRectFilled(right_btn_min, right_btn_max, GetColorU32(ImGuiMouseCol_ButtonRecorded), body_rounding,
-								 ImDrawFlags_RoundCornersTopRight);
+								 ImDrawFlags_RoundTopRight);
 	}
 
 	// Middle button or wheel
@@ -244,8 +244,8 @@ void Mouse(ImGuiMouseLayout layout, ImGuiMouseFlags flags) {
 			float notch_spacing = wheel_height / 4.0f;
 			for (int i = 1; i < 4; i++) {
 				float y = middle_min.y + i * notch_spacing;
-				draw_list->AddLine(ImVec2(middle_min.x + 2.0f * scale, y), ImVec2(middle_max.x - 2.0f * scale, y),
-								   GetColorU32(ImGuiMouseCol_WheelForeground), 1.0f * scale);
+				draw_list->AddLineH(middle_min.x + 2.0f * scale, middle_max.x - 2.0f * scale, y,
+								   GetColorU32(ImGuiMouseCol_WheelForeground), 1.0f * scale, ImDrawFlags_StrokeCenterBiased);
 			}
 		}
 

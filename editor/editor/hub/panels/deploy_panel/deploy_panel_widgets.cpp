@@ -17,7 +17,7 @@ constexpr float ACCENT_ACTIVE_SHADE = 0.85f;
 constexpr ImU32 FIELD_COLOR = IM_COL32(255, 255, 255, 14);
 constexpr ImU32 FIELD_HOVERED_COLOR = IM_COL32(255, 255, 255, 24);
 constexpr ImU32 FIELD_ACTIVE_COLOR = IM_COL32(255, 255, 255, 30);
-constexpr int FIELD_STYLE_COLORS = 3;
+constexpr int FIELD_STYLE_COLORS = 4;
 } // namespace
 
 auto to_pixels(float font_units) -> float
@@ -138,6 +138,7 @@ void draw_progress_bar(float fraction, const char* left_text, const char* right_
 void push_field_colors()
 {
     ImGui::PushStyleColor(ImGuiCol_FrameBg, FIELD_COLOR);
+    ImGui::PushStyleColor(ImGuiCol_CheckboxSelectedBg, FIELD_COLOR);
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, FIELD_HOVERED_COLOR);
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, FIELD_ACTIVE_COLOR);
 }

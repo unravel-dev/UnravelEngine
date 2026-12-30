@@ -406,10 +406,10 @@ void handle_array_element_drop(const array_state& state, int index, const ImRect
         const float line_y = is_below ? element_rect.Max.y : element_rect.Min.y;
         ImVec4 line_color = imgui_style::get_accent_color();
         line_color.w = 1.0f;
-        ImGui::GetWindowDrawList()->AddLine(ImVec2(element_rect.Min.x, line_y),
-                                            ImVec2(element_rect.Max.x, line_y),
+        ImGui::GetWindowDrawList()->AddLineH(element_rect.Min.x, element_rect.Max.x, line_y,
                                             ImGui::GetColorU32(line_color),
-                                            ARRAY_DROP_LINE_THICKNESS);
+                                            ARRAY_DROP_LINE_THICKNESS,
+                                            ImDrawFlags_StrokeCenterBiased);
         if(ImGui::AcceptDragDropPayload(ARRAY_ELEMENT_PAYLOAD, ImGuiDragDropFlags_AcceptNoDrawDefaultRect) != nullptr)
         {
             edit.type = array_edit::kind::move;

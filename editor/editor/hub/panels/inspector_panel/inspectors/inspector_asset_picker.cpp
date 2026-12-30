@@ -1825,7 +1825,6 @@ void draw_drop_highlight(bool is_drop_possible)
                                         ImGui::GetItemRectMax() + grow,
                                         get_accent_color(),
                                         to_pixels(PICKER_PREVIEW_ROUNDING),
-                                        0,
                                         PICKER_DROP_BORDER);
 }
 

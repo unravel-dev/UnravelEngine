@@ -442,7 +442,7 @@ auto draw_stat_card(const char* id, const stat_card& card, float width) -> bool
         draw_list->AddRectFilled(min, max, AUDIT_CARD_HOVERED_COLOR, rounding);
     }
     const ImU32 accent = card.is_muted ? imgui_style::get_muted_text_color_u32() : card.color;
-    draw_list->AddRectFilled(min, ImVec2(min.x + to_pixels(AUDIT_CARD_STRIPE), max.y), accent, rounding, ImDrawFlags_RoundCornersLeft);
+    draw_list->AddRectFilled(min, ImVec2(min.x + to_pixels(AUDIT_CARD_STRIPE), max.y), accent, rounding, ImDrawFlags_RoundLeft);
 
     const float padding = to_pixels(AUDIT_CARD_PADDING);
     const ImVec4 clip(min.x, min.y, max.x - padding * 0.5f, max.y);
@@ -617,7 +617,7 @@ void end_callout()
                                    ImVec2(state.min.x + to_pixels(AUDIT_CALLOUT_STRIPE), max.y),
                                    state.color,
                                    rounding,
-                                   ImDrawFlags_RoundCornersLeft);
+                                   ImDrawFlags_RoundLeft);
     g_audit_callout_splitter.Merge(state.draw_list);
     ImGui::SetCursorScreenPos(ImVec2(state.min.x, max.y));
     ImGui::Dummy(ImVec2(state.right - state.min.x, 0.0f));
@@ -751,8 +751,7 @@ auto draw_path_item(const char* id, const std::string& key, bool is_link, const 
     draw_list->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(name_x, text_y), name_color, name.c_str(), nullptr, 0.0f, &clip);
     if(is_hovered)
     {
-        draw_list->AddLine(ImVec2(name_x, text_y + ImGui::GetFontSize()),
-                           ImVec2(name_x + name_width, text_y + ImGui::GetFontSize()),
+        draw_list->AddLineH(name_x, name_x + name_width, text_y + ImGui::GetFontSize(),
                            name_color);
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
@@ -831,12 +830,12 @@ void pane_split::draw_handle()
     if(is_side_by_side_)
     {
         const float x = ImFloor(min.x + thickness * 0.5f);
-        draw_list->AddLine(ImVec2(x, min.y), ImVec2(x, min.y + avail_.y), color, is_active ? 2.0f : 1.0f);
+        draw_list->AddLineV(x, min.y, min.y + avail_.y, color, is_active ? 2.0f : 1.0f, ImDrawFlags_StrokeCenterBiased);
     }
     else
     {
         const float y = ImFloor(min.y + thickness * 0.5f);
-        draw_list->AddLine(ImVec2(min.x, y), ImVec2(min.x + avail_.x, y), color, is_active ? 2.0f : 1.0f);
+        draw_list->AddLineH(min.x, min.x + avail_.x, y, color, is_active ? 2.0f : 1.0f, ImDrawFlags_StrokeCenterBiased);
     }
     ImGui::SetCursorScreenPos(is_side_by_side_ ? ImVec2(min.x + thickness, start_.y) : ImVec2(start_.x, min.y + thickness));
 }

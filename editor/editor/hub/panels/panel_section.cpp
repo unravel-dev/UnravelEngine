@@ -37,7 +37,7 @@ auto draw_header(const char* id, const char* icon, const char* title, bool is_de
     const float width = ImGui::GetContentRegionAvail().x;
     const float height = ImGui::GetFrameHeight();
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    draw_list->AddLine(min, ImVec2(min.x + width, min.y), DIVIDER_COLOR);
+    draw_list->AddLineH(min.x, min.x + width, min.y, DIVIDER_COLOR);
     ImGui::Dummy(ImVec2(width, height));
 
     header result{};

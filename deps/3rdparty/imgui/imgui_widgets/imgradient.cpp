@@ -360,7 +360,7 @@ bool ImGradient(const char* title,
     ImGui::RenderColorRectWithAlphaCheckerboard(drawList,
                                                 barOriginPos,
                                                 barOriginPos + ImVec2(width, barHeight),
-                                                IM_COL32(50, 50, 50, 128), gridStep, ImVec2(0, 0));
+                                                IM_COL32(50, 50, 50, 128), ImGui::GetStyle().Alpha, gridStep, ImVec2(0, 0));
 
     {
         std::vector<float> xkeys;

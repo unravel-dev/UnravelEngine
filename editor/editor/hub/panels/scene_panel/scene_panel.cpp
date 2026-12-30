@@ -1866,7 +1866,7 @@ void scene_panel::draw_drag_selection_rect(const ImVec2& start_pos, const ImVec2
     draw_list->AddRectFilled(min_pos, max_pos, rect_color);
 
     // Border
-    draw_list->AddRect(min_pos, max_pos, border_color, 0.0f, 0, 2.0f);
+    draw_list->AddRect(min_pos, max_pos, border_color, 0.0f, 2.0f);
 }
 
 void scene_panel::handle_prefab_mode_changes(rtti::context& ctx)
@@ -2592,8 +2592,8 @@ void scene_panel::draw_path_tracer_divider(const ImRect& image)
     const float handle_radius = frame_height * 0.5f;
 
     auto draw_list = ImGui::GetWindowDrawList();
-    draw_list->AddLine(ImVec2(line_x, image.Min.y), ImVec2(line_x, image.Max.y), IM_COL32(0, 0, 0, 160), 3.0f);
-    draw_list->AddLine(ImVec2(line_x, image.Min.y), ImVec2(line_x, image.Max.y), IM_COL32(255, 255, 255, 230), 1.0f);
+    draw_list->AddLineV(line_x, image.Min.y, image.Max.y, IM_COL32(0, 0, 0, 160), 3.0f, ImDrawFlags_StrokeCenterBiased);
+    draw_list->AddLineV(line_x, image.Min.y, image.Max.y, IM_COL32(255, 255, 255, 230));
     draw_list->AddCircleFilled(handle_center, handle_radius, ImGui::GetColorU32(ImGuiCol_PopupBg));
     draw_list->AddCircle(handle_center, handle_radius, IM_COL32(255, 255, 255, 230), 0, 1.0f);
     const ImVec2 icon_size = ImGui::CalcTextSize(ICON_MDI_ARROW_LEFT_RIGHT);
@@ -2988,7 +2988,7 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
         }
         else
         {
-            ImVec2 padding(2.0f, 2.0f);
+            const ImVec2 padding(PREFAB_FRAME_THICKNESS, PREFAB_FRAME_THICKNESS);
             auto min = ImGui::GetItemRectMin() - padding;
             auto max = ImGui::GetItemRectMax() + padding;
             ImGui::RenderFocusFrame(min, max, color, PREFAB_FRAME_THICKNESS);

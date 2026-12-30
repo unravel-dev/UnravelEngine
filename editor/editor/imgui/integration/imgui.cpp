@@ -179,7 +179,7 @@ struct OcornutImguiContext
         const ImVec2 clipScale = _drawData->FramebufferScale;
 
         // Render command lists
-        for(int32_t ii = 0, num = _drawData->CmdListsCount; ii < num; ++ii)
+        for(int32_t ii = 0, num = _drawData->CmdLists.Size; ii < num; ++ii)
         {
             bgfx::TransientVertexBuffer tvb;
             bgfx::TransientIndexBuffer tib;
@@ -609,6 +609,9 @@ struct OcornutImguiContext
         ImGui_ImplOSPP_NewFrame(dt);
 
         ImGui::NewFrame();
+        // A number typed into a field is applied with every key, like one that is dragged: a click that shows another
+        // object leaves no later frame to apply it in.
+        ImGui::PushItemFlag(ImGuiItemFlags_LiveEditOnInputScalar, true);
 
         ImGuizmo::BeginFrame();
     }
@@ -616,6 +619,7 @@ struct OcornutImguiContext
     void endFrame(bgfx::ViewId id)
     {
         m_drawCalls = 0;
+        ImGui::PopItemFlag();
         ImGui::Render();
         ImGui_ImplOSPP_EndFrame();
         renderData(id, ImGui::GetDrawData());

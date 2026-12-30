@@ -361,6 +361,9 @@ auto compute_event_geom(const lane_context& lc, const profile_event& ev) -> even
     {
         return g;
     }
+    // Whole pixels, so that events that touch meet without a line of the background between them.
+    g.x0 = ImRoundSigned(g.x0);
+    g.x1 = ImRoundSigned(g.x1);
 
     g.y0 = lc.canvas_pos.y + static_cast<float>(ev.depth) * row_height;
     g.y1 = g.y0 + row_height - 1.0f;
@@ -431,7 +434,10 @@ void draw_histogram_column(ImDrawList* draw_list,
     }
     const float h_frac = std::clamp(ms / scale_max, 0.01f, 1.0f);
     const float bar_h = histogram_inner_height * h_frac;
-    const float y_top = bottom_y - bar_h;
+    // Whole pixels, so that neighbouring columns meet and the outline lies on the fill.
+    x0 = ImRoundSigned(x0);
+    x1 = ImRoundSigned(x1);
+    const float y_top = ImRoundSigned(bottom_y - bar_h);
     const ImU32 cpu_col = histogram_bar_color(ms);
     // Full bar height = frame wall time. Base fill must contrast with the chart background
     // (30,30,30) so wait time is visible; the old wait color matched the bg and looked empty.
@@ -442,7 +448,7 @@ void draw_histogram_column(ImDrawList* draw_list,
         const float cpu_h = bar_h * std::clamp(cpu_ratio, 0.0f, 1.0f);
         if(cpu_h >= min_visible_width_px)
         {
-            draw_list->AddRectFilled(ImVec2(x0, bottom_y - cpu_h), ImVec2(x1, bottom_y), cpu_col);
+            draw_list->AddRectFilled(ImVec2(x0, ImRoundSigned(bottom_y - cpu_h)), ImVec2(x1, bottom_y), cpu_col);
         }
     }
     else
@@ -451,8 +457,8 @@ void draw_histogram_column(ImDrawList* draw_list,
     }
     if(draw_outline && (x1 - x0) >= 2.0f)
     {
-        draw_list->AddRect(ImVec2(x0 + 0.5f, y_top + 0.5f), ImVec2(x1 - 0.5f, bottom_y - 0.5f),
-                           IM_COL32(140, 140, 160, 140), 0.0f, 0, 1.0f);
+        draw_list->AddRect(ImVec2(x0, y_top), ImVec2(x1, bottom_y),
+                           IM_COL32(140, 140, 160, 140), 0.0f, 1.0f);
     }
 }
 
@@ -552,16 +558,14 @@ void render_histogram_guides(ImDrawList* draw_list,
                               float scale_max)
 {
     float line_60_y = bottom_y - histogram_inner_height * (target_60fps_ms / scale_max);
-    draw_list->AddLine(ImVec2(canvas_pos.x, line_60_y),
-                       ImVec2(canvas_pos.x + bar_width, line_60_y),
+    draw_list->AddLineH(canvas_pos.x, canvas_pos.x + bar_width, line_60_y,
                        IM_COL32(115, 204, 115, 90));
     draw_guide_label(draw_list, canvas_pos.x + bar_width, line_60_y, IM_COL32(115, 204, 115, 200), "60 FPS");
 
     if(target_30fps_ms < scale_max)
     {
         float line_30_y = bottom_y - histogram_inner_height * (target_30fps_ms / scale_max);
-        draw_list->AddLine(ImVec2(canvas_pos.x, line_30_y),
-                           ImVec2(canvas_pos.x + bar_width, line_30_y),
+        draw_list->AddLineH(canvas_pos.x, canvas_pos.x + bar_width, line_30_y,
                            IM_COL32(242, 179, 64, 90));
         draw_guide_label(draw_list, canvas_pos.x + bar_width, line_30_y, IM_COL32(242, 179, 64, 200), "30 FPS");
     }
@@ -582,7 +586,7 @@ void render_memory_histogram_guides(ImDrawList* draw_list,
     {
         constexpr float frac = 0.5f;
         const float y = bottom_y - inner_h * frac;
-        draw_list->AddLine(ImVec2(row_top_left.x, y), ImVec2(row_top_left.x + bar_width, y), line_col);
+        draw_list->AddLineH(row_top_left.x, row_top_left.x + bar_width, y, line_col);
         const auto pretty = format_bytes(static_cast<uint64_t>(scale_max * frac), 0);
         draw_list->AddText(ImVec2(row_top_left.x + 2.0f, y - 13.0f), text_col, pretty.c_str());
     }
@@ -590,7 +594,7 @@ void render_memory_histogram_guides(ImDrawList* draw_list,
     // Top of plot = max of scale (bars map to this row height).
     {
         const float y = bottom_y - inner_h;
-        draw_list->AddLine(ImVec2(row_top_left.x, y), ImVec2(row_top_left.x + bar_width, y), line_col);
+        draw_list->AddLineH(row_top_left.x, row_top_left.x + bar_width, y, line_col);
         const auto pretty = format_bytes(static_cast<uint64_t>(scale_max), 0);
         const std::string label = fmt::format("max {}", pretty);
         const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
@@ -614,12 +618,15 @@ void draw_memory_column(ImDrawList* draw_list,
         return;
     }
     const float bar_h = memory_hist_inner_height() * std::clamp(bytes / scale_max, memory_hist_min_bar, 1.0f);
-    const float y_top = bottom_y - bar_h;
+    // Whole pixels, so that neighbouring columns meet and the outline lies on the fill.
+    x0 = ImRoundSigned(x0);
+    x1 = ImRoundSigned(x1);
+    const float y_top = ImRoundSigned(bottom_y - bar_h);
     draw_list->AddRectFilled(ImVec2(x0, y_top), ImVec2(x1, bottom_y), color);
     if(draw_outline && (x1 - x0) >= 2.0f)
     {
-        draw_list->AddRect(ImVec2(x0 + 0.5f, y_top + 0.5f), ImVec2(x1 - 0.5f, bottom_y - 0.5f),
-                           IM_COL32(100, 100, 120, 100), 0.0f, 0, 1.0f);
+        draw_list->AddRect(ImVec2(x0, y_top), ImVec2(x1, bottom_y),
+                           IM_COL32(100, 100, 120, 100), 0.0f, 1.0f);
     }
 }
 
@@ -815,9 +822,8 @@ void render_histogram_cursor(ImDrawList* draw_list,
         return;
     }
 
-    draw_list->AddLine(ImVec2(cursor_x, plot_top_y),
-                       ImVec2(cursor_x, bottom_y),
-                       IM_COL32(255, 255, 255, 220), 1.5f);
+    draw_list->AddLineV(cursor_x, plot_top_y, bottom_y,
+                       IM_COL32(255, 255, 255, 220), 1.5f, ImDrawFlags_StrokeCenterBiased);
 
     constexpr float tri_half = 5.0f;
     constexpr float tri_h = 7.0f;
@@ -873,7 +879,7 @@ void profiler_timeline_panel::timeline_render_event_block(const lane_context& lc
 
     const float cpu_ratio = compute_cpu_ratio(ev);
     const float rect_w = x1 - x0;
-    const float cpu_x1 = x0 + rect_w * cpu_ratio;
+    const float cpu_x1 = ImRoundSigned(x0 + rect_w * cpu_ratio);
 
     draw_list->AddRectFilled(ImVec2(x0, y0), ImVec2(cpu_x1, y1), cpu_color);
 
@@ -888,7 +894,7 @@ void profiler_timeline_panel::timeline_render_event_block(const lane_context& lc
     if(is_scope_selected)
     {
         draw_list->AddRect(ImVec2(x0 - 1.0f, y0 - 1.0f), ImVec2(x1 + 1.0f, y1 + 1.0f),
-                           IM_COL32(255, 230, 90, 255), 0.0f, 0, 2.5f);
+                           IM_COL32(255, 230, 90, 255), 0.0f, 2.5f);
     }
 
     const float rect_h = y1 - y0;
@@ -1600,8 +1606,7 @@ void profiler_timeline_panel::draw_time_ruler(double view_start_ns,
             continue;
         }
 
-        draw_list->AddLine(ImVec2(x, canvas_pos.y + ruler_height * 0.5f),
-                           ImVec2(x, canvas_pos.y + ruler_height),
+        draw_list->AddLineV(x, canvas_pos.y + ruler_height * 0.5f, canvas_pos.y + ruler_height,
                            IM_COL32(200, 200, 200, 180));
 
         double label_ms = offset / 1'000'000.0;
@@ -2202,8 +2207,7 @@ void profiler_timeline_panel::draw_lane_frame_boundaries(
             ImU32 line_col = (frame == selected_snap)
                 ? IM_COL32(255, 200, 50, 100)
                 : IM_COL32(255, 255, 255, 40);
-            draw_list->AddLine(ImVec2(bx, lc.canvas_pos.y),
-                               ImVec2(bx, lc.canvas_pos.y + lc.lane_height),
+            draw_list->AddLineV(bx, lc.canvas_pos.y, lc.canvas_pos.y + lc.lane_height,
                                line_col);
         }
     }

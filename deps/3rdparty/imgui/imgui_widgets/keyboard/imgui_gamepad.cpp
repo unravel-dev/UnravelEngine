@@ -296,7 +296,7 @@ void Gamepad(ImGuiGamepadLayout layout, ImGuiGamepadFlags flags) {
 	draw_list->AddRectFilled(body_pos, ImVec2(body_pos.x + body_width, body_pos.y + body_height),
 							 GetColorU32(ImGuiGamepadCol_Background), body_rounding);
 	draw_list->AddRect(body_pos, ImVec2(body_pos.x + body_width, body_pos.y + body_height),
-					   GetColorU32(ImGuiGamepadCol_Border), body_rounding, 0, 2.0f * scale);
+					   GetColorU32(ImGuiGamepadCol_Border), body_rounding, 2.0f * scale);
 
 	// Shoulder buttons
 	if (!hideShoulderButtons) {

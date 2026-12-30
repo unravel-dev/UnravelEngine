@@ -195,19 +195,16 @@ void draw_ruler(ImDrawList* draw_list, const ImRect& rect, float duration)
     for(float time = 0.0f; time <= duration + step * 0.5f; time += step)
     {
         const float x = rect.Min.x + std::min(time / duration, 1.0f) * width;
-        draw_list->AddLine(ImVec2(x, rect.Min.y + RULER_HEIGHT - MAJOR_TICK_HEIGHT),
-                           ImVec2(x, rect.Min.y + RULER_HEIGHT),
+        draw_list->AddLineV(x, rect.Min.y + RULER_HEIGHT - MAJOR_TICK_HEIGHT, rect.Min.y + RULER_HEIGHT,
                            tick_color);
         char label[32];
         ImFormatString(label, sizeof(label), "%.2fs", time);
         draw_list->AddText(ImVec2(x + RULER_LABEL_OFFSET.x, rect.Min.y + RULER_LABEL_OFFSET.y), tick_color, label);
         const float minor_x = rect.Min.x + std::min((time + step * 0.5f) / duration, 1.0f) * width;
-        draw_list->AddLine(ImVec2(minor_x, rect.Min.y + RULER_HEIGHT - MINOR_TICK_HEIGHT),
-                           ImVec2(minor_x, rect.Min.y + RULER_HEIGHT),
+        draw_list->AddLineV(minor_x, rect.Min.y + RULER_HEIGHT - MINOR_TICK_HEIGHT, rect.Min.y + RULER_HEIGHT,
                            tick_color);
     }
-    draw_list->AddLine(ImVec2(rect.Min.x, rect.Min.y + RULER_HEIGHT),
-                       ImVec2(rect.Max.x, rect.Min.y + RULER_HEIGHT),
+    draw_list->AddLineH(rect.Min.x, rect.Max.x, rect.Min.y + RULER_HEIGHT,
                        ImGui::GetColorU32(ImGuiCol_Border));
 }
 
@@ -231,7 +228,7 @@ void draw_curves_overlay(ImDrawList* draw_list, const ImRect& lane, const std::v
                 ImVec2(lane.Min.x + progress * lane.GetWidth(), lane.Max.y - CURVE_LANE_PADDING - value * drawn_height);
         }
         const ImU32 color = with_alpha(CURVE_COLORS[c % CURVE_COLORS.size()], CURVE_ALPHA);
-        draw_list->AddPolyline(points.data(), int(points.size()), color, ImDrawFlags_None, CURVE_THICKNESS);
+        draw_list->AddPolyline(points.data(), int(points.size()), color, CURVE_THICKNESS);
     }
 }
 
@@ -514,7 +511,7 @@ auto animation_clip_timeline::draw_track(const char* id, animation_importer_meta
         {
             color = with_alpha(color, MUTED_MARKER_ALPHA);
         }
-        draw_list->AddLine(ImVec2(x, marker_y), ImVec2(x, lane.Max.y), with_alpha(color, MARKER_LINE_ALPHA));
+        draw_list->AddLineV(x, marker_y, lane.Max.y, with_alpha(color, MARKER_LINE_ALPHA));
         draw_marker(draw_list, ImVec2(x, marker_y), color, selected);
         if(edit_events)
         {
@@ -529,7 +526,7 @@ auto animation_clip_timeline::draw_track(const char* id, animation_importer_meta
         }
     }
     const float playhead_x = lane.Min.x + playhead_ * lane.GetWidth();
-    draw_list->AddLine(ImVec2(playhead_x, rect.Min.y), ImVec2(playhead_x, rect.Max.y), COL_PLAYHEAD_LINE, PLAYHEAD_THICKNESS);
+    draw_list->AddLineV(playhead_x, rect.Min.y, rect.Max.y, COL_PLAYHEAD_LINE, PLAYHEAD_THICKNESS, ImDrawFlags_StrokeCenterBiased);
     draw_list->AddTriangleFilled(ImVec2(playhead_x - PLAYHEAD_HANDLE_HALF_WIDTH, rect.Min.y),
                                  ImVec2(playhead_x + PLAYHEAD_HANDLE_HALF_WIDTH, rect.Min.y),
                                  ImVec2(playhead_x, rect.Min.y + PLAYHEAD_HANDLE_HEIGHT),

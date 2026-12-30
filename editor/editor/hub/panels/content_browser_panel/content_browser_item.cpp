@@ -280,7 +280,7 @@ void draw_card_background(ImDrawList* draw_list,
     {
         return;
     }
-    draw_list->AddRectFilled(layout.well.Min, layout.well.Max, WELL_COLOR, CARD_ROUNDING, ImDrawFlags_RoundCornersTop);
+    draw_list->AddRectFilled(layout.well.Min, layout.well.Max, WELL_COLOR, CARD_ROUNDING, ImDrawFlags_RoundTop);
     if(!card.type.empty())
     {
         draw_list->AddRectFilled(layout.accent.Min, layout.accent.Max, get_type_accent(card.type));
@@ -293,7 +293,7 @@ void draw_card_spinner(ImDrawList* draw_list, const ImRect& area)
     const float radius = area.GetWidth() * SPINNER_RADIUS_FRACTION;
     const float start = float(ImGui::GetTime()) * SPINNER_SPEED;
     draw_list->PathArcTo(area.GetCenter(), radius, start, start + SPINNER_ARC, SPINNER_SEGMENTS);
-    draw_list->PathStroke(ImGui::GetColorU32(ImGuiCol_Text), ImDrawFlags_None, SPINNER_THICKNESS);
+    draw_list->PathStroke(ImGui::GetColorU32(ImGuiCol_Text), SPINNER_THICKNESS);
 }
 
 /// The part of the well the thumbnail may cover.
@@ -701,7 +701,7 @@ void draw_card_ring(ImDrawList* draw_list,
 {
     if(card.is_focused)
     {
-        draw_list->AddRect(layout.card.Min, layout.card.Max, FOCUSED_RING_COLOR, CARD_ROUNDING, 0, FOCUSED_RING_THICKNESS);
+        draw_list->AddRect(layout.card.Min, layout.card.Max, FOCUSED_RING_COLOR, CARD_ROUNDING, FOCUSED_RING_THICKNESS);
     }
     else if(card.is_selected)
     {
@@ -709,7 +709,6 @@ void draw_card_ring(ImDrawList* draw_list,
                            layout.card.Max,
                            ImGui::GetColorU32(ImGuiCol_NavCursor),
                            CARD_ROUNDING,
-                           0,
                            SELECTED_RING_THICKNESS);
     }
     else if(state.is_hovered && !card.is_folder)
@@ -718,7 +717,6 @@ void draw_card_ring(ImDrawList* draw_list,
                            layout.card.Max,
                            with_alpha(get_type_accent(card.type), HOVERED_RING_ALPHA),
                            CARD_ROUNDING,
-                           0,
                            HOVERED_RING_THICKNESS);
     }
 }
@@ -740,7 +738,7 @@ void draw_tooltip_accent_bar(const content_browser_item& item)
                                     window->Pos + ImVec2(window->Size.x, TOOLTIP_ROUNDING * 2.0f),
                                     get_type_accent(item.type),
                                     TOOLTIP_ROUNDING,
-                                    ImDrawFlags_RoundCornersTop);
+                                    ImDrawFlags_RoundTop);
     window->DrawList->PopClipRect();
 }
 
@@ -910,7 +908,7 @@ void draw_keycap(const char* key)
     const ImVec2 min = ImGui::GetCursorScreenPos();
     const ImU32 color = ImGui::GetColorU32(ImGuiCol_TextDisabled);
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    draw_list->AddRect(min, min + size, color, KEYCAP_ROUNDING, 0, KEYCAP_BORDER_SIZE);
+    draw_list->AddRect(min, min + size, color, KEYCAP_ROUNDING, KEYCAP_BORDER_SIZE);
     draw_list->AddText(min + padding, color, key);
     ImGui::Dummy(size);
 }

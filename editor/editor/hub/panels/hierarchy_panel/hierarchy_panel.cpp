@@ -103,7 +103,7 @@ constexpr ImVec4 HIERARCHY_FOCUS_FRAME_COLOR{1.0f, 1.0f, 0.0f, 1.0f};
 
 // A search term after this prefix matches component names only ("t:Light").
 constexpr const char* HIERARCHY_COMPONENT_TERM_PREFIX = "t:";
-constexpr const char* HIERARCHY_SEARCH_TOOLTIP = "Finds entities by name and by component.\n"
+constexpr const char* HIERARCHY_SEARCH_TOOLTIP = "Finds entities by name and by component. Every word of a term has to occur.\n"
                                                  "t:Light finds components only, -word leaves names out,\n"
                                                  "and commas separate terms.";
 // An entity found by a component carries a chip with it at the end of its name cell: green, apart
@@ -1223,9 +1223,14 @@ auto calc_tree_line_x(float node_min_x) -> float
     return ImTrunc(node_min_x + ImGui::GetFontSize() * 0.5f + ImGui::GetStyle().FramePadding.x);
 }
 
-void add_tree_line(const ImVec2& from, const ImVec2& to)
+void add_tree_line_down(float x, float min_y, float max_y)
 {
-    ImGui::GetWindowDrawList()->AddLine(from, to, ImGui::GetColorU32(ImGuiCol_TreeLines), ImGui::GetStyle().TreeLinesSize);
+    ImGui::GetWindowDrawList()->AddLineV(x, min_y, max_y, ImGui::GetColorU32(ImGuiCol_TreeLines), ImGui::GetStyle().TreeLinesSize);
+}
+
+void add_tree_line_across(float min_x, float max_x, float y)
+{
+    ImGui::GetWindowDrawList()->AddLineH(min_x, max_x, y, ImGui::GetColorU32(ImGuiCol_TreeLines), ImGui::GetStyle().TreeLinesSize);
 }
 
 /// The line of an open node's children starts under its arrow.
@@ -1233,8 +1238,7 @@ void draw_tree_line_to_children(float node_min_x, float node_max_y, float row_ma
 {
     if(ImGui::GetStyle().TreeLinesSize > 0.0f)
     {
-        const float x = calc_tree_line_x(node_min_x);
-        add_tree_line(ImVec2(x, node_max_y), ImVec2(x, row_max_y));
+        add_tree_line_down(calc_tree_line_x(node_min_x), node_max_y, row_max_y);
     }
 }
 
@@ -1265,15 +1269,14 @@ void draw_entity_tree_lines(const std::vector<hierarchy_row>& rows, int index, c
     const float arrow_x = ImTrunc(cell_min.x + style.FramePadding.x - style.ItemInnerSpacing.x);
     if(parent_line_x < arrow_x)
     {
-        add_tree_line(ImVec2(parent_line_x, arrow_y), ImVec2(arrow_x, arrow_y));
+        add_tree_line_across(parent_line_x, arrow_x, arrow_y);
     }
-    add_tree_line(ImVec2(parent_line_x, cell_min.y), ImVec2(parent_line_x, row.is_last ? arrow_y : row_max_y));
+    add_tree_line_down(parent_line_x, cell_min.y, row.is_last ? arrow_y : row_max_y);
     for(int ancestor = row.parent_index; ancestor >= 0; ancestor = rows[ancestor].parent_index)
     {
         if(!rows[ancestor].is_last)
         {
-            const float x = get_line_x(rows[ancestor].depth - 1);
-            add_tree_line(ImVec2(x, cell_min.y), ImVec2(x, row_max_y));
+            add_tree_line_down(get_line_x(rows[ancestor].depth - 1), cell_min.y, row_max_y);
         }
     }
     if(row.is_open)
@@ -1314,21 +1317,17 @@ auto calc_row_text_y(float row_min_y) -> float
     return ImFloor(row_min_y + (hierarchy_cells::get_row_height() - ImGui::GetFontSize()) * 0.5f);
 }
 
-/// Marks the first place the search term occurs in the text.
-void draw_search_highlight(const ImVec2& text_pos, const std::string& text, const std::string& term, float max_x)
+/// Marks the first place the word of a search occurs in the text.
+void draw_search_highlight(const ImVec2& text_pos, const std::string& text, const std::string& word, float max_x)
 {
-    if(term.empty())
-    {
-        return;
-    }
     const char* text_begin = text.c_str();
-    const char* match = ImStristr(text_begin, text_begin + text.size(), term.c_str(), term.c_str() + term.size());
+    const char* match = ImStristr(text_begin, text_begin + text.size(), word.c_str(), word.c_str() + word.size());
     if(match == nullptr)
     {
         return;
     }
     const float match_min_x = text_pos.x + ImGui::CalcTextSize(text_begin, match).x;
-    const float match_max_x = ImMin(match_min_x + ImGui::CalcTextSize(match, match + term.size()).x, max_x);
+    const float match_max_x = ImMin(match_min_x + ImGui::CalcTextSize(match, match + word.size()).x, max_x);
     if(match_max_x <= match_min_x)
     {
         return;
@@ -1391,7 +1390,10 @@ void draw_entity_label(const hierarchy_draw_context& draw_ctx, entt::handle enti
     }
     if(draw_ctx.search.is_name_match(entity.entity()))
     {
-        draw_search_highlight(text_pos, text, draw_ctx.search.highlight, max_x);
+        for(const std::string& word : draw_ctx.search.highlighted_words)
+        {
+            draw_search_highlight(text_pos, text, word, max_x);
+        }
     }
     ImGui::PushStyleColor(ImGuiCol_Text, color);
     ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(),
@@ -1697,60 +1699,75 @@ void draw_hierarchy_header_row()
     }
 }
 
-/// The terms of a search, split the way ImGuiTextFilter splits them.
+using search_words = std::vector<std::string>;
+
+/// The terms of a search, split the way ImGuiTextFilter splits them: into terms at the commas, and each term into words.
 struct hierarchy_search_terms
 {
-    /// A component whose name contains one of these matches, with the component prefix stripped.
-    std::vector<std::string> component_terms;
-    /// An entity whose name contains one of these is left out.
-    std::vector<std::string> excluded_terms;
-    /// The first term that is not for components only.
-    std::string highlight;
+    /// A component whose name contains every word of one of these matches, with the component prefix stripped.
+    std::vector<search_words> component_terms;
+    /// An entity whose name matches one of these, a single word each, is left out.
+    std::vector<search_words> excluded_terms;
+    /// The words of the first term that is not for components only.
+    search_words highlighted_words;
 };
 
 auto parse_search_terms(const ImGuiTextFilter& filter) -> hierarchy_search_terms
 {
-    hierarchy_search_terms terms;
-    const size_t prefix_length = std::strlen(HIERARCHY_COMPONENT_TERM_PREFIX);
-    for(const ImGuiTextFilter::ImGuiTextRange& range : filter.Filters)
+    const auto get_words = [&](int first, int count)
     {
-        if(range.empty())
+        search_words words;
+        for(int index = first; index < first + count; ++index)
         {
-            continue;
+            const ImGuiTextFilterItem& item = filter._Items[index];
+            words.emplace_back(item.Begin, size_t(item.Len));
         }
-        std::string term(range.b, range.e);
-        if(term.front() == '-')
-        {
-            if(term.size() > 1)
-            {
-                terms.excluded_terms.push_back(term.substr(1));
-            }
-            continue;
-        }
-        const bool is_component_only = ImStrnicmp(term.c_str(), HIERARCHY_COMPONENT_TERM_PREFIX, prefix_length) == 0;
+        return words;
+    };
+    hierarchy_search_terms terms;
+    for(int index = 0; index < filter._CountExclude; ++index)
+    {
+        terms.excluded_terms.push_back(get_words(index, 1));
+    }
+    const size_t prefix_length = std::strlen(HIERARCHY_COMPONENT_TERM_PREFIX);
+    // The first word of a term holds how many words the term has.
+    for(int first = filter._CountExclude; first < filter._Items.Size; first += filter._Items[first].CountInclude)
+    {
+        search_words words = get_words(first, filter._Items[first].CountInclude);
+        std::string& first_word = words.front();
+        const bool is_component_only = ImStrnicmp(first_word.c_str(), HIERARCHY_COMPONENT_TERM_PREFIX, prefix_length) == 0;
         if(is_component_only)
         {
-            term.erase(0, prefix_length);
+            first_word.erase(0, prefix_length);
+            if(first_word.empty())
+            {
+                words.erase(words.begin());
+            }
         }
-        else if(terms.highlight.empty())
+        else if(terms.highlighted_words.empty())
         {
-            terms.highlight = term;
+            terms.highlighted_words = words;
         }
-        if(!term.empty())
+        if(!words.empty())
         {
-            terms.component_terms.push_back(term);
+            terms.component_terms.push_back(std::move(words));
         }
     }
     return terms;
 }
 
-auto contains_search_term(const std::string& text, const std::vector<std::string>& terms) -> bool
+auto matches_any_term(const std::string& text, const std::vector<search_words>& terms) -> bool
 {
+    const char* text_end = text.c_str() + text.size();
+    const auto contains_word = [&](const std::string& word)
+    {
+        return ImStristr(text.c_str(), text_end, word.c_str(), word.c_str() + word.size()) != nullptr;
+    };
     return std::any_of(terms.begin(),
                        terms.end(),
-                       [&](const std::string& term)
+                       [&](const search_words& words)
                        {
-                           return ImStristr(text.c_str(), text.c_str() + text.size(), term.c_str(), term.c_str() + term.size()) != nullptr;
+                           return std::all_of(words.begin(), words.end(), contains_word);
                        });
 }
 
@@ -1798,7 +1815,7 @@ auto get_searchable_components() -> const std::vector<hierarchy_component_kind>&
 }
 
 /// C# scripts are components to the user: they are searched by their class names.
-auto find_matching_script_name(const script_component& scripts, const std::vector<std::string>& terms) -> std::string
+auto find_matching_script_name(const script_component& scripts, const std::vector<search_words>& terms) -> std::string
 {
     for(const auto& script : scripts.get_script_components())
     {
@@ -1817,7 +1834,7 @@ auto find_matching_script_name(const script_component& scripts, const std::vecto
             continue;
         }
         std::string name = type.get_name();
-        if(contains_search_term(name, terms))
+        if(matches_any_term(name, terms))
         {
             return name;
         }
@@ -1826,7 +1843,7 @@ auto find_matching_script_name(const script_component& scripts, const std::vecto
 }
 
 /// The entities of the registry with a component whose name matches, and the first such component
-/// of each. An entity whose name holds an excluded term is left out.
+/// of each. An entity whose name matches an excluded term is left out.
 void collect_component_matches(entt::registry& registry,
                                const hierarchy_search_terms& terms,
                                std::unordered_map<entt::entity, hierarchy_component_match>& matches)
@@ -1838,12 +1855,12 @@ void collect_component_matches(entt::registry& registry,
     const auto is_excluded = [&](entt::entity entity)
     {
         return !terms.excluded_terms.empty() &&
-               contains_search_term(entity_panel::get_entity_name(entt::handle(registry, entity)), terms.excluded_terms);
+               matches_any_term(entity_panel::get_entity_name(entt::handle(registry, entity)), terms.excluded_terms);
     };
     std::vector<entt::entity> entities;
     for(const hierarchy_component_kind& kind : get_searchable_components())
     {
-        if(!contains_search_term(kind.name, terms.component_terms))
+        if(!matches_any_term(kind.name, terms.component_terms))
         {
             continue;
         }
@@ -1965,7 +1982,7 @@ void hierarchy_panel::update_search(scene& target_scene)
     search_.shown.clear();
     search_.is_active = filter_.IsActive();
     const hierarchy_search_terms terms = parse_search_terms(filter_);
-    search_.highlight = terms.highlight;
+    search_.highlighted_words = terms.highlighted_words;
     if(!search_.is_active)
     {
         return;

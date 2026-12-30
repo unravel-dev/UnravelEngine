@@ -204,15 +204,15 @@ auto animation_blend_space_view::draw(animation_state_def& state,
         const ImVec2 zero = to_screen({0.0f, 0.0f});
         if(zero.x >= plot_min.x && zero.x <= plot_max.x)
         {
-            draw_list->AddLine(ImVec2(zero.x, plot_min.y), ImVec2(zero.x, plot_max.y), COL_AXIS);
+            draw_list->AddLineV(zero.x, plot_min.y, plot_max.y, COL_AXIS);
         }
         if(is_2d && zero.y >= plot_min.y && zero.y <= plot_max.y)
         {
-            draw_list->AddLine(ImVec2(plot_min.x, zero.y), ImVec2(plot_max.x, zero.y), COL_AXIS);
+            draw_list->AddLineH(plot_min.x, plot_max.x, zero.y, COL_AXIS);
         }
         if(!is_2d)
         {
-            draw_list->AddLine(ImVec2(plot_min.x, axis_1d_y), ImVec2(plot_max.x, axis_1d_y), COL_AXIS, AXIS_1D_THICKNESS);
+            draw_list->AddLineH(plot_min.x, plot_max.x, axis_1d_y, COL_AXIS, AXIS_1D_THICKNESS, ImDrawFlags_StrokeCenterBiased);
         }
     }
     // Range and parameter name: a header row on 1D plots, under the plot on 2D ones.
@@ -344,10 +344,10 @@ auto animation_blend_space_view::draw(animation_state_def& state,
     if(parameter)
     {
         const ImVec2 m = to_screen(*parameter);
-        draw_list->AddLine(ImVec2(m.x, plot_min.y), ImVec2(m.x, plot_max.y), COL_MARKER_LINE);
+        draw_list->AddLineV(m.x, plot_min.y, plot_max.y, COL_MARKER_LINE);
         if(is_2d)
         {
-            draw_list->AddLine(ImVec2(plot_min.x, m.y), ImVec2(plot_max.x, m.y), COL_MARKER_LINE);
+            draw_list->AddLineH(plot_min.x, plot_max.x, m.y, COL_MARKER_LINE);
         }
         draw_list->AddCircle(m, MARKER_RADIUS, COL_MARKER, 0, MARKER_THICKNESS);
     }
