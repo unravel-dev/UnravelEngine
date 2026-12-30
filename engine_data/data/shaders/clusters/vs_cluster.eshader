@@ -1,0 +1,44 @@
+[outputs]
+flat vec4 v_cluster
+
+[code]
+/*
+ * A corner of a triangle of a cluster (cluster_pass): instance i is the cluster in slot i of the drawn ones, and its
+ * vertices are the corners of its triangles, read out of the cluster's rows. The vertices past its last triangle fall into
+ * one point.
+ */
+
+#include "../common.sh"
+#include <bgfx_compute.sh>
+#include "clusters.sh"
+
+BUFFER_RO(s_cluster_rows, uvec4, 0);
+BUFFER_RO(s_cluster_instances, uvec4, 1);
+BUFFER_RO(s_cluster_drawn, uvec4, 2);
+
+void main()
+{
+	uint slot = uint(gl_InstanceID);
+	uint vertex = uint(gl_VertexID);
+	uvec4 drawn = s_cluster_drawn[slot];
+	uint triangle_index = vertex / 3u;
+	uint corner = vertex % 3u;
+	bool is_used = triangle_index < ClusterTriangleCount(drawn.y);
+	triangle_index = is_used ? triangle_index : 0u;
+
+	uint instance = drawn.z * uint(CLUSTER_INSTANCE_ROWS);
+	uvec4 last = s_cluster_instances[instance + 3u];
+	// A mirrored instance goes round its triangles the other way.
+	corner = last.y != 0u && corner != 0u ? 3u - corner : corner;
+	uint word = s_cluster_rows[drawn.x + ClusterVertexCount(drawn.y) + (triangle_index >> 2u)][triangle_index & 3u];
+	uint local_vertex = (word >> (corner * 8u)) & 255u;
+	vec3 position = uintBitsToFloat(s_cluster_rows[drawn.x + local_vertex].xyz);
+
+	vec3 placed = ClusterToView(uintBitsToFloat(s_cluster_instances[instance]),
+	                            uintBitsToFloat(s_cluster_instances[instance + 1u]),
+	                            uintBitsToFloat(s_cluster_instances[instance + 2u]),
+	                            position);
+	gl_Position = is_used ? mul(u_viewProj, vec4(placed, 1.0)) : vec4(0.0, 0.0, 0.0, 1.0);
+	// Whole numbers a float holds exactly: fs_cluster.eshader packs them.
+	v_cluster = vec4(float(slot + 1u), float(triangle_index), 0.0, 0.0);
+}

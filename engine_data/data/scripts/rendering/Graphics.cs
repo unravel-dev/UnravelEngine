@@ -75,6 +75,8 @@ namespace Unravel.Core
         FoliageFarCanopy = 24,
         /// <summary>Terrains shadow the sun at any distance through a map of their shadow. Without it, they shadow it only as far as its shadow cascades reach.</summary>
         TerrainSunShadows = 25,
+        /// <summary>The editor's debug views that draw models from the clusters of their meshes. Without it they show the image as it is.</summary>
+        ClusterViews = 26,
     }
 
     /// <summary>

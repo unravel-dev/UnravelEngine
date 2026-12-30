@@ -57,6 +57,7 @@
 
 #include <engine/rendering/gi/gi_mesh_cards.h>
 #include <engine/rendering/gi/mesh_sdf_source.h>
+#include <engine/rendering/clusters/cluster_mesh.h>
 #include <engine/rendering/tracing/traced_mesh.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/profiler/profiler.h>
@@ -2053,12 +2054,29 @@ namespace
 {
 /// Ends the name of the file get_missing_textures_file names.
 constexpr const char* MISSING_TEXTURES_EXTENSION = ".missing_textures";
+/// What the names of get_mesh_companion_files add to the compiled model's.
+constexpr std::array<const char*, 3> MESH_COMPANION_EXTENSIONS = {traced_mesh_extension, cluster_mesh_extension, MISSING_TEXTURES_EXTENSION};
 } // namespace
+
+auto get_mesh_companion_files(const std::string& compiled_mesh_path) -> std::vector<fs::path>
+{
+    std::vector<fs::path> files;
+    for(const char* extension : MESH_COMPANION_EXTENSIONS)
+    {
+        files.emplace_back(compiled_mesh_path + extension);
+    }
+    return files;
+}
 
 auto is_editor_only_compiled_file(const fs::path& file) -> bool
 {
-    return file.extension() == traced_mesh_extension || file.stem().extension() == ".path_hit" ||
-           file.extension() == MISSING_TEXTURES_EXTENSION;
+    const fs::path extension = file.extension();
+    return file.stem().extension() == ".path_hit" || std::any_of(MESH_COMPANION_EXTENSIONS.begin(),
+                                                                 MESH_COMPANION_EXTENSIONS.end(),
+                                                                 [&](const char* companion)
+                                                                 {
+                                                                     return extension == companion;
+                                                                 });
 }
 
 auto get_missing_textures_file(const std::string& compiled_mesh_path) -> std::string

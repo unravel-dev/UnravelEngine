@@ -54,6 +54,7 @@ enum class render_feature : std::uint8_t
     foliage_occlusion,
     foliage_far_canopy,
     terrain_sun_shadow,
+    cluster_views,
 
     count
 };

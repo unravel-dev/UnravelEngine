@@ -37,6 +37,9 @@ order: 70
   "particle_overdraw" shows how many particle layers each pixel shades (blue 1,
   green 4, yellow 8, red 16, white 32+): the view to judge an effect's fill
   cost before reaching for half_resolution, octagon or max_screen_size.
+  "cluster_levels", "clusters" and "cluster_triangles" show the static meshes
+  cut into clusters, each at the detail its distance needs; "scale" is the
+  largest error in pixels. A mesh is missing until its clusters are built.
 - viewport_set_path_tracer {"enabled":true} shows a path traced reference of
   the Scene view in place of the rendered image, to compare lighting against.
   It gains samples every frame while the camera and the scene hold still and

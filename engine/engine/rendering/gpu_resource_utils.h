@@ -68,6 +68,12 @@ inline auto make_dynamic_uint4_buffer(uint32_t row_count) -> bgfx::DynamicVertex
     return bgfx::createDynamicVertexBuffer(row_count, get_vec4_layout(), BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_DRAW_INDIRECT);
 }
 
+/// Such a buffer of @p row_count rows that compute shaders write (BUFFER_WO, BUFFER_RW) and shaders read.
+inline auto make_compute_uint4_buffer(uint32_t row_count) -> bgfx::DynamicVertexBufferHandle
+{
+    return bgfx::createDynamicVertexBuffer(row_count, get_vec4_layout(), BGFX_BUFFER_COMPUTE_READ_WRITE | BGFX_BUFFER_DRAW_INDIRECT);
+}
+
 /// The most bytes such a buffer holds on this device, less the row bgfx adds to a dynamic one.
 inline auto get_max_uint4_buffer_bytes() -> uint64_t
 {

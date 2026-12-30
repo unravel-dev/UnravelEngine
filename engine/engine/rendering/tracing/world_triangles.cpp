@@ -1,6 +1,5 @@
 #include "world_triangles.h"
 
-#include <engine/assets/impl/asset_reader.h>
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/scene.h>
 #include <engine/profiler/profiler.h>
@@ -8,6 +7,7 @@
 #include <engine/rendering/gpu_resource_utils.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
+#include <engine/rendering/mesh_triangles.h>
 #include <engine/rendering/model.h>
 #include <engine/rendering/pipeline/pipeline.h>
 #include <engine/threading/threader.h>
@@ -56,23 +56,6 @@ auto get_triangle_sides(cull_type cull) -> triangle_sides
         default:
             return triangle_sides::front;
     }
-}
-
-/// The compiled file of the mesh @p handle names; empty for a mesh without one.
-auto get_compiled_mesh_file(const asset_handle<mesh>& handle) -> fs::path
-{
-    const std::string& key = handle.id();
-    if(!fs::has_known_protocol(key))
-    {
-        return {};
-    }
-    fs::path compiled = asset_reader::resolve_compiled_path(key);
-    fs::error_code ec;
-    if(!fs::exists(fs::make_extended_length_path_if_long(compiled), ec))
-    {
-        return {};
-    }
-    return compiled;
 }
 
 /// Room for @p bytes of rows.
@@ -218,25 +201,18 @@ auto world_triangles::get_materials() const -> const std::vector<material::sptr>
 
 void world_triangles::open_mesh(tpp::thread_pool& pool, mesh_entry& entry, const fs::path& compiled_file)
 {
-    const std::shared_ptr<mesh> source = entry.source;
     fs::path file = compiled_file.empty() ? fs::path() : fs::path(get_traced_mesh_file(compiled_file.string()));
     if(std::find(unusable_files_.begin(), unusable_files_.end(), file) != unusable_files_.end())
     {
         file.clear();
     }
-    // The job reads the mesh; the continuation, on this thread, holds it until the job ends and lets it go here, whenever
-    // the entry goes: a mesh frees GPU buffers when its last holder releases it.
-    entry.job = pool.schedule("Mesh Triangle Trees",
-                              [opened_mesh = source.get(), file]()
-                              {
-                                  return std::make_shared<const traced_mesh>(load_or_build_traced_mesh(*opened_mesh, file));
-                              })
-                    .then(tpp::this_thread::get_id(),
-                          [source](auto opened)
-                          {
-                              return opened.get();
-                          })
-                    .share();
+    entry.job = open_beside_mesh(pool,
+                                 "Mesh Triangle Trees",
+                                 entry.source,
+                                 [file](mesh& source)
+                                 {
+                                     return load_or_build_traced_mesh(source, file);
+                                 });
 }
 
 /// Takes the meshes opened since, once none is being opened: what is chosen for one depends on them all.

@@ -67,9 +67,13 @@ auto compile_graph_material_shader(const fs::path& key,
 auto get_graph_material_path_hit_shader_file(const std::string& compiled_material_path, const std::string& renderer_extension)
     -> std::string;
 
-/// Whether @p file is one the editor alone reads beside a compiled asset: what its path tracer keeps
-/// (get_graph_material_path_hit_shader_file, get_traced_mesh_file) and a model's missing textures
-/// (get_missing_textures_file). A deploy ships none of them.
+/// The files the editor keeps beside the compiled model at @p compiled_mesh_path, which move and go with it: the model as
+/// rays meet it (get_traced_mesh_file), its clusters (get_cluster_mesh_file) and the textures its compile did not find
+/// (get_missing_textures_file).
+auto get_mesh_companion_files(const std::string& compiled_mesh_path) -> std::vector<fs::path>;
+
+/// Whether @p file is one the editor alone reads beside a compiled asset: the path tracer's shader of a material
+/// (get_graph_material_path_hit_shader_file) or a model's (get_mesh_companion_files). A deploy ships none of them.
 auto is_editor_only_compiled_file(const fs::path& file) -> bool;
 
 /// The file beside the compiled model at @p compiled_mesh_path that lists the textures its compile did not find.

@@ -1,4 +1,5 @@
 #include "pipeline_internal.h"
+#include <engine/rendering/pipeline/passes/cluster_pass.h>
 
 namespace unravel
 {
@@ -64,6 +65,10 @@ void deferred::run_debug_passes(const camera& camera,
     else if(debug_pass_ == debug_pass_terrain_sun_shadow)
     {
         run_terrain_sun_shadow_debug_pass(camera, rview, output);
+    }
+    else if(is_cluster_debug_pass(debug_pass_))
+    {
+        run_cluster_debug_pass(rview, output);
     }
     else if(debug_pass_ == debug_pass_ao_bent_normals)
     {
@@ -178,6 +183,24 @@ void deferred::run_overdraw_debug_pass(const gfx::texture::ptr& overdraw, const 
     bgfx::setState(BGFX_STATE_DEFAULT);
     particle_overdraw_debug_program_.program->end();
     bgfx::discard();
+}
+
+static_assert(deferred::debug_pass_cluster_levels - deferred::debug_pass_cluster_triangles == int(cluster_pass::debug_view::levels),
+              "A cluster debug pass id is debug_pass_cluster_triangles + its cluster_pass::debug_view.");
+
+void deferred::run_cluster_debug_pass(gfx::render_view& rview, const gfx::frame_buffer::ptr& output)
+{
+    std::string message = get_render_feature_support().get_hint(render_feature::cluster_views);
+    if(cluster_pass_)
+    {
+        shader_print_.begin_frame();
+        const auto view = cluster_pass::debug_view(debug_pass_ - debug_pass_cluster_triangles);
+        message = cluster_pass_->draw_debug(rview, output, view, shader_print_);
+    }
+    if(!message.empty())
+    {
+        debug_view_labels_.push_back({math::vec2(0.02f, 0.02f), std::move(message)});
+    }
 }
 
 void deferred::run_terrain_sun_shadow_debug_pass(const camera& camera, gfx::render_view& rview, const gfx::frame_buffer::ptr& output)

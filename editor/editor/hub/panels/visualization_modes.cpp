@@ -21,6 +21,7 @@ namespace
 //   engine_data/data/shaders/gi/fs_gi_scene_debug.eshader           (GI views)
 //   engine_data/data/shaders/particles/fs_particle_overdraw_debug.eshader (particle overdraw)
 //   engine_data/data/shaders/terrain/fs_terrain_sun_shadow_debug.eshader (terrain sun shadow)
+//   engine_data/data/shaders/clusters/fs_cluster_debug.eshader      (cluster levels)
 // Continuous readouts (roughness, depth, ...) carry no legend; their range is stated in the
 // description instead.
 // -----------------------------------------------------------------------------
@@ -72,6 +73,18 @@ constexpr std::array<visualization_swatch, 3> k_legend_terrain_sun_shadow = {{
     {{1.0f, 1.0f, 1.0f}, "Lit by the sun past every terrain"},
     {{0.0f, 0.0f, 0.0f}, "In a terrain's shadow"},
     {{0.5f, 0.5f, 0.5f}, "Half the sun's disc hidden: the soft edge of a far shadow"},
+}};
+
+constexpr std::array<visualization_swatch, 5> k_legend_cluster_levels = {{
+    {{1.0f, 0.0f, 0.0f}, "Full detail"},
+    {{0.4f, 1.0f, 0.0f}, "Level 4: about a sixteenth of the triangles"},
+    {{0.0f, 0.8f, 1.0f}, "Level 8"},
+    {{0.8f, 0.0f, 1.0f}, "Level 12 or coarser"},
+    {{0.0f, 0.0f, 0.0f}, "No model drawn from clusters: the image darkened to a fifth"},
+}};
+
+constexpr std::array<visualization_swatch, 1> k_legend_clusters = {{
+    {{0.0f, 0.0f, 0.0f}, "No model drawn from clusters: the image darkened to a fifth"},
 }};
 
 constexpr std::array<visualization_swatch, 6> k_legend_exposure = {{
@@ -155,7 +168,7 @@ constexpr std::array<visualization_swatch, 7> k_legend_gi_card_coverage = {{
 // Groups
 // -----------------------------------------------------------------------------
 
-constexpr std::array<visualization_group_entry, 6> k_visualization_groups = {{
+constexpr std::array<visualization_group_entry, 7> k_visualization_groups = {{
     {visualization_group::surface,
      "surface",
      ICON_MDI_LAYERS,
@@ -192,6 +205,15 @@ constexpr std::array<visualization_group_entry, 6> k_visualization_groups = {{
      ICON_MDI_CREATION,
      "Particles",
      "What the particle draws cost, counted by the particle pass of the frame."},
+    {visualization_group::clusters,
+     "clusters",
+     ICON_MDI_VECTOR_TRIANGLE,
+     "Clusters",
+     "The opaque models drawn from clusters of up to 128 triangles, which the GPU culls and picks the level of detail "
+     "of. The scene itself is drawn as always. A mesh is cut into clusters the first time a view shows it, and the "
+     "result is kept beside its compiled file. The pictures show the counts of the frame. Skinned meshes are left out, "
+     "opacity masks and vertex offsets do not apply, two-sided surfaces show from the front, and nothing else hides "
+     "what lies behind it."},
 }};
 
 // -----------------------------------------------------------------------------
@@ -521,6 +543,28 @@ constexpr auto k_visualization_modes = std::to_array<visualization_mode_entry>({
      "quarter and a Write Velocity emitter's motion draw as one more. Octagon primitives, a smaller Max Screen Size "
      "and half resolution bring it down.",
      k_legend_particle_overdraw},
+
+    // -- Clusters -------------------------------------------------------------
+    {visualization_mode::cluster_levels,
+     visualization_group::clusters,
+     "cluster_levels",
+     "Levels of Detail",
+     "The level of detail of the cluster each pixel shows. Each level holds about half the triangles of the one before "
+     "it, and a model shows several at once: the coarsest whose error covers less than a pixel of the image.",
+     k_legend_cluster_levels},
+    {visualization_mode::clusters,
+     visualization_group::clusters,
+     "clusters",
+     "Clusters",
+     "The cluster each pixel shows, in a color of its own. Clusters should cover about the same number of pixels near and "
+     "far.",
+     k_legend_clusters},
+    {visualization_mode::cluster_triangles,
+     visualization_group::clusters,
+     "cluster_triangles",
+     "Triangles",
+     "The triangle each pixel shows, in a color of its own.",
+     k_legend_clusters},
 });
 
 /// Whether every group's modes stand together in the table, as get_visualization_modes(group) reads them.
@@ -616,6 +660,12 @@ static_assert(static_cast<int>(visualization_mode::particle_overdraw) ==
               "visualization_mode drifted from deferred::debug_pass_particle_overdraw");
 static_assert(static_cast<int>(visualization_mode::decal_overdraw) == rendering::deferred::debug_pass_decal_overdraw,
               "visualization_mode drifted from deferred::debug_pass_decal_overdraw");
+static_assert(static_cast<int>(visualization_mode::cluster_triangles) == rendering::deferred::debug_pass_cluster_triangles,
+              "visualization_mode drifted from deferred::debug_pass_cluster_triangles");
+static_assert(static_cast<int>(visualization_mode::clusters) == rendering::deferred::debug_pass_clusters,
+              "visualization_mode drifted from deferred::debug_pass_clusters");
+static_assert(static_cast<int>(visualization_mode::cluster_levels) == rendering::deferred::debug_pass_cluster_levels,
+              "visualization_mode drifted from deferred::debug_pass_cluster_levels");
 static_assert(static_cast<int>(visualization_mode::terrain_sun_shadow) ==
                   rendering::deferred::debug_pass_terrain_sun_shadow,
               "visualization_mode drifted from deferred::debug_pass_terrain_sun_shadow");

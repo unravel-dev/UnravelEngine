@@ -2197,7 +2197,9 @@ void scene_panel::draw_view_bar(rtti::context& ctx, editing_manager& em, const I
         draw_grid_controls(ctx, em);
         gizmos_menu::draw_toolbar_controls(ctx, em, gizmos_menu_state_, toolbar_popup_max_height_);
         panel_toolbar::separator();
-        visualization_menu::draw_toolbar_dropdown(visualize_passes_, visualization_menu_state_);
+        int mode = visualize_passes_;
+        visualization_menu::draw_toolbar_dropdown(mode, visualization_menu_state_);
+        set_visualization_mode(mode);
         draw_inverse_kinematics_dropdown(em);
         draw_camera_dropdown(ctx);
         if(auto* scn = em.get_active_scene(ctx); scn != nullptr && !em.is_prefab_mode())
@@ -2355,6 +2357,11 @@ void scene_panel::draw_grid_controls(rtti::context& ctx, editing_manager& em)
 
 void scene_panel::set_visualization_mode(int mode)
 {
+    if(mode != visualize_passes_)
+    {
+        // The scale means something else in each view.
+        visualize_scale_ = 1.0f;
+    }
     visualize_passes_ = mode;
 }
 

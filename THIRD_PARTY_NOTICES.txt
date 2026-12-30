@@ -64,7 +64,7 @@ THE SOFTWARE IN THIS GAME
   libsquish: MIT. All platforms.
   libunibreak: zlib. All platforms.
   LodePNG: zlib. All platforms.
-  meshoptimizer: MIT. All platforms.
+  meshoptimizer, with clusterlod: MIT. All platforms.
   miniaudio 0.11.26: Public domain, or MIT No Attribution. All platforms.
   miniz: MIT. All platforms.
   Mono.Cecil: MIT. All platforms.
@@ -3009,7 +3009,7 @@ freely, subject to the following restrictions:
 
 
 ==============================================================================
-meshoptimizer
+meshoptimizer, with clusterlod
 https://github.com/zeux/meshoptimizer
 All platforms. MIT.
 ==============================================================================

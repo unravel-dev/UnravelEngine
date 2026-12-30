@@ -512,7 +512,8 @@ public:
     }
 
     /// Readback scale for the radiance-valued debug views: the indirect-diffuse view (tone
-    /// mapped) takes it as an exposure factor ahead of the tone map.
+    /// mapped) takes it as an exposure factor ahead of the tone map. The cluster views take it as the pixels an error may
+    /// cover before it shows.
     /// An instrument for debug-view tooling (viewport_set_debug_view "scale");
     /// 1 = the views as shipped. The lit path never reads it.
     virtual void set_debug_view_scale(float scale)

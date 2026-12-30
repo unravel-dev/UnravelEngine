@@ -167,6 +167,12 @@ Pipeline, targets and draws:
   bends, impostors, GPU cull and occlusion, GI canopy and far canopy. Their contracts (the record layout, the C++
   and shader mirrors that change together, the A/B switches) are in [foliage.md](foliage.md).
 
+- Clusters (`engine/engine/rendering/clusters/`, `cluster_pass`) draw debug views alone; the G-buffer draws models by their
+  LODs. A cluster is drawn where its own group's error does not show and its coarser group's does: every cluster of a group
+  has to come to the same answer, so both tests are one expression over the same numbers, in `cluster_view` and in
+  `clusters.sh` alike. A new test (occlusion) applies to a cluster's own bounds only after that choice, never to one of
+  the two tests.
+
 Shaders (procedure and per-language traps: [shader-change.md](shader-change.md)):
 
 - The C++ build compiles no shader. The editor compiles the copy deployed into the runtime tree, and a failed
@@ -277,6 +283,7 @@ the G-buffer never hold screen AO, and direct light takes none. Read
 | Feature requirements, device caps | "render feature support", "render feature shaders", "feature limits" |
 | Render targets, `render_view` | "render view" |
 | Culling, batching, instancing | "box index", "model culling", "model draw records", "render culling", "instanced draws", "skinning palettes" |
+| Clusters | "cluster meshes" |
 | Material properties, change keys | "render change", "shadow caching", "material instances" |
 | Lights | "lights", "feature limits" |
 | Shadows | "shadow atlas", "shadow caching", "cascade placement", "render culling" |

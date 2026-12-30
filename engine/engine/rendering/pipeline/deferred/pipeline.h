@@ -42,6 +42,7 @@ class surface_cache_system;
 class surface_cache_view;
 class reflection_probe_component;
 class probe_face_budget;
+class cluster_pass;
 struct probe_bake_candidate;
 enum class foliage_draw_source : uint8_t;
 
@@ -397,6 +398,17 @@ public:
     /// How much of the sun the terrains' sun shadow map leaves each pixel's surface
     /// (terrain/fs_terrain_sun_shadow_debug.eshader), blended over the finished image.
     static constexpr int debug_pass_terrain_sun_shadow = 64;
+    /// The clusters of the models' meshes (cluster_pass), a color a triangle, a cluster and a level of detail: ids
+    /// debug_pass_cluster_triangles + cluster_pass::debug_view.
+    static constexpr int debug_pass_cluster_triangles = 65;
+    static constexpr int debug_pass_clusters = 66;
+    static constexpr int debug_pass_cluster_levels = 67;
+    static constexpr auto is_cluster_debug_pass(int pass) -> bool
+    {
+        return pass >= debug_pass_cluster_triangles && pass <= debug_pass_cluster_levels;
+    }
+    /// Draws the selected cluster debug view over @p output.
+    void run_cluster_debug_pass(gfx::render_view& rview, const gfx::frame_buffer::ptr& output);
     /// Draws the Terrain Sun Shadow debug view over @p output from the run's map (terrain_sun_shadow_).
     void run_terrain_sun_shadow_debug_pass(const camera& camera, gfx::render_view& rview, const gfx::frame_buffer::ptr& output);
     void run_exposure_debug_pass(gfx::render_view& rview,
@@ -610,6 +622,8 @@ private:
     /// The post-process mask (CUSTOM_MASK and its depth) of the renderers with a Post Process Mask among @p
     /// visible, while a post-process material of the run reads it. Camera runs only.
     void run_post_process_mask_pass(const run_context& run, hpp::span<const visibility_data> visible);
+    /// Draws the visible models from clusters, while a view that shows them is selected.
+    void run_cluster_pass(const run_context& run, hpp::span<const visibility_data> visible);
     /// Adds to the batches of the G-buffer what @p ways gives them of the visible model @p drawn, at each level of detail
     /// it shows: the submeshes @p culling_cam sees.
     /// @return Whether anything was added.
@@ -1193,6 +1207,9 @@ private:
 
         std::unique_ptr<gpu_program> program;
     } particle_overdraw_debug_program_;
+
+    /// The models drawn from clusters: null unless a cluster debug view is selected on a device that runs them.
+    std::unique_ptr<cluster_pass> cluster_pass_;
 
     /// The Terrain Sun Shadow debug view (terrain/fs_terrain_sun_shadow_debug.eshader): built while it is selected.
     struct terrain_sun_shadow_debug_program : uniforms_cache

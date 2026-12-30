@@ -71,6 +71,7 @@ target_link_libraries (${target_name}
     dotnetpp
     seq
     libunibreak
+    clusterlod
     engine_version
     crash
 )

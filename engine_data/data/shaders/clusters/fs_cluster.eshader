@@ -1,0 +1,18 @@
+[inputs]
+flat vec4 v_cluster
+
+[code]
+/*
+ * Which triangle a pixel shows (cluster_pass), as a number of 32 bits in the four bytes of a color: the cluster's slot
+ * plus one, times CLUSTER_MAX_TRIANGLES, plus the triangle. 0 where there is none.
+ */
+
+#include "../common.sh"
+#include "../packed_color.sh"
+#include "clusters.sh"
+
+void main()
+{
+	uint id = uint(v_cluster.x + 0.5) * uint(CLUSTER_MAX_TRIANGLES) + uint(v_cluster.y + 0.5);
+	gl_FragColor = unpackColorRGBA8(id);
+}

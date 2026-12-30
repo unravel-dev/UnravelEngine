@@ -108,8 +108,8 @@ constexpr std::array<const char*, 2> BGFX_SHADER_HEADERS = {"bgfx_shader.sh", "b
 /// The define of a vertex variant that reads its shader buffers from textures (shader_buffer.sh).
 constexpr const char* SHADER_BUFFER_TEXTURES_DEFINE = "SHADER_BUFFER_TEXTURES";
 /// Vertex shaders that draw only what compute shaders wrote, so they never run without storage buffers and need no
-/// texture twin: the shader print debug text.
-constexpr std::array<const char*, 1> COMPUTE_FED_VERTEX_SHADERS = {"shader_print/vs_shader_print"};
+/// texture twin: the shader print debug text and the cluster views.
+constexpr std::array<const char*, 2> COMPUTE_FED_VERTEX_SHADERS = {"shader_print/vs_shader_print", "clusters/vs_cluster"};
 /// Vertex variants that read what only compute shaders write beside what their shader's other variants draw, so they
 /// need no texture twin either: the lit particles that take the GI's light read its radiance cache.
 struct compute_fed_variant

@@ -1,0 +1,84 @@
+[code]
+/*
+ * Picks the clusters a view draws (cluster_pass): a group tests the clusters of one chunk. A cluster is drawn where the
+ * view sees it, the error of its own triangles does not show and that of the group it was simplified in does. Every
+ * cluster of a group reads the same spheres and errors, so they switch together and what is drawn has no cracks.
+ */
+
+#include "../bgfx_compute.sh"
+#include "clusters.sh"
+
+/// cluster_record, CLUSTER_RECORD_ROWS rows each.
+BUFFER_RO(s_cluster_records, uvec4, 0);
+/// cluster_instance, CLUSTER_INSTANCE_ROWS rows each.
+BUFFER_RO(s_cluster_instances, uvec4, 1);
+/// cluster_chunk_draw: the instance, the first cluster, the clusters.
+BUFFER_RO(s_cluster_chunks, uvec4, 2);
+BUFFER_RW(s_cluster_counters, uint, 3);
+/// A row a drawn cluster: its first row, its counts, its instance and its index.
+BUFFER_WO(s_cluster_drawn, uvec4, 4);
+
+/// 0 - 5 = the planes, 6 = the eye and the error scale, 7 = the near distance, the chunks.
+uniform vec4 u_cluster_view[8];
+
+bool is_seen(vec3 _center, float _radius)
+{
+	bool seen = true;
+	for(int i = 0; i < 6; ++i)
+	{
+		seen = seen && dot(u_cluster_view[i].xyz, _center) + u_cluster_view[i].w <= _radius;
+	}
+	return seen;
+}
+
+NUM_THREADS(CLUSTER_CHUNK_SIZE, 1, 1)
+void main()
+{
+	// Folded as dispatch_folded_groups does.
+	uint chunk_index = gl_WorkGroupID.y * 65535u + gl_WorkGroupID.x;
+	if(chunk_index >= uint(u_cluster_view[7].y))
+	{
+		return;
+	}
+	uvec4 chunk = s_cluster_chunks[chunk_index];
+	if(gl_LocalInvocationID.x >= chunk.z)
+	{
+		return;
+	}
+	uint cluster = chunk.y + gl_LocalInvocationID.x;
+	uint record = cluster * uint(CLUSTER_RECORD_ROWS);
+	uint instance = chunk.x * uint(CLUSTER_INSTANCE_ROWS);
+	vec4 row0 = uintBitsToFloat(s_cluster_instances[instance]);
+	vec4 row1 = uintBitsToFloat(s_cluster_instances[instance + 1u]);
+	vec4 row2 = uintBitsToFloat(s_cluster_instances[instance + 2u]);
+	float scale = uintBitsToFloat(s_cluster_instances[instance + 3u].x);
+	uvec4 last = s_cluster_records[record + 3u];
+	vec2 errors = uintBitsToFloat(last.xy);
+
+	// One expression decides both: a cluster and those that replace it have to agree to the last bit. Bit 0 = its own error
+	// shows, bit 1 = the error of its group.
+	uint shown = 0u;
+	for(uint i = 0u; i < 2u; ++i)
+	{
+		vec4 group = uintBitsToFloat(s_cluster_records[record + 1u + i]);
+		float error = i == 0u ? errors.x : errors.y;
+		vec3 center = ClusterToView(row0, row1, row2, group.xyz);
+		shown |= ClusterShowsError(u_cluster_view[6], u_cluster_view[7].x, center, group.w * scale, error * scale) ? 1u << i : 0u;
+	}
+	if(shown != 2u)
+	{
+		return;
+	}
+	vec4 bounds = uintBitsToFloat(s_cluster_records[record]);
+	if(!is_seen(ClusterToView(row0, row1, row2, bounds.xyz), bounds.w * scale))
+	{
+		return;
+	}
+	uint slot;
+	atomicFetchAndAdd(s_cluster_counters[CLUSTER_COUNTER_CLUSTERS], 1u, slot);
+	if(slot < uint(CLUSTER_MAX_DRAWN))
+	{
+		s_cluster_drawn[slot] = uvec4(last.z, last.w, chunk.x, cluster);
+		atomicAdd(s_cluster_counters[CLUSTER_COUNTER_TRIANGLES], ClusterTriangleCount(last.w));
+	}
+}

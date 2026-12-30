@@ -73,6 +73,10 @@ enum class visualization_mode : int
     decal_overdraw = 63,
     /// How much of the sun the terrains' sun shadow map leaves each pixel's surface.
     terrain_sun_shadow = 64,
+    /// The clusters the visible models' meshes are cut into, in a color a triangle, a cluster and a level of detail.
+    cluster_triangles = 65,
+    clusters = 66,
+    cluster_levels = 67,
 };
 
 /// Menu grouping. Ordering here is the order the groups appear in the viewport menu.
@@ -92,6 +96,8 @@ enum class visualization_group : int
     gi,
     /// What the particle draws cost.
     particles,
+    /// The clusters the models' meshes are cut into.
+    clusters,
     count,
 };
 

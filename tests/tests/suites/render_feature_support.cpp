@@ -9,7 +9,7 @@
  *   - a device with every capability runs every feature, and its limits are the defaults;
  *   - a D3D11 feature level 11_0 device (8 compute bindings, no typed loads) loses the features that bind more;
  *   - a Vulkan device without multi-draw indirect (the S21) loses only the GPU particle and foliage culling (and the
- *     foliage occlusion test, which culls on the GPU);
+ *     foliage occlusion test, which culls on the GPU) and the cluster views;
  *   - a device without Vulkan's extended storage formats loses the features that write them;
  *   - WebGPU reads and writes only texture-formats-tier2's list (never rg11b10f), and GI asks for its WebGPU format;
  *   - soft shadows need 32-bit float filtering: never on WebGPU or OpenGL ES, on Vulkan where the format builds mips;
@@ -166,14 +166,14 @@ void test_feature_level_11_0()
 
 void test_vulkan_without_multi_draw()
 {
-    std::printf("a Vulkan device without multi-draw indirect loses only the GPU particle and foliage culling and occlusion\n");
+    std::printf("a Vulkan device without multi-draw indirect loses only the GPU particle and foliage culling, the occlusion and the cluster views\n");
     const auto support = render_feature_support::resolve(make_s21_caps());
     const char* device = "S21";
     for(std::size_t index = 0; index < static_cast<std::size_t>(render_feature::count); ++index)
     {
         const auto feature = static_cast<render_feature>(index);
         const bool draws_indirect = feature == render_feature::gpu_particles_indirect || feature == render_feature::gpu_foliage_culling ||
-                                    feature == render_feature::foliage_occlusion;
+                                    feature == render_feature::foliage_occlusion || feature == render_feature::cluster_views;
         check_available(support, feature, !draws_indirect, device);
     }
 }
@@ -334,7 +334,8 @@ void test_no_vertex_storage_buffers()
                                           feature == render_feature::gpu_particles_indirect ||
                                           feature == render_feature::gpu_foliage_culling ||
                                           feature == render_feature::foliage_occlusion ||
-                                          feature == render_feature::foliage_far_canopy;
+                                          feature == render_feature::foliage_far_canopy ||
+                                          feature == render_feature::cluster_views;
         check_available(support, feature, !needs_vertex_storage, "no vertex storage");
     }
     check(support.get_status(render_feature::gpu_foliage_culling).reason.rfind("It depends on Vertex storage buffers.", 0) == 0,
@@ -467,6 +468,7 @@ constexpr std::array<std::pair<render_feature, const char*>, static_cast<std::si
         {render_feature::foliage_occlusion, "FoliageOcclusionCulling"},
         {render_feature::foliage_far_canopy, "FoliageFarCanopy"},
         {render_feature::terrain_sun_shadow, "TerrainSunShadows"},
+        {render_feature::cluster_views, "ClusterViews"},
     }};
 
 /// The members of C# enum @p name in @p source by their values.

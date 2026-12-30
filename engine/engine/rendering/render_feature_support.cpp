@@ -130,6 +130,10 @@ constexpr const char* FOLIAGE_FAR_CANOPY_SHADERS[] = {"foliage/cs_foliage_far_ca
 constexpr render_target_need TERRAIN_SUN_SHADOW_TARGETS[] = {{.format = bgfx::TextureFormat::RG16F, .needs_filtering = true},
                                                              {.format = bgfx::TextureFormat::D16}};
 
+/// The draw reads the clusters it draws, their vertices and their places in storage buffers.
+constexpr render_feature CLUSTER_VIEWS_DEPENDS[] = {render_feature::vertex_storage_buffers};
+constexpr const char* CLUSTER_VIEWS_SHADERS[] = {"clusters/cs_cluster_"};
+
 /// Every compute binding stage a backend offers (D3D11 at feature level 11_1, D3D12, Vulkan, GL, Metal).
 constexpr std::uint8_t ALL_COMPUTE_BINDINGS = 16;
 
@@ -313,6 +317,14 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .key = "terrain_sun_shadow",
      .fallback = "Terrains cast no shadow from the sun past its shadow distance.",
      .render_targets = TERRAIN_SUN_SHADOW_TARGETS},
+    {.name = "Cluster views",
+     .key = "cluster_views",
+     .fallback = "The debug views of the models' clusters show the image as it is.",
+     .needs_compute = true,
+     .needs_draw_indirect = true,
+     .compute_bindings = 5,
+     .depends_on = CLUSTER_VIEWS_DEPENDS,
+     .shader_prefixes = CLUSTER_VIEWS_SHADERS},
 }};
 
 constexpr auto get_render_feature_index(render_feature feature) -> std::size_t

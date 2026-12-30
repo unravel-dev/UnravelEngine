@@ -35,6 +35,7 @@ endif()
 add_subdirectory(freetype)
 add_subdirectory(RmlUi)
 add_subdirectory(watcher)
+add_subdirectory(clusterlod)
 # add_subdirectory(openssl)
 if(UNRAVEL_BUILD_ASSET_TOOLS)
     add_subdirectory(cpp-httplib) # the editor's MCP and preview servers only

@@ -3,6 +3,7 @@
 
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/material_graph/material_graph_library.h>
+#include <engine/rendering/pipeline/passes/cluster_pass.h>
 #include <engine/rendering/render_feature_support.h>
 
 #include <algorithm>
@@ -313,6 +314,15 @@ void deferred::set_debug_pass(int pass)
     debug_pass_ = pass;
     is_particle_overdraw_view_ = pass == debug_pass_particle_overdraw;
     decal_pass_.set_overdraw_view(pass == debug_pass_decal_overdraw);
+    if(!is_cluster_debug_pass(pass))
+    {
+        cluster_pass_.reset();
+    }
+    else if(!cluster_pass_ && get_render_feature_support().is_available(render_feature::cluster_views))
+    {
+        cluster_pass_ = std::make_unique<cluster_pass>();
+        cluster_pass_->init(engine::context());
+    }
     if(terrain_sun_shadow_debug_program_.program)
     {
         terrain_sun_shadow_debug_program_.program->set_wanted(pass == debug_pass_terrain_sun_shadow);
@@ -487,6 +497,15 @@ void deferred::render_geometry(const run_context& run)
     run_velocity_pass(run);
     run_screen_ao_pass(run.render_cam, run.rview, run.dt, run.params);
     run_post_process_mask_pass(run, visible);
+    run_cluster_pass(run, visible);
+}
+
+void deferred::run_cluster_pass(const run_context& run, hpp::span<const visibility_data> visible)
+{
+    if(cluster_pass_ && run.is_camera_run())
+    {
+        cluster_pass_->run(run.rview, run.render_cam, run.culling, visible, run.render_size, debug_view_scale_);
+    }
 }
 
 void deferred::run_post_process_mask_pass(const run_context& run, hpp::span<const visibility_data> visible)

@@ -1143,8 +1143,9 @@ void register_viewport_tools(mcp_tool_registry& registry)
          .description =
              "Set the Scene panel debug visualization by name (\"full\", \"base_color\", \"normals\", ...) or "
              "integer id; \"full\" restores the normal render. viewport_list_debug_views lists every mode with "
-             "what it shows and its color legend. scale multiplies the exposure of the indirect_diffuse view and "
-             "stays as set until a call gives another (1 at first).",
+             "what it shows and its color legend. scale multiplies the exposure of the indirect_diffuse view, is the "
+             "largest error in pixels the cluster views leave in a model, and "
+             "goes back to 1 when the view changes.",
          .input_schema_json = R"({"type":"object","properties":{"mode":{"anyOf":[{"type":"string"},{"type":"integer"}],"description":"Mode name or raw integer id"},"scale":{"type":"number","minimum":0.0000001,"maximum":1000000}},"required":["mode"]})",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
@@ -1188,7 +1189,7 @@ void register_viewport_tools(mcp_tool_registry& registry)
                          .is_error = true};
              }
 
-             // A scale left out keeps the one set before; the schema keeps a given one above 0.
+             // A scale left out keeps the one set before for the same view; the schema keeps a given one above 0.
              double view_scale = 1.0;
              resolve_scene_panel(ctx).set_visualization_mode(mode_value);
              if(args["scale"].get(view_scale) == simdjson::SUCCESS)
