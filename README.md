@@ -197,7 +197,8 @@ build (`cmake --preset linux-gcc-13`, then `cmake --build --preset linux-gcc-13-
 `-debug` twin a Debug build (`cmake --preset linux-gcc-13-debug`, then
 `cmake --build --preset linux-gcc-13-debug`); each builds into its own `develop/build/<preset>`. The
 windows, linux and macos workflows build the Release presets, and run `unravel-tests` when its checkbox
-is ticked; they run only by hand (Actions > Run workflow).
+is ticked; the macos one can also start the editor and keep pictures of it. They run only by hand
+(Actions > Run workflow).
 
 ## Android
 

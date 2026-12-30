@@ -8,6 +8,10 @@ on:
         description: 'Run every test suite after the build.'
         type: boolean
         default: false
+      start_editor:
+        description: 'Start the editor after the build, draw a scene with it and keep the pictures and logs with the run.'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -59,6 +63,7 @@ jobs:
     # The preset is a Release build. The player templates are left to the release workflow: their sub-builds
     # would take most of the run.
     - name: Build
+      id: build
       run: |
         cmake --preset macos-${{matrix.config.arch}} -DUNRAVEL_ANDROID_PLAYER=OFF -DUNRAVEL_WEB_PLAYER=OFF
         cmake --build --preset macos-${{matrix.config.arch}}-release --parallel "$BUILD_JOBS"
@@ -70,3 +75,20 @@ jobs:
     - name: Test
       if: inputs.run_tests
       run: develop/build/macos-${{matrix.config.arch}}/bin/unravel-tests --strict
+    # Runs only when the run ticks start_editor, also after a failed suite.
+    # The editor opens a window and draws with the runner's Metal device, which no suite does. Its first start here
+    # compiles every shader for Metal. The check's own time limits end an editor that hangs, with its stacks.
+    - name: Start the editor
+      if: ${{ !cancelled() && inputs.start_editor && steps.build.outcome == 'success' }}
+      timeout-minutes: 40
+      run: |
+        python3 tests/visual/editor_start.py --bin develop/build/macos-${{matrix.config.arch}}/bin --backend Metal --output "$RUNNER_TEMP/editor-start"
+    - name: Keep the editor's pictures and logs
+      if: ${{ !cancelled() && inputs.start_editor && steps.build.outcome == 'success' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: editor-start-${{matrix.config.os}}
+        path: |
+          ${{runner.temp}}/editor-start
+          !${{runner.temp}}/editor-start/project/**
+        if-no-files-found: warn

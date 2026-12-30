@@ -8,6 +8,7 @@ only. The editor's MCP server and tools: skill unravel-editor-mcp.
 import base64
 import json
 import os
+import shutil
 import struct
 import subprocess
 import time
@@ -17,6 +18,8 @@ import zlib
 from pathlib import Path
 
 EDITOR_EXECUTABLE = "unravel-editor.exe" if os.name == "nt" else "unravel-editor"
+# The file that marks a folder as a visual test's output, which its next run may delete.
+OUTPUT_MARKER = ".visual_test_output"
 
 
 class VisualTestError(Exception):
@@ -290,6 +293,12 @@ class Editor:
                 return decode_png(base64.b64decode(block["data"]))
         raise VisualTestError("%s returned no image" % tool)
 
+    def close_scene_prompt(self) -> None:
+        """Cancels the Create Scene dialog a new project opens with."""
+        modal = self.call("editor_get_status").get("modal") or {}
+        if modal.get("title") == "Create Scene":
+            self.call("editor_answer_modal", {"button": "Cancel"})
+
 
 def _text_of(result: dict) -> str:
     return "\n".join(block["text"] for block in result.get("content", []) if block.get("type") == "text")
@@ -301,3 +310,13 @@ def find_bin_dir(repository: Path, configuration: str) -> Path:
     if not (bin_dir / "data").is_dir():
         raise VisualTestError("%s has no data/ folder; build the editor and engine_data targets of %s first" % (bin_dir, configuration))
     return bin_dir
+
+
+def prepare_output(folder: Path, script: str) -> None:
+    """Empties the output folder of the visual test `script`; refuses a folder no visual test wrote."""
+    if folder.exists():
+        if not (folder / OUTPUT_MARKER).exists():
+            raise VisualTestError("%s exists and is not a visual test's output; pass another --output" % folder)
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    (folder / OUTPUT_MARKER).write_text("Written by tests/visual/%s; deleted at its next run.\n" % script)
