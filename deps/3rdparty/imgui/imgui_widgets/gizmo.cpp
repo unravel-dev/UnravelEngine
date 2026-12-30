@@ -775,6 +775,9 @@ namespace IMGUIZMO_NAMESPACE
       // snapshot of mbOverGizmoHotspot from the previous complete frame, so IsOver()
       // reports hovering over any gizmo regardless of when it is called
       bool mbOverGizmoHotspotLastFrame = false;
+      // Unravel: the same pair for the faces of the view manipulator alone.
+      bool mbOverViewManipulate = false;
+      bool mbOverViewManipulateLastFrame = false;
 
       ImGuiWindow* mAlternativeWindow = nullptr;
       ImVector<ImGuiID> mIDStack;
@@ -1084,6 +1087,8 @@ namespace IMGUIZMO_NAMESPACE
       gContext.mDrawList = ImGui::GetWindowDrawList();
       gContext.mbOverGizmoHotspotLastFrame = gContext.mbOverGizmoHotspot;
       gContext.mbOverGizmoHotspot = false;
+      gContext.mbOverViewManipulateLastFrame = gContext.mbOverViewManipulate;
+      gContext.mbOverViewManipulate = false;
       // view manipulate flags accumulate across every ViewManipulate call of the frame
       gContext.mbUsingViewManipulate = false;
       gContext.mIsViewManipulatorHovered = false;
@@ -1105,6 +1110,11 @@ namespace IMGUIZMO_NAMESPACE
    bool IsViewManipulateHovered()
    {
       return gContext.mIsViewManipulatorHovered;
+   }
+
+   bool IsOverViewManipulate()
+   {
+      return gContext.mbOverViewManipulateLastFrame;
    }
 
    bool IsUsingAny()
@@ -1972,7 +1982,8 @@ namespace IMGUIZMO_NAMESPACE
                type = GetScaleType(operation);
             }
 
-            if (type != MT_NONE)
+            // Unravel: nor is a handle under the view manipulator taken.
+            if (type != MT_NONE || gContext.mbOverViewManipulate)
             {
                overBigAnchor = false;
                overSmallAnchor = false;
@@ -3467,6 +3478,14 @@ namespace IMGUIZMO_NAMESPACE
          LookAt(&newEye.x, &camTarget.x, &newUp.x, view, rightHanded);
       }
       gContext.mIsViewManipulatorHovered |= viewManipulateHovered;
+      // Unravel: a face under the mouse, or a drag that began on one, holds the mouse like a gizmo's handle does. What
+      // lies behind the faces does not react to it: not the scene (IsOver), not a gizmo drawn after this one.
+      gContext.mbOverViewManipulate |= isDraging;
+      for (const bool isOverFace : boxes)
+      {
+         gContext.mbOverViewManipulate |= isOverFace;
+      }
+      gContext.mbOverGizmoHotspot |= gContext.mbOverViewManipulate;
 
       if (io.MouseDown[0] && (fabsf(io.MouseDelta[0]) || fabsf(io.MouseDelta[1])) && isClicking)
       {

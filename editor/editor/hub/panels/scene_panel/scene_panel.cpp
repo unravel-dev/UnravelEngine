@@ -1005,13 +1005,15 @@ auto find_hovered_line_point(const line_point_edit& edit, const std::vector<math
     return nearest;
 }
 
-/// Whether the mouse can be on a point handle: it is over the view's image, no gizmo is dragged, and no other gesture
-/// of the mouse is under way. A click on a handle starts on the frame the left button goes down.
+/// Whether the mouse can be on a point handle: it is over the view's image and not on the view cube, no gizmo is
+/// dragged, and no other gesture of the mouse is under way. A click on a handle starts on the frame the left button
+/// goes down.
 auto can_hover_line_points() -> bool
 {
     const bool holds_other_button = ImGui::IsMouseDown(ImGuiMouseButton_Right) || ImGui::IsMouseDown(ImGuiMouseButton_Middle);
     const bool drags_left = ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-    return ImGui::IsItemHovered() && !ImGuizmo::IsUsing() && !holds_other_button && !drags_left;
+    return ImGui::IsItemHovered() && !ImGuizmo::IsOverViewManipulate() && !ImGuizmo::IsUsing() && !holds_other_button &&
+           !drags_left;
 }
 
 /// Once a frame, right after the view's image is drawn and before its clicks are read: which entity's points are
@@ -2733,8 +2735,9 @@ void scene_panel::handle_viewport_interaction(rtti::context& ctx, const camera& 
         pick_manager.request_pick(camera, em.get_select_mode(), center, area);
     }
 
-    // Only handle single-click selection if we're not drag selecting
-    if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !is_using && !is_drag_selecting_ && !terrain_tool_has_mouse_)
+    // Only handle single-click selection if we're not drag selecting. A click on the view cube is the cube's alone.
+    if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !is_using && !is_drag_selecting_ && !terrain_tool_has_mouse_ &&
+       !ImGuizmo::IsOverViewManipulate())
     {
         // A point handle under the mouse takes the click: the entity's gizmo is off while one is hovered.
         bool is_over_active_gizmo = is_over && is_entity && line_point_edit_.hovered < 0;

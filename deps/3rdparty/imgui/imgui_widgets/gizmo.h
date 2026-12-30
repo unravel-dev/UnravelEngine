@@ -147,6 +147,9 @@ namespace IMGUIZMO_NAMESPACE
    IMGUI_API bool IsUsingViewManipulate();
    // only check if your mouse is over the view manipulator - no matter whether it's active or not
    IMGUI_API bool IsViewManipulateHovered();
+   // Unravel: return true if the mouse is over a face of the view manipulator or turns it. Like IsOver, which counts
+   // it too, it tells about the last whole frame, so that it can be asked before ViewManipulate is called.
+   IMGUI_API bool IsOverViewManipulate();
 
    // return true if any gizmo is in moving state
    IMGUI_API bool IsUsingAny();
