@@ -336,7 +336,12 @@ struct shadow_views
     }
     auto get_mask(const math::bbox& bounds, uint8_t candidates = ALL_SHADOW_VIEWS) const -> uint8_t
     {
-        return compute_shadow_view_mask(frustums.data(), get_count(), bounds, nullptr, {}, candidates);
+        std::array<shadow_caster_view, 8> views;
+        std::transform(frustums.begin(),
+                       frustums.end(),
+                       views.begin(),
+                       [](const math::frustum& frustum) { return shadow_caster_view{&frustum}; });
+        return compute_shadow_view_mask(views.data(), get_count(), bounds, {}, candidates);
     }
 };
 

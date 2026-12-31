@@ -5,7 +5,8 @@
 #include <engine/ecs/ecs.h>
 #include <engine/rendering/camera.h>
 #include <engine/rendering/cascade_placement.h>
-#include <engine/rendering/held_view.h>
+#include <engine/rendering/held_cascades.h>
+#include <engine/rendering/shadow_caster_view.h>
 #include <engine/rendering/light.h>
 #include <engine/rendering/batch_collector.h>
 #include <engine/rendering/instanced_mesh_source.h>
@@ -231,22 +232,20 @@ using shadow_map_models_t = hpp::small_vector<shadow_visibility_data>;
  */
 struct caster_test
 {
-    const math::frustum* frustums = nullptr;
+    std::array<shadow_caster_view, ShadowMapRenderTargets::Count> views;
     uint8_t view_count = 0;
-    /// Null for a spot or point light.
-    const math::frustum* nesting_frustums = nullptr;
     shadow_reach reach;
 
     /// @param candidate_mask The views to consider: those of a box around this one.
     auto operator()(const math::bbox& bounds, uint8_t candidate_mask = ALL_SHADOW_VIEWS) const -> uint8_t
     {
-        return compute_shadow_view_mask(frustums, view_count, bounds, nesting_frustums, reach, candidate_mask);
+        return compute_shadow_view_mask(views.data(), view_count, bounds, reach, candidate_mask);
     }
 
     /// Whether every box inside @p bounds casts into the views @p view_mask that it does.
     auto holds(const math::bbox& bounds, uint8_t view_mask) const -> bool
     {
-        return holds_shadow_view_mask(frustums, view_mask, bounds, reach);
+        return holds_shadow_view_mask(views.data(), view_mask, bounds, reach);
     }
 };
 
@@ -462,9 +461,6 @@ private:
     void fit_point_map(const light& l);
     void fit_cascades(const light& l, const camera& cam);
 
-    /// Updates held_view_, which a light that turns or whose maps are not kept has none of.
-    void hold_view(const camera& cam, bool is_turning);
-
     /// Light view @p view for absolute positions, which casters are culled in.
     auto get_absolute_view(uint8_t view) const -> math::mat4;
 
@@ -516,9 +512,9 @@ private:
     /// The maps of its own this light renders into: its cascades, or one for all the views of another light.
     auto get_map_count() const -> uint8_t;
 
-    /// The nesting parts of a directional light's cascades (get_cascade_nesting), nearest first; null for the lights whose
-    /// views do not nest.
-    auto get_nesting_frustums() const -> const math::frustum*;
+    using caster_views = std::array<shadow_caster_view, ShadowMapRenderTargets::Count>;
+    /// What each view of the light takes, wherever the shadow falls.
+    auto make_caster_views() const -> caster_views;
 
     /// Skinned casters batch when the instanced skinned program of this map's depth and packing exists.
     auto is_skinned_batching_enabled() const -> bool;
@@ -739,9 +735,8 @@ private:
     float light_proj_[ShadowMapRenderTargets::Count][16]{};
 
     math::frustum light_frustums_[ShadowMapRenderTargets::Count];
-    /// The part of each cascade of a directional light in which a caster held whole is left out of the farther ones
-    /// (get_cascade_nesting).
-    math::frustum nesting_frustums_[ShadowMapRenderTargets::Count];
+    /// What each cascade of a directional light but the first leaves to the one before it (held_cascade::left_out).
+    math::frustum left_out_frustums_[ShadowMapRenderTargets::Count];
     /// The pixel each cascade's casters count their dither from (get_cascade_dither_origin), so it stays on the world
     /// while the cascade moves.
     cascade_dither_origin cascade_dither_origins_[ShadowMapRenderTargets::Count]{};
@@ -789,9 +784,10 @@ private:
     /// The views a geometry caster could not be drawn into by the last submit_shadow_casters: their maps are not
     /// kept as cached.
     uint8_t missed_geometry_views_ = 0;
-    /// The view that the casters of a directional light are to reach, for as long as one is held: a camera that turns or walks
-    /// within it leaves the casters of a kept cascade as they are.
-    held_view held_view_;
+    /// What the cascades of a directional light are drawn for: a camera that turns or walks a little leaves each as it is.
+    held_cascades held_cascades_;
+    /// What those take offsets from (origin_): a camera that walks to and fro over a border of the grid leaves it.
+    math::vec3 cascade_origin_{0.0f};
     std::vector<caster_facts> caster_facts_;
     /// The meshes whose clusters the maps and the static copy are drawn from, each with whether it waits: its levels of detail are
     /// drawn until its clusters are ready.

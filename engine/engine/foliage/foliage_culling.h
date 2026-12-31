@@ -4,6 +4,7 @@
 #include <engine/foliage/foliage_cull_constants.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
+#include <engine/rendering/shadow_caster_view.h>
 
 #include <math/math.h>
 
@@ -165,19 +166,22 @@ struct foliage_select_view
     const math::frustum* frustum = nullptr;
 };
 
-/// The light's faces a shadow selection draws into: their world frustums, nested as a directional light's cascades
-/// are (a plant wholly inside the nesting part of a nearer cascade is left out of the farther ones, get_cascade_nesting).
+/// The light's faces a shadow selection draws into: what each takes, wherever the shadow falls (shadow_caster_view::takes). A cull
+/// for a camera has one, its frustum.
 struct foliage_shadow_faces
 {
-    const math::frustum* frustums = nullptr;
+    const shadow_caster_view* views = nullptr;
     uint8_t count = 0;
-    /// Each face's nesting part, for faces that nest; null for faces that do not.
-    const math::frustum* nesting = nullptr;
     /// Levels coarser than the camera's view that a shadow draws, as models' shadows do (the shadow LOD bias).
     uint8_t lod_bias = 0;
-    /// The faces to choose plants for, a bit a face: a cached map's faces need none. A cell wholly inside a nearer face
-    /// still leaves the farther ones, drawn or not; a plant is tested against the drawn faces alone.
+    /// The faces to choose plants for, a bit a face: a cached map's faces need none.
     uint8_t drawn = 0xff;
+
+    /// Whether any face leaves out plants that another one draws.
+    auto leaves_out() const -> bool
+    {
+        return std::any_of(views, views + count, [](const shadow_caster_view& view) { return view.left_out != nullptr; });
+    }
 };
 
 /// What a FOLIAGE vertex shader reads of a drawn plant (i_data0): its index in the GPU store, its dither and how far

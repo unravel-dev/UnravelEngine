@@ -23,7 +23,7 @@ constexpr uint32_t FOLIAGE_CULL_GROUP = 64;
 constexpr uint32_t FOLIAGE_CULL_MAX_FACES = 6;
 /// Planes a face has: a frustum's six.
 constexpr uint32_t FOLIAGE_CULL_FACE_PLANES = 6;
-/// Planes one cull tests at most: those of every face, then those of every face's nesting part.
+/// Planes one cull tests at most: those of every face, then those of what every face leaves out.
 constexpr uint32_t FOLIAGE_CULL_PLANES = 2 * FOLIAGE_CULL_MAX_FACES * FOLIAGE_CULL_FACE_PLANES;
 /// The flags of a type's row: its mesh is loaded; it casts shadows.
 constexpr uint32_t FOLIAGE_CULL_TYPE_DRAWN = 1;

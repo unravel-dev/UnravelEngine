@@ -229,11 +229,6 @@ auto deferred::foliage_shadow_caster::draws_own_shadow() const -> bool
     return true;
 }
 
-auto deferred::foliage_shadow_caster::leaves_out_nested() const -> bool
-{
-    return true;
-}
-
 auto deferred::foliage_shadow_caster::submit_own_shadow(const shadow_own_draw& own) const -> bool
 {
     if(draw == nullptr || draw->gpu == nullptr)
@@ -260,7 +255,6 @@ void deferred::foliage_shadow_caster::select_faces(const shadow_own_draw& own, u
 {
     const foliage_shadow_faces faces{own.faces,
                                      own.face_count,
-                                     own.nesting_faces,
                                      get_foliage_shadow_lod_bias(),
                                      drawn};
     auto& cull = draw->gpu_cull;
@@ -427,11 +421,12 @@ auto has_second_pass(const foliage_view_draw& draw) -> bool
     return has_gpu_cull_dispatch(draw) && draw.gpu_cull.buffers->layout.has_second_pass;
 }
 
-/// What the GPU cull for @p culling_cam tests against: its frustum, the eye that picks the levels, and @p occlusion.
-auto make_foliage_camera_cull(const camera& culling_cam, const occlusion_input& occlusion) -> foliage_gpu_culler::cull_view
+/// What the GPU cull for @p culling_cam tests against: @p seen, which holds its frustum, the eye that picks the levels, and
+/// @p occlusion.
+auto make_foliage_camera_cull(const camera& culling_cam, const shadow_caster_view& seen, const occlusion_input& occlusion)
+    -> foliage_gpu_culler::cull_view
 {
-    const foliage_shadow_faces faces{&culling_cam.get_frustum(), 1, nullptr, 0};
-    return {make_foliage_select_view(culling_cam, nullptr), faces, false, occlusion};
+    return {make_foliage_select_view(culling_cam, nullptr), {&seen, 1}, false, occlusion};
 }
 } // namespace
 
@@ -564,7 +559,8 @@ void deferred::submit_foliage(gfx::render_pass& pass, const run_context& run, co
     gfx::set_uniform(program.u_camera_wpos, run.render_cam.get_position());
     gfx::set_uniform(program.u_camera_clip_planes, pipeline::get_material_clip_planes(run.render_cam));
     const camera& culling_cam = run.culling.cam;
-    const auto cull = make_foliage_camera_cull(culling_cam, occlusion.input);
+    const shadow_caster_view seen{&culling_cam.get_frustum()};
+    const auto cull = make_foliage_camera_cull(culling_cam, seen, occlusion.input);
     for(size_t index = 0; index < foliage_draw_count_; ++index)
     {
         auto& draw = *foliage_draws_[index];
@@ -703,7 +699,8 @@ auto deferred::has_culled_foliage() const -> bool
 void deferred::dispatch_foliage_second_pass(const run_context& run, bgfx::ViewId view, const occlusion_pyramid* pyramid)
 {
     // The twins the first pass submitted draw what this leaves them, in the view after it.
-    const auto cull = make_foliage_camera_cull(run.culling.cam, {});
+    const shadow_caster_view seen{&run.culling.cam.get_frustum()};
+    const auto cull = make_foliage_camera_cull(run.culling.cam, seen, {});
     for(size_t index = 0; index < foliage_draw_count_; ++index)
     {
         const auto& draw = *foliage_draws_[index];

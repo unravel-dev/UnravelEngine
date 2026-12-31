@@ -301,30 +301,25 @@ auto foliage_find_view_cells(const foliage_select_input& input, const std::vecto
     return visible;
 }
 
-/// The cells of @p input that cast a shadow into @p faces, with the mask of the faces each reaches: a nested light's
-/// farther faces leave out a cell wholly inside a nearer one.
+/// The cells of @p input that cast a shadow into @p faces, with the mask of the drawn faces each reaches.
 auto foliage_find_shadow_cells(const foliage_select_input& input,
                                const std::vector<foliage_type_frame>& frames,
                                const foliage_select_view& view,
                                const foliage_shadow_faces& faces) -> std::vector<foliage_visible_cell>
 {
     std::vector<foliage_visible_cell> visible;
-    // The faces past the last drawn one decide nothing: a nearer face that holds a cell whole still takes it.
-    uint8_t face_end = 0;
-    for(uint8_t f = 0; f < faces.count; ++f)
-    {
-        face_end = (faces.drawn & (1u << f)) != 0 ? uint8_t(f + 1) : face_end;
-    }
     // The drawn faces' corners in the component's space, widened by the farthest a plant reaches past its cell: a cell
     // whose square misses them is left before its bounds are made.
     math::bbox drawn;
-    for(uint8_t f = 0; f < face_end; ++f)
+    bool is_any_drawn = false;
+    for(uint8_t f = 0; f < faces.count; ++f)
     {
         if((faces.drawn & (1u << f)) == 0)
         {
             continue;
         }
-        auto face = faces.frustums[f];
+        is_any_drawn = true;
+        auto face = *faces.views[f].frustum;
         face.recompute_points();
         for(const auto& point : face.points)
         {
@@ -352,7 +347,7 @@ auto foliage_find_shadow_cells(const foliage_select_input& input,
         return high_x < local.min.x || low_x > local.max.x || high_z < local.min.z || low_z > local.max.z;
     };
     const auto& cells = input.store->get_cells();
-    for(size_t c = 0; c < cells.size() && face_end > 0; ++c)
+    for(size_t c = 0; c < cells.size() && is_any_drawn; ++c)
     {
         if(cells[c].instances.empty() || misses(cells[c]))
         {
@@ -366,22 +361,7 @@ auto foliage_find_shadow_cells(const foliage_select_input& input,
         {
             continue;
         }
-        uint8_t mask = 0;
-        for(uint8_t f = 0; f < face_end; ++f)
-        {
-            const auto query = faces.frustums[f].classify_aabb(box);
-            if(query == math::volume_query::outside)
-            {
-                continue;
-            }
-            mask |= uint8_t(1u << f);
-            if(faces.nesting != nullptr && query == math::volume_query::inside &&
-               faces.nesting[f].classify_aabb(box) == math::volume_query::inside)
-            {
-                break;
-            }
-        }
-        mask &= faces.drawn;
+        const uint8_t mask = compute_shadow_view_mask(faces.views, faces.count, box, {}, faces.drawn);
         if(mask != 0)
         {
             visible.push_back({uint32_t(c), mask, nearest, get_foliage_farthest_from_box(view.eye, box), box});
@@ -663,7 +643,7 @@ void select_foliage_shadows(const foliage_select_input& input,
                             bool parallel)
 {
     out.clear();
-    if(!is_foliage_input_complete(input) || faces.count == 0 || faces.frustums == nullptr)
+    if(!is_foliage_input_complete(input) || faces.count == 0 || faces.views == nullptr)
     {
         return;
     }
@@ -723,12 +703,7 @@ void select_foliage_shadows(const foliage_select_input& input,
                                        get_foliage_plant_bend(input.interaction, frame, plant, stamps);
                                    for(uint8_t f = 0; f < faces.count; ++f)
                                    {
-                                       if((cell_mask & (1u << f)) == 0u)
-                                       {
-                                           continue;
-                                       }
-                                       const auto query = faces.frustums[f].classify_sphere(sphere);
-                                       if(query == math::volume_query::outside)
+                                       if((cell_mask & (1u << f)) == 0u || !faces.views[f].takes(sphere))
                                        {
                                            continue;
                                        }
@@ -737,11 +712,6 @@ void select_foliage_shadows(const foliage_select_input& input,
                                                                                  std::min<uint32_t>(uint32_t(lod), FOLIAGE_MAX_LODS - 1),
                                                                                  uint32_t(type_count));
                                        records.push_back({key, first + uint32_t(i), 0.0f, bend});
-                                       if(faces.nesting != nullptr && query == math::volume_query::inside &&
-                                          faces.nesting[f].classify_sphere(sphere) == math::volume_query::inside)
-                                       {
-                                           break;
-                                       }
                                    }
                                });
         tested.fetch_add(count, std::memory_order_relaxed);
@@ -976,7 +946,7 @@ void plan_foliage_gpu_shadow_cull(const foliage_select_input& input,
                                   foliage_gpu_cull_plan& out)
 {
     out.clear();
-    if(!is_foliage_input_complete(input) || faces.count == 0 || faces.count > FOLIAGE_CULL_MAX_FACES || faces.frustums == nullptr)
+    if(!is_foliage_input_complete(input) || faces.count == 0 || faces.count > FOLIAGE_CULL_MAX_FACES || faces.views == nullptr)
     {
         return;
     }

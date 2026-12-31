@@ -3,7 +3,7 @@
 // transitions and its fade-out.
 default
 // shadow: a light's faces, as select_foliage_shadows chooses: the one level the camera draws plus the shadow bias, a
-// record for each face the plant reaches (a nested light's farther faces skip a plant wholly inside a nearer one).
+// record for each face the plant reaches (a nested light's face skips a plant wholly inside what it leaves to the one before it).
 shadow                    FOLIAGE_CULL_SHADOW
 
 [code]

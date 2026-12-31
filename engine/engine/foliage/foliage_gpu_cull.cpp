@@ -67,34 +67,36 @@ void upload_uints(bgfx::DynamicIndexBufferHandle handle, const std::vector<T>& d
     }
 }
 
-/// Writes FOLIAGE_CULL_FACE_PLANES planes a face from @p first on: those of the @p count frustums at @p frustums, null for faces
-/// that hold everything.
-void write_face_planes(std::array<math::vec4, FOLIAGE_CULL_PLANES>& planes,
-                       uint32_t first,
-                       const math::frustum* frustums,
-                       uint32_t count)
+/// Writes the FOLIAGE_CULL_FACE_PLANES planes of @p frustum from @p first on.
+void write_face_planes(std::array<math::vec4, FOLIAGE_CULL_PLANES>& planes, uint32_t first, const math::frustum& frustum)
 {
-    for(uint32_t f = 0; f < count && frustums != nullptr; ++f)
+    for(uint32_t p = 0; p < FOLIAGE_CULL_FACE_PLANES; ++p)
     {
-        for(uint32_t p = 0; p < FOLIAGE_CULL_FACE_PLANES; ++p)
-        {
-            planes[first + f * FOLIAGE_CULL_FACE_PLANES + p] = frustums[f].planes[p].data;
-        }
+        planes[first + p] = frustum.planes[p].data;
     }
 }
 
-/// Sets what a dispatch tests plants against: the planes of every face of @p view, and for faces that nest those of their
-/// nesting parts after them.
+/// Sets what a dispatch tests plants against: the planes of every face of @p view, and for faces that nest those of what each
+/// leaves out after them.
 void set_cull_planes(const gfx::program::uniform_ptr& uniform, const foliage_gpu_culler::cull_view& view)
 {
+    constexpr uint32_t left_out_first = FOLIAGE_CULL_MAX_FACES * FOLIAGE_CULL_FACE_PLANES;
     std::array<math::vec4, FOLIAGE_CULL_PLANES> planes;
-    // A plane every sphere lies wholly inside of.
-    planes.fill(math::vec4(0.0f, 0.0f, 0.0f, -1.0e30f));
-    constexpr uint32_t nesting_first = FOLIAGE_CULL_MAX_FACES * FOLIAGE_CULL_FACE_PLANES;
+    // A face whose planes nothing sets holds every sphere, and leaves out none.
+    std::fill(planes.begin(), planes.begin() + left_out_first, math::vec4(0.0f, 0.0f, 0.0f, -1.0e30f));
+    std::fill(planes.begin() + left_out_first, planes.end(), math::vec4(0.0f, 0.0f, 0.0f, 1.0e30f));
     const uint32_t faces = std::min<uint32_t>(view.faces.count, FOLIAGE_CULL_MAX_FACES);
-    write_face_planes(planes, 0, view.faces.frustums, faces);
-    write_face_planes(planes, nesting_first, view.faces.nesting, faces);
-    gfx::set_uniform(uniform, planes.data(), uint16_t(view.faces.nesting != nullptr ? FOLIAGE_CULL_PLANES : nesting_first));
+    for(uint32_t f = 0; f < faces; ++f)
+    {
+        const uint32_t first = f * FOLIAGE_CULL_FACE_PLANES;
+        const auto& face = view.faces.views[f];
+        write_face_planes(planes, first, *face.frustum);
+        if(const auto* left_out = face.left_out)
+        {
+            write_face_planes(planes, left_out_first + first, *left_out);
+        }
+    }
+    gfx::set_uniform(uniform, planes.data(), uint16_t(view.faces.leaves_out() ? FOLIAGE_CULL_PLANES : left_out_first));
 }
 
 /// Whether @p view brings a pyramid to test occlusion against: a camera's view whose last frame left one.
@@ -286,7 +288,7 @@ void foliage_gpu_culler::bind_cull(const buffers& set,
     gfx::set_uniform(programs_.u_foliage_cull_store,
                      math::vec4(float(draw.gpu->get_instance_base()),
                                 float(view.faces.count),
-                                view.faces.nesting != nullptr ? 1.0f : 0.0f,
+                                view.faces.leaves_out() ? 1.0f : 0.0f,
                                 float(view.faces.lod_bias)));
     gfx::set_uniform(programs_.u_foliage_cull_world, draw.input.world);
     set_cull_planes(programs_.u_foliage_cull_planes, view);

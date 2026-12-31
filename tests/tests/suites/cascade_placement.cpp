@@ -1,5 +1,6 @@
 /*
- * Validation suite for the placement of a directional light's cascades (shadow::place_cascades).
+ * Validation suite for the placement of a directional light's cascades (shadow::place_cascades) and for keeping them where they
+ * are (shadow::held_cascades).
  *
  * Runs inside the unravel-tests runner:
  *   cmake --build <build-dir> --target tests
@@ -8,8 +9,7 @@
  * What it pins:
  *   - a cascade's size, texel and slice end depend only on the settings and the lens: they are the same wherever the
  *     camera is and whichever way it or the sun faces, so shadow edges hold still while the camera moves or turns;
- *   - stabilized crops sit on steps of get_cascade_snap_texels() texels of absolute light space and their depth centres on
- *     the depth grid, for any origin;
+ *   - stabilized crops sit on steps of cascade_snap_texels texels of absolute light space, for any origin;
  *   - a caster's dither, counted from its cascade's dither origin, falls on the same texels of the world wherever a
  *     stabilized crop and the origin move;
  *   - every point of the view up to the Shadow Distance lies in the usable part of some crop (the part the lighting
@@ -24,19 +24,25 @@
  *   - the first cascade holds the nearest part of the view whichever way the camera and the sun face;
  *   - a camera that moves 2 cm or turns 0.02 degrees moves no crop by more than 25 cm, near the ground, raised over it
  *     or high above it;
+ *   - while a camera turns, walks and jumps, the cascades that are held cover its view as placed ones do, the first one holds the
+ *     nearest part of it, each is drawn for a view that holds the camera's, and what one leaves out receivers read from the one
+ *     before it; seldom are two of them drawn in a frame, and none once the camera stands still;
  *   - a nearer first split gives the points near a camera close to the ground smaller texels;
  *   - the Fade Distance's fade start and the practical split a light saved with a split distribution turns into.
  */
 
 #include "../tests.h"
 
+#include <engine/rendering/camera.h>
 #include <engine/rendering/cascade_placement.h>
+#include <engine/rendering/held_cascades.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace unravel::test;
@@ -299,7 +305,6 @@ void test_crops_sit_on_absolute_grids()
     std::printf("test_crops_sit_on_absolute_grids\n");
     const auto views = make_view_sweep();
     double worst_texel = 0.0;
-    double worst_depth = 0.0;
     for(std::size_t index = 0; index < views.size(); index += 3)
     {
         auto input = make_input(views[index]);
@@ -309,76 +314,20 @@ void test_crops_sit_on_absolute_grids()
         input.origin_light[2] = 333.3 + double(index) * 0.29;
         const auto placement = place_cascades(input);
         const double half_map = double(input.map_size) * 0.5;
-        const double depth_step = double(input.far_plane) * double(cascade_depth_snap_fraction);
         for(std::uint32_t cascade = 0; cascade < placement.count; ++cascade)
         {
             const auto& crop = placement.crops[cascade];
-            const double snap_texels = double(get_cascade_snap_texels(input.map_size, cascade + 1 == placement.count));
             for(int axis = 0; axis < 2; ++axis)
             {
-                // In steps of get_cascade_snap_texels(): a step counts as one here.
-                const double steps = (double(crop.offset[axis]) - double(crop.scale) * input.origin_light[axis]) *
-                                     half_map / snap_texels;
-                worst_texel = std::max(worst_texel, std::abs(steps - std::round(steps)) * snap_texels);
+                const double steps = (double(crop.offset[axis]) - double(crop.scale) * input.origin_light[axis]) * half_map /
+                                     double(cascade_snap_texels);
+                worst_texel = std::max(worst_texel, std::abs(steps - std::round(steps)) * double(cascade_snap_texels));
             }
-            const double steps = (double(crop.depth_center) + input.origin_light[2]) / depth_step;
-            worst_depth = std::max(worst_depth, std::abs(steps - std::round(steps)));
         }
     }
     check(worst_texel < 0.01,
           "crops sit on their steps of whole texels of absolute light space (worst " +
               std::to_string(worst_texel) + " texel)");
-    check(worst_depth < 0.001, "depth centres sit on the depth grid (worst " + std::to_string(worst_depth) + " step)");
-}
-
-void test_nesting_lies_in_the_crop()
-{
-    std::printf("test_nesting_lies_in_the_crop\n");
-    constexpr double tolerance = 1e-4;
-    const auto views = make_view_sweep();
-    double worst_outside = -1.0;
-    std::uint32_t crop_moves = 0;
-    std::uint32_t nesting_moves = 0;
-    for(const std::uint32_t map_size : {512u, 1024u, 2048u, 4096u})
-    {
-        auto input = make_input(views[views.size() / 2]);
-        input.map_size = map_size;
-        input.origin_light[0] = 512.3;
-        cascade_crop last_crop;
-        cascade_nesting last_nesting;
-        // A camera that walks across the light: 2 cm at a time over 40 m.
-        for(int index = 0; index < 2000; ++index)
-        {
-            input.camera_to_light[12] = float(index) * 0.02f;
-            input.camera_to_light[13] = float(index) * -0.013f;
-            const auto crop = place_cascades(input).crops[1];
-            const auto nesting = get_cascade_nesting(crop, input);
-            for(int axis = 0; axis < 2; ++axis)
-            {
-                const double shift = std::abs(double(nesting.offset[axis]) - double(crop.offset[axis]));
-                // How far it reaches past the crop less the lighting's band.
-                worst_outside = std::max(worst_outside, shift + 2.0 * double(cascade_edge_band) - double(nesting.margin));
-            }
-            if(index != 0)
-            {
-                crop_moves += crop.offset[0] != last_crop.offset[0] ? 1u : 0u;
-                nesting_moves += nesting.offset[0] != last_nesting.offset[0] ? 1u : 0u;
-            }
-            last_crop = crop;
-            last_nesting = nesting;
-        }
-    }
-    check(worst_outside < tolerance,
-          "the nesting part lies in the crop less the edge band (worst " + std::to_string(worst_outside) + ")");
-    check(nesting_moves > 0u && nesting_moves * 3u < crop_moves,
-          "the nesting part moves less often than the crop (" + std::to_string(nesting_moves) + " of " +
-              std::to_string(crop_moves) + ")");
-    auto unsteady = make_input(views[views.size() / 2]);
-    unsteady.stabilize = false;
-    const auto crop = place_cascades(unsteady).crops[1];
-    const auto nesting = get_cascade_nesting(crop, unsteady);
-    check(nesting.offset[0] == crop.offset[0] && nesting.offset[1] == crop.offset[1] && nesting.margin == 2.0f * cascade_edge_band,
-          "that of a crop that is not stabilized is all of it but the edge band");
 }
 
 /// A map pixel: its column, and its row counted down the map.
@@ -557,9 +506,7 @@ auto make_slice_sphere_crops(const cascade_placement_input& input, cascade_crop*
         crop.scale = 1.0f / crop.half_size;
         crop.offset[0] = float(-double(crop.scale) * 0.5 * (low.x + high.x));
         crop.offset[1] = float(-double(crop.scale) * 0.5 * (low.y + high.y));
-        // Snapped to the depth grid as stabilized crops are (the origin at zero).
-        const double depth_step = double(input.far_plane) * double(cascade_depth_snap_fraction);
-        crop.depth_center = float(std::round(average.z / depth_step) * depth_step);
+        crop.depth_center = float(average.z);
         slice_near = slice_far;
     }
     return placement.count;
@@ -921,6 +868,232 @@ void test_small_moves_move_cascades_a_little()
           "turning the camera 0.02 degrees moves no crop by more than 25 cm (worst " + std::to_string(worst_turn) + " m)");
 }
 
+/// The camera @p input is of, for @p view.
+auto make_camera(const placement_view& view, const cascade_placement_input& input) -> camera
+{
+    camera cam;
+    cam.set_viewport_size({1920, 1080});
+    cam.set_fov(input.fov_y_degrees);
+    cam.set_near_clip(input.near_plane);
+    cam.set_far_clip(input.far_plane);
+    const placement_vec3 forward = direction_from(view.yaw, view.pitch);
+    const math::vec3 eye(float(view.position.x), float(view.position.y), float(view.position.z));
+    cam.look_at(eye, eye + math::vec3(float(forward.x), float(forward.y), float(forward.z)));
+    return cam;
+}
+
+/// What held cascades did over a camera's way.
+struct held_way
+{
+    coverage_misses misses;
+    /// Points of the first section that the first cascade missed, views it is drawn for that do not hold the camera's, and parts
+    /// left out that receivers do not read from the cascade before.
+    std::uint32_t elsewhere = 0;
+    std::uint32_t unseen = 0;
+    std::uint32_t lost = 0;
+    /// Cascades drawn, most in one frame after the first, and frames that drew more than one.
+    std::uint32_t drawn = 0;
+    std::uint32_t most = 0;
+    std::uint32_t crowded = 0;
+};
+
+/// Checks what @p held keeps for @p input, whose camera is @p cam.
+void check_held_cascades(const held_cascades& held, const cascade_placement_input& input, const camera& cam, held_way& way)
+{
+    const auto placed = place_cascades(input);
+    cascade_crop crops[max_cascade_count];
+    const math::frustum view = cam.get_frustum_unjittered();
+    for(std::uint32_t index = 0; index < held.get_count(); ++index)
+    {
+        const auto& cascade = held.get(index);
+        crops[index] = cascade.crop;
+        const auto* seen = cascade.seen.find();
+        const bool is_seen = seen != nullptr &&
+                             seen->classify_vertices(view.points.data(), view.points.size()) == math::volume_query::inside;
+        way.unseen += is_seen ? 0u : 1u;
+        if(index == 0)
+        {
+            continue;
+        }
+        const auto& left_out = cascade.left_out;
+        const auto& nearer = crops[index - 1];
+        for(int axis = 0; axis < 2; ++axis)
+        {
+            for(const float side : {left_out.min[axis], left_out.max[axis]})
+            {
+                const double place = double(side) * double(nearer.scale) + double(nearer.offset[axis]);
+                way.lost += std::abs(place) > 1.0 - 2.0 * double(cascade_edge_band) + 1e-6 ? 1u : 0u;
+            }
+        }
+        for(const float end : {left_out.min.z, left_out.max.z})
+        {
+            way.lost += std::abs(double(end) - double(nearer.depth_center)) > double(input.far_plane) * (1.0 + 1e-6) ? 1u : 0u;
+        }
+    }
+    count_view_misses(input, crops, held.get_count(), way.misses);
+    for(const auto& point : make_view_points(input))
+    {
+        const bool is_nearest = point.z <= double(placed.crops[0].section_far);
+        way.elsewhere += is_nearest && !is_in_usable_crop(crops[0], to_light_space(input.camera_to_light, point)) ? 1u : 0u;
+    }
+}
+
+/// Holds the cascades of a light over @p frames frames of a camera that @p step_view(view, frame) moves.
+template<typename StepView>
+auto hold_over_way(held_cascades& held,
+                   const placement_view& view,
+                   std::uint32_t map_size,
+                   int frames,
+                   const StepView& step_view) -> held_way
+{
+    held_way way;
+    std::uint64_t serials[max_cascade_count] = {};
+    for(int frame = 0; frame < frames; ++frame)
+    {
+        const placement_view moved = step_view(view, frame);
+        auto input = make_input(moved);
+        input.map_size = map_size;
+        const camera cam = make_camera(moved, input);
+        held.update(input, math::vec3(float(view.sun_elevation), 0.0f, 0.0f), cam, true);
+        check_held_cascades(held, input, cam, way);
+        std::uint32_t drawn = 0;
+        for(std::uint32_t index = 0; index < held.get_count(); ++index)
+        {
+            drawn += std::exchange(serials[index], held.get(index).serial) != held.get(index).serial ? 1u : 0u;
+        }
+        if(frame > 0)
+        {
+            way.drawn += drawn;
+            way.most = std::max(way.most, drawn);
+            way.crowded += drawn > 1 ? 1u : 0u;
+        }
+    }
+    return way;
+}
+
+void test_held_cascades_serve_a_moving_camera()
+{
+    std::printf("test_held_cascades_serve_a_moving_camera\n");
+    constexpr int frames = 240;
+    placement_view low;
+    low.position = {5.0, 1.7, -3.0};
+    placement_view raised = low;
+    raised.position = {0.0, 26.0, 0.0};
+    raised.pitch = -48.0;
+    const auto turn = [](placement_view view, int frame)
+    {
+        view.yaw += 0.8 * double(frame);
+        return view;
+    };
+    const auto walk = [](placement_view view, int frame)
+    {
+        view.position.x += 0.04 * double(frame);
+        view.position.z += 0.07 * double(frame);
+        return view;
+    };
+    // Turns there and back, walks on and jumps now and then.
+    const auto wander = [](placement_view view, int frame)
+    {
+        view.yaw += 30.0 * std::sin(double(frame) * 0.07);
+        view.pitch += 10.0 * std::sin(double(frame) * 0.05);
+        view.position.x += 0.1 * double(frame) + 20.0 * double(frame / 50);
+        return view;
+    };
+    held_way all;
+    std::uint32_t turning = 0;
+    std::uint32_t walking = 0;
+    std::uint32_t crowded = 0;
+    std::uint32_t still = 0;
+    int ways = 0;
+    for(placement_view view : {low, raised})
+    {
+        for(const std::uint32_t map_size : {512u, 1024u, 4096u})
+        {
+            // A sun of its own for each size.
+            view.sun_elevation = map_size == 512u ? 20.0 : map_size == 1024u ? 45.0 : 80.0;
+            held_cascades held;
+            const held_way parts[] = {hold_over_way(held, view, map_size, frames, turn),
+                                      hold_over_way(held, view, map_size, frames, walk),
+                                      hold_over_way(held, view, map_size, frames, wander)};
+            for(const auto& part : parts)
+            {
+                all.misses.across += part.misses.across;
+                all.misses.depth += part.misses.depth;
+                all.elsewhere += part.elsewhere;
+                all.unseen += part.unseen;
+                all.lost += part.lost;
+            }
+            turning += parts[0].drawn;
+            walking += parts[1].drawn;
+            crowded += parts[0].crowded + parts[1].crowded;
+            ++ways;
+            // It settles within a frame a cascade, then nothing is drawn.
+            const auto stand = [&](placement_view stood, int)
+            {
+                return wander(stood, frames);
+            };
+            hold_over_way(held, view, map_size, 8, stand);
+            still += hold_over_way(held, view, map_size, 8, stand).drawn;
+        }
+    }
+    const double total = double(ways * (frames - 1));
+    std::printf("  cascades drawn a frame: %.2f turning, %.2f walking; %.1f%% of the frames draw more than one\n",
+                double(turning) / total,
+                double(walking) / total,
+                50.0 * double(crowded) / total);
+    check(all.misses.across == 0 && all.misses.depth == 0,
+          "the held cascades cover the view (" + std::to_string(all.misses.across) + " points missed across, " +
+              std::to_string(all.misses.depth) + " in depth)");
+    check(all.elsewhere == 0, "the first one holds the nearest part of it (" + std::to_string(all.elsewhere) + " points elsewhere)");
+    check(all.unseen == 0, "each is drawn for a view that holds the camera's (" + std::to_string(all.unseen) + " are not)");
+    check(all.lost == 0, "receivers read what a cascade leaves out from the one before it (" + std::to_string(all.lost) + " do not)");
+    check(double(turning) < 1.1 * total, "a turning camera draws about one of them a frame");
+    check(double(walking) < 0.35 * total, "a walking one draws one every few frames");
+    check(double(crowded) < 0.2 * total, "seldom are two drawn in a frame");
+    check(still == 0, "none is drawn for a camera that stands still (" + std::to_string(still) + ")");
+}
+
+void test_held_cascades_let_go()
+{
+    std::printf("test_held_cascades_let_go\n");
+    placement_view view;
+    view.position = {5.0, 1.7, -3.0};
+    auto input = make_input(view);
+    const camera cam = make_camera(view, input);
+    held_cascades held;
+    math::vec3 direction(0.0f, -1.0f, 0.0f);
+    const auto update = [&](bool keeps_maps)
+    {
+        const auto last = held.get(0).serial;
+        held.update(input, direction, cam, keeps_maps);
+        return held.get(0).serial != last;
+    };
+    const auto is_placed_anew = [&]()
+    {
+        const auto placed = place_cascades(input).crops[1];
+        const auto& crop = held.get(1).crop;
+        return crop.offset[0] == placed.offset[0] && crop.offset[1] == placed.offset[1] && crop.half_size == placed.half_size;
+    };
+    check(update(true) && is_placed_anew(), "they are placed at first");
+    check(!update(true), "and held for the same camera");
+    const auto first = held.get(1).crop;
+    check(update(false) && held.get(1).seen.find() == nullptr, "they let go of the wider view once no map is kept");
+    check(held.get(1).crop.offset[0] == first.offset[0] && !update(false), "which leaves them where they are");
+    input.map_size = 2048;
+    check(update(true) && is_placed_anew(), "a change of the maps places all of them anew");
+    input.origin_light[0] += 64.0;
+    check(update(true) && is_placed_anew(), "so does one of the origin");
+    direction = math::vec3(0.1f, -1.0f, 0.0f);
+    check(update(true) && held.get(1).seen.find() == nullptr, "and a light that turns, for the camera's view alone");
+    check(update(true) && held.get(1).seen.find() != nullptr && !update(true), "which holds them again once it stands still");
+    input.stabilize = false;
+    check(update(true) && is_placed_anew(), "cascades that are not stabilized are placed over the view");
+    check(!update(true), "and stay for a camera that stands still");
+    view.position.x += 0.001;
+    make_camera_to_light(view, input.camera_to_light);
+    check(update(true) && is_placed_anew(), "but follow its every move");
+}
+
 void test_fade_start_and_practical_splits()
 {
     std::printf("test_fade_start_and_practical_splits\n");
@@ -961,7 +1134,6 @@ void run_cascade_placement_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_sizes_hold_for_every_view());
     RUN_CASE(test_crops_sit_on_absolute_grids());
-    RUN_CASE(test_nesting_lies_in_the_crop());
     RUN_CASE(test_dither_keeps_to_the_world());
     RUN_CASE(test_every_view_point_is_covered());
     RUN_CASE(test_cascades_keep_slice_spheres());
@@ -969,6 +1141,8 @@ void run_cascade_placement_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_nearer_split_sharpens_near_ground());
     RUN_CASE(test_first_cascade_holds_the_nearest_view());
     RUN_CASE(test_small_moves_move_cascades_a_little());
+    RUN_CASE(test_held_cascades_serve_a_moving_camera());
+    RUN_CASE(test_held_cascades_let_go());
     RUN_CASE(test_fade_start_and_practical_splits());
 }
 

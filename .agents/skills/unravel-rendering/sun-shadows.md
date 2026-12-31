@@ -8,10 +8,14 @@ Shadow map caching: [change-tracking.md](change-tracking.md).
 
 Sun shadow edges never move while the camera moves or turns (`shadow::place_cascades`; suite "cascade placement").
 
-- A cascade keeps its texel size during play, and its crop moves only in steps of `get_cascade_snap_texels` whole texels of
-  absolute light space. A crop sized per frame, fitted to what the view sees, makes every edge in it swim.
-- A longer step draws a kept map less often and leaves receivers less of each crop: the cascades before the last lose reach,
-  the last one grows and its texels with it, so its step is a quarter of theirs (`last_cascade_snap_share`).
+- A cascade keeps its texel size during play, and its crop moves only by whole pairs of texels of absolute light space
+  (`cascade_snap_texels`). A crop sized per frame, fitted to what the view sees, makes every edge in it swim.
+- `held_cascades` keeps each cascade as it was drawn (its crop, the view its casters are to reach, what it leaves out) for as long
+  as it serves the camera, and places one that no longer does ahead of the camera. In a frame in which all serve, the one that will
+  the least longer goes early, so seldom are two drawn in a frame. Each is judged alone against a fresh `place_cascades`: nothing a
+  cascade is drawn for may depend on where another one is now.
+- What a crop may lie off its view (`cascade_slack_share`) draws a kept map less often and leaves receivers less of each crop: the
+  cascades before the last lose reach, the last one grows and its texels with it, so its share is a quarter of theirs.
 - The sizes come from the settings and the lens alone (Split 1 to 3, in metres, end the inner cascades' slices).
 - The crops are placed around the camera's view, never from the scene: each inner crop covers the view from where the
   one before it stops, as far as its size reaches, and the last crop holds the whole view.
@@ -23,9 +27,10 @@ Sun shadow edges never move while the camera moves or turns (`shadow::place_casc
 - The placement leaves the shaders' edge band to the next cascade (`cascade_edge_band`, the 0.01 / 0.99 tests in
   `fs_pbr_lighting.sh`, `mg_forward.sh` and `particle_lighting.sh`): widen one, widen both.
 - The cascade a receiver reads (the smallest crop holding it inside the edge band) and the nested-cascade caster culling
-  are one contract: change both. A caster is left out of the farther cascades only when it lies inside a nearer crop less
-  that band and the slack of its steps (`get_cascade_nesting`, `compute_shadow_view_mask`). The foliage culls take the same frustums,
-  the GPU cull as the planes after those of the faces (`u_foliage_cull_planes`).
+  are one contract: change both. A cascade leaves out only a caster that lies whole in the part of the one before it that
+  receivers read (`held_cascade::left_out`): that part is taken when the cascade is drawn, less a margin, and the cascade is drawn again
+  once the nearer one no longer holds it. Models and plants alike ask `shadow_caster_view::takes`; the GPU cull of plants
+  tests the same volumes, as the planes after those of the faces (`u_foliage_cull_planes`).
 
 ## Dithered casters
 

@@ -45,7 +45,7 @@ uniform vec4 u_foliage_cull_store;
 /// The component's space to world.
 uniform mat4 u_foliage_cull_world;
 /// FOLIAGE_CULL_FACE_PLANES planes a face (xyz the outward normal, w the offset), FOLIAGE_CULL_MAX_FACES faces. Of nested
-/// faces, those of each one's nesting part follow: a plant wholly inside it is left out of the farther faces.
+/// faces, those of what each one leaves out follow: a plant wholly inside it casts none into the face.
 uniform vec4 u_foliage_cull_planes[FOLIAGE_CULL_PLANES];
 /// The bodies that bend plants this frame (foliage_interaction): [0] = (the min of the box the stamps reach, the
 /// stamps), [1] = (its max, 0).
@@ -325,16 +325,15 @@ void foliage_cull_plant(uint _index, uint _faces)
 		{
 			continue;
 		}
-		int query = foliage_classify_sphere(f, centre, radius);
-		if(query < 0)
+		if(foliage_classify_sphere(f, centre, radius) < 0)
+		{
+			continue;
+		}
+		if(nested && foliage_classify_sphere(uint(FOLIAGE_CULL_MAX_FACES) + f, centre, radius) > 0)
 		{
 			continue;
 		}
 		foliage_emit(foliage_run_key(f, type, lod, types), _index, 0.0, bend);
-		if(nested && query > 0 && foliage_classify_sphere(uint(FOLIAGE_CULL_MAX_FACES) + f, centre, radius) > 0)
-		{
-			break;
-		}
 	}
 #else
 	// foliage_lod_table::choose: no level below the cull size, none for a plant thinning leaves out.

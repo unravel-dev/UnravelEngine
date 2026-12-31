@@ -126,8 +126,16 @@ void test_held_view()
     held_view view;
     check(view.find() == nullptr, "none is held at first");
     look(0.0f, 0.0f);
-    view.update(cam, 4.0f);
-    require(view.find() != nullptr, "an update holds one");
+    check(!view.serves(cam), "which serves no camera");
+    const auto update = [&]()
+    {
+        if(!view.serves(cam))
+        {
+            view.hold(cam, 4.0f);
+        }
+    };
+    update();
+    require(view.find() != nullptr, "one is held then");
     const auto first = view.find()->planes;
     const auto is_first = [&]()
     {
@@ -140,14 +148,14 @@ void test_held_view()
                           });
     };
     look(1.0f, 3.0f);
-    view.update(cam, 4.0f);
+    update();
     check(is_first() && holds_camera(view), "a camera that turns by 3 degrees and walks a metre stays within it");
     look(1.0f, 40.0f);
-    view.update(cam, 4.0f);
+    update();
     check(!is_first() && holds_camera(view), "one that turns out of it gets a new one around it");
     const auto turned = view.find()->points;
     cam.set_fov(15.0f);
-    view.update(cam, 4.0f);
+    update();
     const auto get_width = [](const auto& points)
     {
         return math::length(points[math::volume_geometry_point::right_top_far] - points[math::volume_geometry_point::left_top_far]);
@@ -393,7 +401,7 @@ void test_maps_take_the_passes_they_need()
         check_eq(render_empty_maps(cascades, sun), rendered, "a cascade count out of range renders the nearest one");
     }
     sun.directional_shadow_params.num_splits = 4;
-    // Short of the step a cascade moves by (cascade_snap_share), then past that of the near ones and short of the far ones'.
+    // Within what every cascade may lie off the view (cascade_slack_share), then past that of the near ones and within the far ones'.
     shadow::shadowmap_generator cascades(resources);
     render_empty_maps(cascades, sun);
     check_eq(render_empty_maps(cascades, sun, math::vec3(0.02f, 0.0f, 0.02f)), 0u, "a camera that moves a little keeps every map");

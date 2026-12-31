@@ -90,7 +90,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `lights` | a light's color temperature, its draw distance, and the light list the GI reads (`gpu_light_buffer`) |
 | `shadow atlas` | where each light's shadow map sits |
 | `shadow caching` | what shadow map caching keys on outside the shadow pass, the casters the statistics count as drawn and culled, and the shadow distance measured from the camera the cascades are placed around |
-| `cascade placement` | where a directional light's cascades sit (`shadow::place_cascades`): steady sizes and grids, full coverage |
+| `cascade placement` | where a directional light's cascades sit (`shadow::place_cascades`): steady sizes and grids, full coverage; how long each is held for a camera that moves (`shadow::held_cascades`) |
 | `pre-exposure` | the view pre-exposure's GPU share and uniform layout |
 | `fog` | height fog document round trip, volume blending (effects fading with their volume, turned boxes), fog pass parameters, froxel grids |
 | `decals` | Decal components: lifetime and fades, box, placement on a surface, receivers |

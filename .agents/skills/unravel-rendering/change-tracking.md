@@ -98,21 +98,19 @@ key changes.
   maps are.
 - An atlas tile placed again, even on the same square, has a new placement serial: another light may have drawn
   there in between.
-- The sun's reach test follows the view per submesh, so its cascade keys also take the collected batches'
-  content hash; local lights key on caster facts alone. Nothing in that test may follow the camera frame by frame, or a
-  turning camera draws every cascade anew: it tests a view wider than the camera's, held until the camera leaves it
-  or its lens changes (`held_view.h`), and leaves out what nearer cascades hold by `get_cascade_nesting`, which moves in
-  coarser steps than they do. A source that leaves out parts of itself by those nesting parts says so
-  (`shadow_geometry_source::leaves_out_nested`): they are then in its key.
+- A cascade's key takes the number of what it is held for (`held_cascade::serial`) and the collected batches' content hash; local
+  lights key on caster facts alone. Nothing in a cascade's caster test may follow the camera frame by frame, or a turning camera
+  draws every cascade anew: it tests a view wider than the camera's (`held_view.h`) and what the cascade leaves to the one before
+  it, both held with its crop ([sun-shadows.md](sun-shadows.md)).
 - A model whose box reaches a view of a light is marked rendered even when none of its parts do. Unmarked, its parts' boxes go out of
   date, all of them are drawn then, and it comes and goes every other frame.
 - Static copy: a local light in the atlas with moving casters in reach restores the casters that hold still from a
   copy (`shadow_atlas::get_static_frame_buffer`, `fs_shadowmaps_restore.eshader`) and draws only the movers. A caster
   is a mover while its last change in `render_interest::shadow_caster` `is_settling` over `MOVER_SETTLE_FRAMES`.
-- Shadow caster culling: `compute_shadow_view_mask` (`model.h`) is the one owner of which views a caster reaches,
-  at model and submesh level; the mask ends at the first cascade fully containing the caster (the nested-cascade
-  rule the receiver's cascade selection depends on). The light's `shadow_reach` rejects casters first: the sun's those
-  whose shadow cannot reach the view, a local light's those outside the sphere of what it lights.
+- Shadow caster culling: `compute_shadow_view_mask` (`shadow_caster_view.h`) is the one owner of which views a caster reaches,
+  at model and submesh level. Each view (`shadow_caster_view`) turns down what its frustum misses, what lies whole in the part it
+  leaves out (the nested-cascade rule the receiver's cascade selection depends on) and, for the sun, a caster whose shadow cannot
+  reach the camera's view; `shadow_reach` turns down first what lies outside the sphere of what a local light lights.
 
 ## Verify
 
