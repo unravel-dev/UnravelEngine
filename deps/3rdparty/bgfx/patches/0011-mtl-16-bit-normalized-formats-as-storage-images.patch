@@ -1,0 +1,17 @@
+Compute shaders write the 16-bit normalized formats on Metal
+
+The format table left R16, RG16, RGBA16 and their signed twins without image writes, so the capabilities reported none
+and a dispatch that binds one as an image was refused. Apple's feature set tables list them as writable on every GPU
+family. They have no read-write tier: one binding still never reads and writes them.
+
+diff --git a/src/renderer_mtl.cpp b/src/renderer_mtl.cpp
+--- a/src/renderer_mtl.cpp
++++ b/src/renderer_mtl.cpp
+@@ -507,6 +507,7 @@ BX_PRAGMA_DIAGNOSTIC_POP();
+ 				supported   = m_apple || m_mac2;
+ 				framebuffer = true;
+ 				multisample = true;
++				storage     = true;
+ 				supports3D  = true;
+ 				break;
+ 

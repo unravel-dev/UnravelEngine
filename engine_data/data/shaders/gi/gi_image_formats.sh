@@ -18,11 +18,13 @@
 #endif
 
 /// The surface cache's direct and indirect atlases, which the card copy and the radiosity integrate read and write
-/// through one binding: rg11b10f, but rgba16f in WGSL, since WebGPU reads and writes rg11b10f through no binding
-/// (gi_surface_cache.cpp get_bounce_atlas_format creates the same).
-#if BGFX_SHADER_LANGUAGE_WGSL
+/// through one binding: rg11b10f, but rgba16f in WGSL and Metal, which read and write rg11b10f through no binding
+/// (gi_surface_cache.cpp get_bounce_atlas_format creates the same). GI_BOUNCE_ATLAS_IS_RGBA16F says which it is.
+#if BGFX_SHADER_LANGUAGE_WGSL || BGFX_SHADER_LANGUAGE_METAL
+#	define GI_BOUNCE_ATLAS_IS_RGBA16F 1
 #	define GI_BOUNCE_ATLAS_FORMAT rgba16f
 #else
+#	define GI_BOUNCE_ATLAS_IS_RGBA16F 0
 #	define GI_BOUNCE_ATLAS_FORMAT rg11b10f
 #endif
 

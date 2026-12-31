@@ -21,7 +21,7 @@ constexpr image_need GI_IMAGES[] = {
     {bgfx::TextureFormat::RGBA16F},
     {bgfx::TextureFormat::RGBA32F},
     {bgfx::TextureFormat::RG11B10F},
-    // The surface cache's direct and indirect atlases: RGBA16F under WebGPU (gi_surface_cache.cpp).
+    // The surface cache's direct and indirect atlases: RGBA16F under WebGPU and Metal (gi_surface_cache.cpp).
     {bgfx::TextureFormat::RG11B10F,
      gfx::texture_dimension::two_d,
      image_access::read_write,
@@ -469,6 +469,13 @@ auto get_engine_compute_shader(hpp::string_view key) -> hpp::string_view
 
 render_feature_support resolved_render_feature_support;
 } // namespace
+
+auto image_need::get_format(bgfx::RendererType::Enum renderer) const -> bgfx::TextureFormat::Enum
+{
+    const bool takes_fallback = read_write_fallback != bgfx::TextureFormat::Count &&
+                                !gfx::allows_read_write_format(renderer, format);
+    return takes_fallback ? read_write_fallback : format;
+}
 
 auto get_render_feature_requirements(render_feature feature) -> const render_feature_requirements&
 {

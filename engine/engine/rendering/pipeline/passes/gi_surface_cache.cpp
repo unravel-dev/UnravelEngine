@@ -113,15 +113,16 @@ constexpr auto lighting_atlas_format = bgfx::TextureFormat::RG11B10F;
 constexpr auto depth_atlas_format = bgfx::TextureFormat::R16;
 constexpr auto normal_atlas_format = bgfx::TextureFormat::RG8;
 constexpr auto final_atlas_format = bgfx::TextureFormat::RGBA16F;
-/// The direct and indirect atlases' format under WebGPU, which reads and writes rg11b10f through no binding: the card
-/// copy and the radiosity integrate do (render_feature_support asks for it).
-constexpr auto webgpu_bounce_atlas_format = bgfx::TextureFormat::RGBA16F;
+/// The direct and indirect atlases' format with a graphics API that reads and writes rg11b10f through no binding, as
+/// the card copy and the radiosity integrate do (render_feature_support asks for it): WebGPU and Metal.
+constexpr auto read_write_atlas_format = bgfx::TextureFormat::RGBA16F;
 
 /// The direct and indirect atlases' format: the shaders declare the same (gi_image_formats.sh GI_BOUNCE_ATLAS_FORMAT).
 auto get_bounce_atlas_format() -> bgfx::TextureFormat::Enum
 {
-    return gfx::get_device_caps().renderer == bgfx::RendererType::WebGPU ? webgpu_bounce_atlas_format
-                                                                         : lighting_atlas_format;
+    return gfx::allows_read_write_format(gfx::get_device_caps().renderer, lighting_atlas_format)
+               ? lighting_atlas_format
+               : read_write_atlas_format;
 }
 
 /// The frame index the atlas stores dither by (GiQuantizeCardLighting).

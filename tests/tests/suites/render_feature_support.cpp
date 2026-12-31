@@ -11,7 +11,8 @@
  *   - a Vulkan device without multi-draw indirect (the S21) loses only the GPU particle and foliage culling (and the
  *     foliage occlusion test, which culls on the GPU);
  *   - a device without Vulkan's extended storage formats loses the features that write them;
- *   - WebGPU reads and writes only texture-formats-tier2's list (never rg11b10f), and GI asks for its WebGPU format;
+ *   - WebGPU and Metal read and write only their tier 2 list through one binding (never rg11b10f), and GI asks for the
+ *     format it binds there;
  *   - soft shadows need 32-bit float filtering: never on WebGPU or OpenGL ES, on Vulkan where the format builds mips;
  *   - GI needs more storage images per shader stage than WebGPU's core 4;
  *   - the engine compute shaders of a feature the device does not run are left empty (the longest shader prefix
@@ -197,26 +198,33 @@ void test_extended_storage_formats()
     check(support.get_device_limits().ambient_occlusion, "no extended formats: GTAO keeps the ambient occlusion on");
 }
 
-void test_webgpu_read_write_formats()
+/// Checks the read-write images of a device with @p renderer, which reads and writes a list of formats only.
+void check_tiered_read_write_formats(bgfx::RendererType::Enum renderer, const std::string& name)
 {
-    std::printf("WebGPU reads and writes only its own list of formats through one binding\n");
     auto caps = make_desktop_caps();
-    caps.renderer = bgfx::RendererType::WebGPU;
-    check(!caps.can_read_write_image(bgfx::TextureFormat::RG11B10F), "WebGPU: rg11b10f is never read-write");
+    caps.renderer = renderer;
+    check(!caps.can_read_write_image(bgfx::TextureFormat::RG11B10F), name + ": rg11b10f is never read-write");
     check(caps.can_read_write_image(bgfx::TextureFormat::RGBA16F) && caps.can_read_write_image(bgfx::TextureFormat::R32F),
-          "WebGPU with texture-formats-tier2: rgba16f and r32f are read-write");
+          name + " with tier 2: rgba16f and r32f are read-write");
     const auto support = render_feature_support::resolve(caps);
-    check_available(support, render_feature::global_illumination, true, "WebGPU with tier2");
-    // Without texture-formats-tier2 bgfx reports image reads for the 32-bit single-channel formats only.
+    check_available(support, render_feature::global_illumination, true, (name + " with tier 2").c_str());
+    // Without tier 2 bgfx reports image reads for the 32-bit single-channel formats only.
     gfx::device_caps_mask core_mask;
     core_mask.drops_typed_image_loads = true;
     caps = gfx::apply_device_caps_mask(caps, core_mask);
     check(!caps.can_read_write_image(bgfx::TextureFormat::RGBA16F) && caps.can_read_write_image(bgfx::TextureFormat::R32F),
-          "WebGPU without tier2: only the 32-bit single-channel formats are read-write");
+          name + " without tier 2: only the 32-bit single-channel formats are read-write");
     const auto core_support = render_feature_support::resolve(caps);
-    check_available(core_support, render_feature::global_illumination, false, "WebGPU without tier2");
+    check_available(core_support, render_feature::global_illumination, false, (name + " without tier 2").c_str());
     check(core_support.get_status(render_feature::global_illumination).reason.find("RGBA16F") != std::string::npos,
-          "WebGPU without tier2: GI names the format it binds there");
+          name + " without tier 2: GI names the format it binds there");
+}
+
+void test_read_write_formats()
+{
+    std::printf("WebGPU and Metal read and write only their own list of formats through one binding\n");
+    check_tiered_read_write_formats(bgfx::RendererType::WebGPU, "WebGPU");
+    check_tiered_read_write_formats(bgfx::RendererType::Metal, "Metal");
     check(make_desktop_caps().can_read_write_image(bgfx::TextureFormat::RG11B10F), "Direct3D 12: rg11b10f is read-write");
 }
 
@@ -668,7 +676,7 @@ void run_render_feature_support_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_feature_level_11_0());
     RUN_CASE(test_vulkan_without_multi_draw());
     RUN_CASE(test_extended_storage_formats());
-    RUN_CASE(test_webgpu_read_write_formats());
+    RUN_CASE(test_read_write_formats());
     RUN_CASE(test_float_filtering());
     RUN_CASE(test_storage_textures_per_stage());
     RUN_CASE(test_shaders_of_unavailable_features());
