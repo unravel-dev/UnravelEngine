@@ -39,6 +39,10 @@ struct batch_instance
     /// Skinned instances only: the first row of the previous-frame palette (velocity runs), else palette_row.
     uint32_t prev_palette_row = 0;
 
+    /// Instances drawn from clusters only: the slot of the model's record (model_render_records), which stays the model's
+    /// own while it lives. The cluster views color by it.
+    uint32_t model_slot = 0;
+
     /**
      * @brief Default constructor
      */

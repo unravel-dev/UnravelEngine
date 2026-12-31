@@ -266,6 +266,7 @@ auto deferred::collect_model_batches(const visibility_data& element,
                 if(model_lod == lods.current_lod_index)
                 {
                     instance.lod_params.x = 1.0f;
+                    instance.model_slot = drawn.get_slot();
                     is_drawn = clusters->add(drawn, draw, instance) || is_drawn;
                 }
                 return;

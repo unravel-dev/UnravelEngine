@@ -298,6 +298,12 @@ struct submesh_counts
 class drawn_model
 {
 public:
+    /// The slot of its record (model_render_records).
+    auto get_slot() const -> uint32_t
+    {
+        return slot_;
+    }
+
     /// What the model is.
     auto get_traits() const -> model_draw_traits
     {

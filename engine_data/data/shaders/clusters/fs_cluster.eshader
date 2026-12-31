@@ -16,7 +16,7 @@ BUFFER_RO(s_cluster_counters, uint, 0);
 BUFFER_RO(s_cluster_triangles, uint, 1);
 BUFFER_RO(s_cluster_drawn, uvec4, 2);
 
-/// x = cluster_pass::debug_view, y = the draws of a pass: those of the second follow the first's, a mesh for a mesh.
+/// x = cluster_pass::debug_view.
 uniform vec4 u_cluster_debug;
 #define CLUSTER_VIEW_TRIANGLES 0
 #define CLUSTER_VIEW_CLUSTERS 1
@@ -52,8 +52,9 @@ void main()
 	uint draw = uint(v_cluster.x + 0.5);
 	uint id = s_cluster_triangles[s_cluster_counters[uint(CLUSTER_COUNTER_DRAWS) + draw] + CLUSTER_PRIMITIVE];
 	uvec4 drawn = s_cluster_drawn[id / uint(CLUSTER_MAX_TRIANGLES)];
-	// Its words are a cluster's own, and its draw, the same in both passes, tells the places of a mesh apart.
-	uint cluster = drawn.x + draw % uint(u_cluster_debug.y) * 7919u;
+	// Its words are a cluster's own, and its model's slot tells the places of a mesh apart. Neither changes with what else the
+	// view shows, as its draw does.
+	uint cluster = drawn.x + uint(v_cluster.y + 0.5) * 7919u;
 	vec3 color;
 	int view = int(u_cluster_debug.x);
 	if(view == CLUSTER_VIEW_TRIANGLES)

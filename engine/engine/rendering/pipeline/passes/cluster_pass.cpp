@@ -243,18 +243,21 @@ void cluster_pass::draw_debug_batch(bgfx::ViewId view, const phase_draws& phase,
     {
         return;
     }
-    // Every instance carries its draw, which the pixels find their triangles by.
+    // Every instance carries its draw, which the pixels find their triangles by, and in the matrix's constant last row its
+    // model's slot, which tells the places of a mesh apart whatever else the view shows.
     auto* data = reinterpret_cast<instance_vertex_data*>(instances.data);
     uint32_t draw = first_draw;
     for(const batch_instance& instance : batch.instances)
     {
-        *data++ = instance_vertex_data(*instance.world_transform_ptr, float(draw++));
+        *data = instance_vertex_data(*instance.world_transform_ptr, float(draw++));
+        data->world_matrix[0][3] = float(instance.model_slot);
+        ++data;
     }
     bgfx::setInstanceDataBuffer(&instances);
     bgfx::setBuffer(cluster_debug_counters_stage, phase.buffers->counters, bgfx::Access::Read);
     bgfx::setBuffer(cluster_debug_triangles_stage, phase.buffers->triangles, bgfx::Access::Read);
     bgfx::setBuffer(cluster_debug_drawn_stage, phase.buffers->drawn, bgfx::Access::Read);
-    gfx::set_uniform(programs_.u_cluster_debug, math::vec4(float(shows), float(phase.buffers->draw_count), 0.0f, 0.0f));
+    gfx::set_uniform(programs_.u_cluster_debug, math::vec4(float(shows), 0.0f, 0.0f, 0.0f));
     bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | gfx::depth_test_nearer |
                    batch.key.material_ptr->get_cull_state(batch.key.is_mirrored));
     cluster_draw_writer::submit(view, UINT16_MAX, programs_.debug_draw->native_handle(), *batch.key.mesh_ptr, *phase.buffers, first_draw, count);

@@ -11,14 +11,14 @@ flat vec4 v_cluster
 [code]
 /*
  * A mesh drawn from clusters for the cluster views (cluster_pass::draw_debug). The instance data is instance_vertex_data's
- * with the draw's index as its LOD parameter.
+ * with the draw's index as its LOD parameter, and the slot of the draw's model in the last row of its first column.
  */
 
 #include "../common.sh"
 
 void main()
 {
-	mat4 model = mtxFromCols(i_data0, i_data1, i_data2, vec4(i_data3.xyz, 1.0));
+	mat4 model = mtxFromCols(vec4(i_data0.xyz, 0.0), i_data1, i_data2, vec4(i_data3.xyz, 1.0));
 	gl_Position = mul(u_viewProj, vec4(mulWorldOffset(model, a_position), 1.0));
-	v_cluster = vec4(i_data3.w, 0.0, 0.0, 0.0);
+	v_cluster = vec4(i_data3.w, i_data0.w, 0.0, 0.0);
 }
