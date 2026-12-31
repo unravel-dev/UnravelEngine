@@ -133,9 +133,9 @@ SAMPLER2D(s_shadowMap0, 7);
 SAMPLER2D(s_shadowMap1, 8);
 SAMPLER2D(s_shadowMap2, 9);
 SAMPLER2D(s_shadowMap3, 10);
-#if SM_PCF_COMPARE
-// The maps' depth attachments for the PCF comparisons (after the cloud shadow at 11); the stored
-// depth maps above stay bound for the subsurface transmittance, which needs the depth itself.
+#if SM_PCF
+// The same maps for the PCF comparisons (after the cloud shadow at 11); those above stay bound for the subsurface
+// transmittance, which needs the depth itself.
 SAMPLER2DSHADOW(s_shadowDepth0, 12);
 SAMPLER2DSHADOW(s_shadowDepth1, 13);
 SAMPLER2DSHADOW(s_shadowDepth2, 14);
@@ -143,8 +143,8 @@ SAMPLER2DSHADOW(s_shadowDepth3, 15);
 #endif
 #endif
 
-// The comparison sampler travels next to the stored-depth sampler where PCF compares.
-#if SM_PCF_COMPARE
+// The comparison sampler travels next to the map's plain one where PCF compares.
+#if SM_PCF
 #define SHADOW_COMPARE_PARAM , sampler2DShadow _compareSampler
 #define SHADOW_COMPARE_ARG(_sampler) , _sampler
 #else
@@ -230,10 +230,6 @@ uniform mat4 u_shadowMapMtx3;
 #define u_shadowCascadeFadeStart u_params2.w
 
 
-
-// Pcf
-#define u_shadowMapPcfMode     u_shadowMapParam0
-#define u_shadowMapNoiseAmount u_shadowMapParam1
 
 // Vsm
 #define u_shadowMapMinVariance     u_shadowMapParam0
@@ -366,17 +362,12 @@ float computeVisibility(sampler2D _sampler SHADOW_COMPARE_PARAM
                       , vec4 _shadowCoord
                       , float _bias
                       , vec2 _planeGrad
-                      , vec4 _samplingParams
                       , vec2 _texelSize
-                      , float _depthMultiplier
-                      , float _minVariance
-                      , float _hardness
                       , vec2 _fragCoord
                       , float _cascadeScale
                       )
 {
     float visibility = 1.0f;
-    float minRadiusUV = SHADOW_MIN_FILTER_RADIUS_TEXELS * u_shadowMapTexelSize;
 
 #if SM_LINEAR
     vec4 shadowcoord = vec4(_shadowCoord.xy / _shadowCoord.w, _shadowCoord.z, 1.0);
@@ -386,16 +377,14 @@ float computeVisibility(sampler2D _sampler SHADOW_COMPARE_PARAM
 
 #if SM_HARD
     visibility = hardShadow(_sampler, shadowcoord, _bias, _planeGrad);
-#elif SM_PCF_COMPARE
-    visibility = PCFCompare(_compareSampler, shadowcoord, _bias, _planeGrad);
 #elif SM_PCF
-    visibility = PCF(_sampler, shadowcoord, _bias, _planeGrad, _samplingParams, _texelSize, _fragCoord, _cascadeScale, minRadiusUV);
+    visibility = PCFCompare(_compareSampler, shadowcoord, _bias, _planeGrad);
 #elif SM_PCSS
-    visibility = PCSS(_sampler, shadowcoord, _bias, _planeGrad, _samplingParams, _texelSize, _fragCoord, _cascadeScale, minRadiusUV);
+    visibility = PCSS(_sampler, shadowcoord, _bias, _planeGrad, u_smSamplingParams.zw, _texelSize, _fragCoord, _cascadeScale);
 #elif SM_VSM
-    visibility = VSM(_sampler, shadowcoord, _bias, _depthMultiplier, _minVariance);
+    visibility = VSM(_sampler, shadowcoord, _bias, u_shadowMapDepthMultiplier, u_shadowMapMinVariance);
 #elif SM_ESM
-    visibility = ESM(_sampler, shadowcoord, _bias, _depthMultiplier * _hardness);
+    visibility = ESM(_sampler, shadowcoord, _bias, u_shadowMapDepthMultiplier * u_shadowMapHardness);
 #endif
 
     return visibility;
@@ -415,8 +404,6 @@ float computeTransmittance(sampler2D _sampler
                          , float _density
                          )
 {
-    float minRadiusUV = SHADOW_MIN_FILTER_RADIUS_TEXELS * u_shadowMapTexelSize;
-
 #if SM_LINEAR
     vec4 shadowcoord = vec4(_shadowCoord.xy / _shadowCoord.w, _shadowCoord.z, 1.0);
 #else
@@ -424,7 +411,7 @@ float computeTransmittance(sampler2D _sampler
 #endif
 
 #if SM_PCF || SM_PCSS
-    float transmittance = transmittancePCF(_sampler, shadowcoord, _bias, _planeGrad, _texelSize, _fragCoord, _cascadeScale, minRadiusUV, _model, _density);
+    float transmittance = transmittanceDisk(_sampler, shadowcoord, _bias, _planeGrad, _texelSize, _fragCoord, _cascadeScale, _model, _density);
 #else
     float transmittance = transmittanceLod(_sampler, 0.0, shadowcoord, _bias, _planeGrad, vec2_splat(0.0), _model, _density);
 #endif
@@ -476,9 +463,6 @@ ShadowTerms csmCascadeShadow(sampler2D _sampler SHADOW_COMPARE_PARAM, mat4 _mtx,
 {
     vec4 wpos = vec4(_worldPos + _N * (u_shadowMapOffset * _texelWorld * _r.sinT), 1.0);
     vec4 shadowcoord = mul(_mtx, wpos);
-#if SM_LINEAR
-    shadowcoord.z += 0.5;
-#endif
     float depthScale = u_shadowBiasParams.y;
     float mapExtent = _texelWorld / u_shadowMapTexelSize;
     float bias = shadowDepthBias(_r, _texelWorld, depthScale);
@@ -487,11 +471,7 @@ ShadowTerms csmCascadeShadow(sampler2D _sampler SHADOW_COMPARE_PARAM, mat4 _mtx,
                                                         , shadowcoord
                                                         , bias
                                                         , planeGrad
-                                                        , u_smSamplingParams
                                                         , _texelSize
-                                                        , u_shadowMapDepthMultiplier
-                                                        , u_shadowMapMinVariance
-                                                        , u_shadowMapHardness
                                                         , _fragCoord
                                                         , _cascadeScale
                                                         ), 1.0);
@@ -536,29 +516,21 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
     vec2 texcoord4 = v_texcoord4.xy/v_texcoord4.w;
 
     // The smallest cascade whose crop contains the receiver answers (xy inside the crop, depth
-    // inside the map's range). This is the contract the shadow pass's nested-cascade caster
-    // culling relies on (shadow.cpp): whatever can shadow a receiver of crop j lies in the same
-    // light-space column and is drawn into map j. The crops are as deep as the shadow range, so
-    // a near cascade's crop also answers for ground far from the camera at low sun - with the
-    // nearest map's full resolution; what that receiver needs is a bias for its own position
-    // precision (ShadowReceiver.positionError), not a coarser cascade.
+    // before the map's far plane; one before the near plane too has every caster behind it).
+    // This is the contract the shadow pass's nested-cascade caster culling relies on
+    // (shadow.cpp): whatever can shadow a receiver of crop j lies in the same light-space column
+    // and is drawn into map j. The crops are as deep as the shadow range, so a near cascade's
+    // crop also answers for ground far from the camera at low sun - with the nearest map's full
+    // resolution; what that receiver needs is a bias for its own position precision
+    // (ShadowReceiver.positionError), not a coarser cascade.
     float viewDepth = dot(u_csmDepthRow, wpos);
-#if SM_LINEAR
-    const float zBase = 0.5;
-#else
-    const float zBase = 0.0;
-#endif
-    float z1 = v_texcoord1.z + zBase;
-    float z2 = v_texcoord2.z + zBase;
-    float z3 = v_texcoord3.z + zBase;
-    float z4 = v_texcoord4.z + zBase;
     // The answering cascade's depth of the receiver: its maps hold the casters between it and the light-side plane.
-    float cascadeDepth = 0.5;
+    float cascadeDepth = 0.0;
 
-	bool selection0 = all(lessThan(texcoord1, vec2_splat(0.99))) && all(greaterThan(texcoord1, vec2_splat(0.01))) && z1 > 0.0 && z1 < 1.0;
-	bool selection1 = all(lessThan(texcoord2, vec2_splat(0.99))) && all(greaterThan(texcoord2, vec2_splat(0.01))) && z2 > 0.0 && z2 < 1.0;
-	bool selection2 = all(lessThan(texcoord3, vec2_splat(0.99))) && all(greaterThan(texcoord3, vec2_splat(0.01))) && z3 > 0.0 && z3 < 1.0;
-	bool selection3 = all(lessThan(texcoord4, vec2_splat(0.99))) && all(greaterThan(texcoord4, vec2_splat(0.01))) && z4 > 0.0 && z4 < 1.0;
+	bool selection0 = all(lessThan(texcoord1, vec2_splat(0.99))) && all(greaterThan(texcoord1, vec2_splat(0.01))) && v_texcoord1.z < 1.0;
+	bool selection1 = all(lessThan(texcoord2, vec2_splat(0.99))) && all(greaterThan(texcoord2, vec2_splat(0.01))) && v_texcoord2.z < 1.0;
+	bool selection2 = all(lessThan(texcoord3, vec2_splat(0.99))) && all(greaterThan(texcoord3, vec2_splat(0.01))) && v_texcoord3.z < 1.0;
+	bool selection3 = all(lessThan(texcoord4, vec2_splat(0.99))) && all(greaterThan(texcoord4, vec2_splat(0.01))) && v_texcoord4.z < 1.0;
 
     if (selection0)
     {
@@ -568,7 +540,7 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
         colorCoverage = vec3(-coverage, coverage, -coverage);
         terms = csmCascadeShadow(s_shadowMap0 SHADOW_COMPARE_ARG(s_shadowDepth0), u_shadowMapMtx0, u_csmTexelWorld.x, cascadeScale, texelSize,
                                  world_position, world_normal, receiver, fragCoord, subsurface_density);
-        cascadeDepth = z1;
+        cascadeDepth = v_texcoord1.z;
     }
     else if (selection1 && u_numSplits > 1)
     {
@@ -578,7 +550,7 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
         colorCoverage = vec3(coverage, coverage, -coverage);
         terms = csmCascadeShadow(s_shadowMap1 SHADOW_COMPARE_ARG(s_shadowDepth1), u_shadowMapMtx1, u_csmTexelWorld.y, cascadeScale, texelSize/2.0,
                                  world_position, world_normal, receiver, fragCoord, subsurface_density);
-        cascadeDepth = z2;
+        cascadeDepth = v_texcoord2.z;
     }
     else if (selection2 && u_numSplits > 2)
     {
@@ -588,7 +560,7 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
         colorCoverage = vec3(-coverage, -coverage, coverage);
         terms = csmCascadeShadow(s_shadowMap2 SHADOW_COMPARE_ARG(s_shadowDepth2), u_shadowMapMtx2, u_csmTexelWorld.z, cascadeScale, texelSize/3.0,
                                  world_position, world_normal, receiver, fragCoord, subsurface_density);
-        cascadeDepth = z3;
+        cascadeDepth = v_texcoord3.z;
     }
     else if (selection3 && u_numSplits > 3)
     {
@@ -598,7 +570,7 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
         colorCoverage = vec3(coverage, -coverage, -coverage);
         terms = csmCascadeShadow(s_shadowMap3 SHADOW_COMPARE_ARG(s_shadowDepth3), u_shadowMapMtx3, u_csmTexelWorld.w, cascadeScale, texelSize/4.0,
                                  world_position, world_normal, receiver, fragCoord, subsurface_density);
-        cascadeDepth = z4;
+        cascadeDepth = v_texcoord4.z;
     }
 
     // Shadow distance: the last cascade fades out over its outer part instead of ending on the
@@ -670,7 +642,6 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
     vec4 wposOffset = vec4(world_position + world_normal * (u_shadowMapOffset * texelWorld * receiver.sinT), 1.0);
     vec4 shadowcoord = mul(faceMtx, mul(u_lightMtx, wposOffset));
 #if SM_LINEAR
-    shadowcoord.z += 0.5;
     float depthScale = u_shadowBiasParams.y;
 #else
     float depthScale = depthNumerator / max(shadowcoord.w * shadowcoord.w, 1e-6);
@@ -686,11 +657,7 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
                     , shadowcoord
                     , bias
                     , planeGrad
-                    , u_smSamplingParams
                     , texelSize
-                    , u_shadowMapDepthMultiplier
-                    , u_shadowMapMinVariance
-                    , u_shadowMapHardness
                     , fragCoord
                     , 1.0
                     );
@@ -714,7 +681,6 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
     vec4 wposOffset = vec4(world_position + world_normal * (u_shadowMapOffset * texelWorld * receiver.sinT), 1.0);
     vec4 shadowcoord = mul(u_lightMtx, wposOffset);
 #if SM_LINEAR
-    shadowcoord.z += 0.5;
     float depthScale = u_shadowBiasParams.y;
 #else
     float depthScale = u_shadowBiasParams.z / max(shadowcoord.w * shadowcoord.w, 1e-6);
@@ -729,11 +695,7 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
                     , shadowcoord
                     , bias
                     , planeGrad
-                    , u_smSamplingParams
                     , texelSize
-                    , u_shadowMapDepthMultiplier
-                    , u_shadowMapMinVariance
-                    , u_shadowMapHardness
                     , fragCoord
                     , 1.0
                     );

@@ -158,10 +158,13 @@ private:
     std::uint64_t placement_serial_ = 0;
 };
 
+/// A target of @p size texels that holds a depth alone, which shaders can read, and owns its texture. With @p has_stencil it has
+/// a stencil too.
+auto create_shadow_depth_target(std::uint16_t size, bool has_stencil, const char* name) -> bgfx::FrameBufferHandle;
+
 /**
  * @brief The shadow atlas every spot and point light with a depth-compared shadow (hard, PCF, PCSS) renders its map
- * into: one float-depth colour texture and one depth texture, shared by every view of the frame. VSM and ESM lights
- * keep maps of their own.
+ * into: one depth texture, shared by every view of the frame. VSM and ESM lights keep maps of their own.
  *
  * Process-wide like the lights' maps it replaces: a local light's map is the same for every view of a frame, so the
  * first view that renders it wins (shadowmap_generator::already_resolved), and every view samples the same atlas.
@@ -184,8 +187,7 @@ public:
         return frame_buffer_;
     }
 
-    /// The stored-depth colour texture (R32F) and the depth texture (D24S8) the PCF comparisons read.
-    auto get_color_texture() const -> bgfx::TextureHandle;
+    /// The maps (D24S8).
     auto get_depth_texture() const -> bgfx::TextureHandle;
 
     /// Edge of the textures in texels; 0 while no light uses the atlas.

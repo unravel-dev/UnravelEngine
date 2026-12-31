@@ -186,14 +186,14 @@ void main()
 #endif
 	along = impostor_clamp_along(along, v_obj_pos, ray);
 	vec4 clip = impostor_surface_clip(along, v_obj_pos - v_obj_eye, v_wpos, v_wray);
-	gl_FragDepth = saturate(clip.z / clip.w);
+#if IMPOSTOR_SHADOW && LINEAR
+	float depth = saturate(clip.z);
+#else
+	float depth = saturate(clip.z / clip.w);
+#endif
+	gl_FragDepth = depth;
 
 #if IMPOSTOR_SHADOW
-#if LINEAR
-	float depth = clip.z * 0.5 + 0.5;
-#else
-	float depth = clip.z / clip.w * 0.5 + 0.5;
-#endif
 #if PACK_VSM
 	gl_FragColor = vec4(depth, depth * depth, 0.0, 0.0);
 #else

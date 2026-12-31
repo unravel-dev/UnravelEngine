@@ -8,10 +8,10 @@
  * pass's surface (MATERIAL_FORWARD_SHADOW) leaves out texels by a dither of its Opacity, which the shadow filter
  * softens into a fainter shadow.
  *
- * The vertex shader is vs_deferred_geom.sh's main(), the graph's own where its offset moves the vertices, so the depth
- * comes from the world position through the shadow view's view-projection, as fs_shadowmaps_packdepth.eshader computes
- * it from its own varyings:
- *   LINEAR    the light's linear depth (the projection's z row is divided by the far plane)
+ * The vertex shader is vs_deferred_geom.sh's main(), the graph's own where its offset moves the vertices, so a linear depth
+ * comes from the world position through the shadow view's view-projection. What is stored is what
+ * fs_shadowmaps_packdepth.eshader stores:
+ *   LINEAR    the light's linear depth (the projection's z row is divided by the far plane), in place of the device depth
  *   PACK_VSM  the moments of a variance shadow map
  *
  * The camera position (u_camera_wpos) is the one the renderer set for the material's draws.
@@ -80,11 +80,13 @@ void main()
 #endif
 #endif
 
-	vec4 light_position = mul(u_viewProj, vec4(v_wpos, 1.0));
 #if LINEAR
-	float depth = light_position.z * 0.5 + 0.5;
+	float depth = mul(u_viewProj, vec4(v_wpos, 1.0)).z;
 #else
-	float depth = light_position.z / light_position.w * 0.5 + 0.5;
+	float depth = gl_FragCoord.z;
+#endif
+#if LINEAR && !PACK_VSM
+	gl_FragDepth = depth;
 #endif
 #if PACK_VSM
 	gl_FragColor = vec4(depth, depth * depth, 0.0, 0.0);

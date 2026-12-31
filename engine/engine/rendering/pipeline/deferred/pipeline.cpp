@@ -1178,14 +1178,24 @@ void deferred::declare_light_programs()
         light_program_slots_.push_back({&color_lighting_no_shadow_[type], shader.fragment_shader, ""});
         for(const auto depth : depths)
         {
+            if(depth == sm_depth::linear && shader.type == light_type::directional)
+            {
+                // Its maps are linear without it (light::get_shadow_map_depth).
+                continue;
+            }
             const std::string suffix = depth == sm_depth::linear ? "_linear" : "";
             auto& programs = color_lighting_[type][uint8_t(depth)];
-            // Linear spot and point maps keep the point-tap PCF and have no tent sizes: their PCF program filters the
-            // narrow PCF too.
-            const bool has_tents = depth == sm_depth::invz || shader.type == light_type::directional;
-            const auto pcf_filtering = has_tents ? shadow_filtering_limit::pcf : shadow_filtering_limit::pcf_3x3;
             light_program_slots_.push_back({&programs[uint8_t(sm_impl::hard)], shader.fragment_shader, "hard" + suffix});
-            light_program_slots_.push_back({&programs[uint8_t(sm_impl::pcf)], shader.fragment_shader, "pcf" + suffix, pcf_filtering});
+            light_program_slots_.push_back({&programs[uint8_t(sm_impl::pcf)], shader.fragment_shader, "pcf" + suffix, shadow_filtering_limit::pcf});
+            auto& tents = color_lighting_pcf_tent_[type][uint8_t(depth)];
+            light_program_slots_.push_back(
+                {&tents[ANONYMOUS::pcf_tent3_slot], shader.fragment_shader, "pcf" + suffix + "_tent3", shadow_filtering_limit::pcf_3x3});
+            if(shader.type != light_type::point)
+            {
+                // Point lights never reach it.
+                light_program_slots_.push_back(
+                    {&tents[ANONYMOUS::pcf_tent7_slot], shader.fragment_shader, "pcf" + suffix + "_tent7", shadow_filtering_limit::pcf});
+            }
             for(const auto& [impl, name] : {std::pair{sm_impl::pcss, "pcss"}, std::pair{sm_impl::vsm, "vsm"}, std::pair{sm_impl::esm, "esm"}})
             {
                 light_program_slots_.push_back(
@@ -1193,20 +1203,6 @@ void deferred::declare_light_programs()
             }
         }
     }
-    // The tent sizes the shaders have: point lights never reach the 7x7.
-    const auto add_tent = [&](light_type type, sm_depth depth, size_t slot, const char* fragment_shader, const char* name)
-    {
-        const auto filtering = slot == ANONYMOUS::pcf_tent3_slot ? shadow_filtering_limit::pcf_3x3 : shadow_filtering_limit::pcf;
-        light_program_slots_.push_back(
-            {&color_lighting_pcf_tent_[uint8_t(type)][uint8_t(depth)][slot], fragment_shader, name, filtering});
-    };
-    add_tent(light_type::spot, sm_depth::invz, ANONYMOUS::pcf_tent3_slot, "fs_deferred_spot_light", "pcf_tent3");
-    add_tent(light_type::spot, sm_depth::invz, ANONYMOUS::pcf_tent7_slot, "fs_deferred_spot_light", "pcf_tent7");
-    add_tent(light_type::point, sm_depth::invz, ANONYMOUS::pcf_tent3_slot, "fs_deferred_point_light", "pcf_tent3");
-    add_tent(light_type::directional, sm_depth::invz, ANONYMOUS::pcf_tent3_slot, "fs_deferred_directional_light", "pcf_tent3");
-    add_tent(light_type::directional, sm_depth::invz, ANONYMOUS::pcf_tent7_slot, "fs_deferred_directional_light", "pcf_tent7");
-    add_tent(light_type::directional, sm_depth::linear, ANONYMOUS::pcf_tent3_slot, "fs_deferred_directional_light", "pcf_linear_tent3");
-    add_tent(light_type::directional, sm_depth::linear, ANONYMOUS::pcf_tent7_slot, "fs_deferred_directional_light", "pcf_linear_tent7");
 }
 
 auto deferred::is_light_program_allowed(const light_program_slot& slot, const light_program_limits& limits) -> bool

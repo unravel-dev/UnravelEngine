@@ -100,9 +100,8 @@ key changes.
 - The sun's reach test follows the camera per submesh, so its cascade keys also take the collected batches'
   content hash; local lights key on caster facts alone.
 - Static copy: a local light in the atlas with moving casters in reach restores the casters that hold still from a
-  depth-only copy (`shadow_atlas::get_static_frame_buffer`; `fs_shadowmaps_restore.eshader` rebuilds the R32F
-  colour from depth, inverse-z only) and draws only the movers. A caster is a mover while its last change in
-  `render_interest::shadow_caster` `is_settling` over `MOVER_SETTLE_FRAMES`.
+  copy (`shadow_atlas::get_static_frame_buffer`, `fs_shadowmaps_restore.eshader`) and draws only the movers. A caster
+  is a mover while its last change in `render_interest::shadow_caster` `is_settling` over `MOVER_SETTLE_FRAMES`.
 - Shadow caster culling: `compute_shadow_view_mask` (`model.h`) is the one owner of which views a caster reaches,
   at model and submesh level; the mask ends at the first cascade fully containing the caster (the nested-cascade
   rule the receiver's cascade selection depends on). The light's `shadow_reach` rejects casters first: the sun's those

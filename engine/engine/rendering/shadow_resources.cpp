@@ -38,7 +38,6 @@ void shadow_uniforms::cache_uniforms()
     cache(u_tetra_normals[3], "u_tetraNormalRed", bgfx::UniformType::Vec4);
     cache(u_shadow_atlas_rect, "u_shadowAtlasRect", bgfx::UniformType::Vec4);
     cache(s_static_depth, "s_staticDepth", bgfx::UniformType::Sampler);
-    cache(u_restore_params, "u_restoreParams", bgfx::UniformType::Vec4);
     for(std::size_t map = 0; map < MAP_COUNT; ++map)
     {
         const std::string index = std::to_string(map);
@@ -125,7 +124,7 @@ void shadow_programs::apply(const wishes& wanted)
         return;
     }
     built_ = wanted;
-    constexpr auto hard = std::size_t(pack_depth::rgba);
+    constexpr auto hard = std::size_t(pack_depth::depth);
     constexpr auto soft = std::size_t(pack_depth::vsm);
     const auto want = [&](caster_programs& programs, bool is_drawn)
     {

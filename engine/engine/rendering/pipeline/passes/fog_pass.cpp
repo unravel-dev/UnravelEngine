@@ -766,7 +766,7 @@ auto fog_pass::run_volumetric(const camera& camera, gfx::render_view& rview, con
                          noise ? noise.get() : default_textures::get().transparent_texture_3d().get());
         // The point and spot lights' maps, point sampled as the lighting pass reads them; a stand-in keeps the sampler
         // bound while no light has a tile (every record then says unshadowed).
-        const auto atlas_texture = shadow::shadow_atlas::get().get_color_texture();
+        const auto atlas_texture = shadow::shadow_atlas::get().get_depth_texture();
         if(bgfx::isValid(atlas_texture) && volumetric_.s_fog_shadow_atlas)
         {
             bgfx::setTexture(LIGHTING_SHADOW_ATLAS_STAGE,
@@ -793,7 +793,7 @@ auto fog_pass::run_volumetric(const camera& camera, gfx::render_view& rview, con
         }
         const float cascades = has_shadow ? float(math::min(params.sun.shadow_cascades, MAX_SHADOW_CASCADES)) : 0.0f;
         gfx::set_uniform(volumetric_.u_fog_shadow,
-                         math::vec4(cascades, params.sun.shadow_depth_offset, params.sun.shadow_strength, 0.0f));
+                         math::vec4(cascades, params.sun.shadow_strength, 0.0f, 0.0f));
         // Without a map, zero rows tell the shader there is none.
         const auto* terrain_shadow = params.sun.terrain_shadow;
         const auto terrain_params = terrain_shadow != nullptr ? get_terrain_sun_shadow_reader_params(terrain_shadow->frame)

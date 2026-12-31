@@ -46,8 +46,6 @@ vec4 i_data3
 [outputs]
 #if LINEAR
 float v_depth
-#else
-vec4 v_position
 #endif
 
 [code]
@@ -90,8 +88,6 @@ void main()
 #endif
     gl_Position = mul(u_viewProj, wpos);
 #if LINEAR
-    v_depth = gl_Position.z * 0.5 + 0.5;
-#else
-    v_position = gl_Position;
+    v_depth = gl_Position.z;
 #endif
 }

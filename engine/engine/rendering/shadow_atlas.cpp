@@ -46,6 +46,14 @@ auto step_down_to_share(std::uint16_t& assigned, std::uint16_t target, std::uint
 }
 } // namespace
 
+auto create_shadow_depth_target(std::uint16_t size, bool has_stencil, const char* name) -> bgfx::FrameBufferHandle
+{
+    const auto format = has_stencil ? bgfx::TextureFormat::D24S8 : bgfx::TextureFormat::D32F;
+    const bgfx::TextureHandle depth = bgfx::createTexture2D(size, size, false, 1, format, BGFX_TEXTURE_RT);
+    bgfx::setName(depth, name);
+    return bgfx::createFrameBuffer(1, &depth, true);
+}
+
 auto shadow_atlas_allocator::reserve(std::uint64_t frame, const std::vector<shadow_atlas_request>& requests) -> bool
 {
     const std::uint64_t previous_generation = generation_;
@@ -496,14 +504,9 @@ void shadow_atlas::release(std::uintptr_t owner)
     allocator_.release(owner);
 }
 
-auto shadow_atlas::get_color_texture() const -> bgfx::TextureHandle
-{
-    return bgfx::isValid(frame_buffer_) ? bgfx::getTexture(frame_buffer_, 0) : bgfx::TextureHandle{bgfx::kInvalidHandle};
-}
-
 auto shadow_atlas::get_depth_texture() const -> bgfx::TextureHandle
 {
-    return bgfx::isValid(frame_buffer_) ? bgfx::getTexture(frame_buffer_, 1) : bgfx::TextureHandle{bgfx::kInvalidHandle};
+    return bgfx::isValid(frame_buffer_) ? bgfx::getTexture(frame_buffer_) : bgfx::TextureHandle{bgfx::kInvalidHandle};
 }
 
 auto shadow_atlas::get_static_frame_buffer() -> bgfx::FrameBufferHandle
@@ -511,11 +514,7 @@ auto shadow_atlas::get_static_frame_buffer() -> bgfx::FrameBufferHandle
     static_used_frame_ = gfx::get_render_frame();
     if(!bgfx::isValid(static_frame_buffer_) && texture_size_ != 0)
     {
-        // Depth only: the restore rebuilds the atlas colour from it, so the copy costs one texture, not two.
-        const bgfx::TextureHandle depth =
-            bgfx::createTexture2D(texture_size_, texture_size_, false, 1, bgfx::TextureFormat::D24S8, BGFX_TEXTURE_RT);
-        bgfx::setName(depth, "Shadow Atlas Static Copy");
-        static_frame_buffer_ = bgfx::createFrameBuffer(1, &depth, true);
+        static_frame_buffer_ = create_shadow_depth_target(texture_size_, true, "Shadow Atlas Static Copy");
         ++static_generation_;
     }
     return static_frame_buffer_;
@@ -546,15 +545,7 @@ void shadow_atlas::fit_textures()
     {
         return;
     }
-    // The formats of a light's own maps: float depth (the colour the point taps read) and the depth attachment the
-    // PCF comparisons sample.
-    const bgfx::TextureHandle textures[] = {
-        bgfx::createTexture2D(size, size, false, 1, bgfx::TextureFormat::R32F, BGFX_TEXTURE_RT),
-        bgfx::createTexture2D(size, size, false, 1, bgfx::TextureFormat::D24S8, BGFX_TEXTURE_RT),
-    };
-    bgfx::setName(textures[0], "Shadow Atlas");
-    bgfx::setName(textures[1], "Shadow Atlas Depth");
-    frame_buffer_ = bgfx::createFrameBuffer(2, textures, true);
+    frame_buffer_ = create_shadow_depth_target(size, true, "Shadow Atlas");
 }
 
 void shadow_atlas::destroy_textures()

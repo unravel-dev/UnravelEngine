@@ -7,7 +7,7 @@
 
 
 #define BLOCKER_SEARCH_NUM_SAMPLES 16
-#define PCF_LOD_OFFSET_NUM_SAMPLES 16
+#define SHADOW_DISK_NUM_SAMPLES 16
 
 
 vec2 sampleVogelDisk(int index, int sampleCount)
@@ -126,7 +126,8 @@ float texcoordInRange(vec2 _texcoord)
     return float(inRange);
 }
 
-// Shadow maps hold raw float depth in .x (VSM: depth and depth^2 in .xy), point sampled.
+// Shadow maps hold depth in .x, point sampled: the device depth, 0 at the light's near plane (a cascade's light-side plane) and
+// 1 at its far one, or a spot or point light's linear depth. VSM and ESM maps hold it as a color (VSM: depth and depth^2).
 //
 // Receiver-plane correction: _planeGrad is the change of stored depth per unit of shadow-map UV
 // along the receiver's own surface plane (from the G-buffer normal). A point sample returns the
@@ -202,10 +203,10 @@ float hardShadow(sampler2D _sampler, vec4 _shadowCoord, float _bias, vec2 _plane
 }
 
 
+// The share of a Poisson disk around the receiver that is lit.
 // _diskRotation = vec2(sin(angle), cos(angle)) for per-pixel Poisson disk rotation.
-// Pass vec2(0.0, 1.0) for no rotation (identity).
-// offset is in pre-divide units (UV * w); the plane correction takes the UV displacement.
-float PCFLodOffset(sampler2D _sampler, float lod, vec2 offset, vec4 _shadowCoord, float _bias, vec2 _planeGrad, vec2 _texelSize, vec2 _diskRotation)
+// _offset is in pre-divide units (UV * w); the plane correction takes the UV displacement.
+float filterShadowDisk(sampler2D _sampler, vec2 _offset, vec4 _shadowCoord, float _bias, vec2 _planeGrad, vec2 _diskRotation)
 {
     float result = 0.0;
     float invW = 1.0 / _shadowCoord.w;
@@ -217,64 +218,38 @@ float PCFLodOffset(sampler2D _sampler, float lod, vec2 offset, vec4 _shadowCoord
     // shrinking the filter (which hardens the shadow), we keep the full kernel
     // but smoothly fade out unreliable edge samples.
     float totalWeight = 0.0;
-    for ( int i = 0; i < PCF_LOD_OFFSET_NUM_SAMPLES; ++i )
+    for ( int i = 0; i < SHADOW_DISK_NUM_SAMPLES; ++i )
     {
-        vec2 jitteredOffset = rotateSample(samplePoisson(i, PCF_LOD_OFFSET_NUM_SAMPLES), _diskRotation) * offset;
+        vec2 jitteredOffset = rotateSample(samplePoisson(i, SHADOW_DISK_NUM_SAMPLES), _diskRotation) * _offset;
         vec4 sampleCoord = _shadowCoord + vec4(jitteredOffset, 0.0, 0.0);
         vec2 sampleUV = sampleCoord.xy / sampleCoord.w;
         float edgeDist = min(min(sampleUV.x, 1.0 - sampleUV.x),
                              min(sampleUV.y, 1.0 - sampleUV.y));
         float weight = smoothstep(0.0, 0.02, edgeDist);
-        result += hardShadowLod(_sampler, lod, sampleCoord, _bias, _planeGrad, jitteredOffset * invW) * weight;
+        result += hardShadowLod(_sampler, 0.0, sampleCoord, _bias, _planeGrad, jitteredOffset * invW) * weight;
         totalWeight += weight;
     }
     return (totalWeight > 0.5) ? result / totalWeight
-                               : hardShadowLod(_sampler, lod, _shadowCoord, _bias, _planeGrad, vec2_splat(0.0));
+                               : hardShadowLod(_sampler, 0.0, _shadowCoord, _bias, _planeGrad, vec2_splat(0.0));
 #else
-    for ( int i = 0; i < PCF_LOD_OFFSET_NUM_SAMPLES; ++i )
+    for ( int i = 0; i < SHADOW_DISK_NUM_SAMPLES; ++i )
     {
-        vec2 jitteredOffset = rotateSample(samplePoisson(i, PCF_LOD_OFFSET_NUM_SAMPLES), _diskRotation) * offset;
-        result += hardShadowLod(_sampler, lod, _shadowCoord + vec4(jitteredOffset, 0.0, 0.0), _bias, _planeGrad, jitteredOffset * invW);
+        vec2 jitteredOffset = rotateSample(samplePoisson(i, SHADOW_DISK_NUM_SAMPLES), _diskRotation) * _offset;
+        result += hardShadowLod(_sampler, 0.0, _shadowCoord + vec4(jitteredOffset, 0.0, 0.0), _bias, _planeGrad, jitteredOffset * invW);
     }
-    return result / float(PCF_LOD_OFFSET_NUM_SAMPLES);
+    return result / float(SHADOW_DISK_NUM_SAMPLES);
 #endif
 }
 
-float PCFLod(sampler2D _sampler, float lod, vec2 filterRadius, vec4 _shadowCoord, float _bias, vec2 _planeGrad, vec4 _pcfParams, vec2 _texelSize, vec2 _diskRotation, float _cascadeScale, float _minRadiusUV)
-{
-    vec2 offset = max(filterRadius * _pcfParams.zw * _texelSize * _cascadeScale, vec2_splat(_minRadiusUV)) * _shadowCoord.w;
-
-    return PCFLodOffset(_sampler, lod, offset, _shadowCoord, _bias, _planeGrad, _texelSize, _diskRotation);
-}
-
-float PCF(sampler2D _sampler, vec4 _shadowCoord, float _bias, vec2 _planeGrad, vec4 _pcfParams, vec2 _texelSize, vec2 fragCoord, float _cascadeScale, float _minRadiusUV)
-{
-    // Per-pixel Poisson disk rotation from shadow map texel coordinates
-    vec2 noiseCoord = fragCoord;//(_shadowCoord.xy / _shadowCoord.w) * (1.0 / _texelSize.x);
-    float angle = interleavedGradientNoise(noiseCoord) * 6.283185;
-    vec2 diskRotation = vec2(sin(angle), cos(angle));
-    return PCFLod(_sampler, 0.0, vec2(2.0, 2.0), _shadowCoord, _bias, _planeGrad, _pcfParams, _texelSize, diskRotation, _cascadeScale, _minRadiusUV);
-}
-
-// PCF compares on the maps' depth attachments wherever they hold the stored depth: 1/z maps and
-// orthographic cascades. Linear spot and point maps store a depth the attachment does not hold and
-// keep the point-tap filter (PCF above).
-#if SM_PCF && (SM_CSM || !SM_LINEAR)
-#define SM_PCF_COMPARE 1
-#endif
-
-#if SM_PCF_COMPARE
+#if SM_PCF
 // ---- PCF -------------------------------------------------------------------------------------
-// Tent filters over the maps' depth attachments read through LEQUAL comparison samplers: each
-// fetch compares the receiver with the 2x2 texels around it and blends the four results
-// bilinearly; the fetches are placed and weighted from the receiver's position inside its texel
-// so that their weighted sum is exactly the tent: 3x3 texels from 4 fetches, 5x5 from 9, 7x7
-// from 16. Smooth without noise. A light program compiles one size (PCF_TENT_SIZE, 5 unless the
-// program asks for 3 or 7); the pipeline picks the program from the light's PCF offset, so no
-// pixel pays for the registers of a larger tent.
-//
-// The colour maps store 0.5 z_ndc + 0.5 (z_ndc on [0, 1], the engine's projection), the depth
-// attachments z_ndc itself (clip depth spans [0, 1] on every backend).
+// Tent filters over the maps read through LEQUAL comparison samplers: each fetch compares the
+// receiver with the 2x2 texels around it and blends the four results bilinearly; the fetches are
+// placed and weighted from the receiver's position inside its texel so that their weighted sum is
+// exactly the tent: 3x3 texels from 4 fetches, 5x5 from 9, 7x7 from 16. Smooth without noise. A
+// light program compiles one size (PCF_TENT_SIZE, 5 unless the program asks for 3 or 7); the
+// pipeline picks the program from the light's PCF offset, so no pixel pays for the registers of a
+// larger tent.
 
 // A fetch compares every texel of its 2x2 footprint with one reference: the receiver plane at the
 // fetch, lowered to the lowest the plane gets at those texel centres (exact for planar receivers).
@@ -305,8 +280,7 @@ float compareShadowTap(sampler2DShadow _sampler, vec2 _sampleUV, vec2 _receiverU
 #endif
 
     float receiver = _receiverDepth + dot(_sampleUV - _receiverUV, _planeGrad) - comparePlaneSlack(_sampleUV, _planeGrad);
-    float hardwareDepth = receiver * 2.0 - 1.0;
-    return shadow2D(_sampler, vec3(shadowMapFetchUV(_sampleUV), hardwareDepth));
+    return shadow2D(_sampler, vec3(shadowMapFetchUV(_sampleUV), receiver));
 }
 
 // The tents: _baseUV is the centre of the texel below and left of the texel corner nearest the
@@ -457,21 +431,22 @@ float transmittanceLod(sampler2D _sampler, float lod, vec4 _shadowCoord, float _
     return exp(-shadowOccluderDistance(receiver, occluder, _model) * _density);
 }
 
-/// The transmittance averaged over the PCF Poisson kernel (with PCF's cascade-edge weights).
-float transmittancePCF(sampler2D _sampler, vec4 _shadowCoord, float _bias, vec2 _planeGrad, vec2 _texelSize,
-                       vec2 _fragCoord, float _cascadeScale, float _minRadiusUV, ShadowDepthModel _model, float _density)
+/// The transmittance averaged over a Poisson disk, with the cascade-edge weights of filterShadowDisk.
+float transmittanceDisk(sampler2D _sampler, vec4 _shadowCoord, float _bias, vec2 _planeGrad, vec2 _texelSize,
+                        vec2 _fragCoord, float _cascadeScale, ShadowDepthModel _model, float _density)
 {
+    float minRadiusUV = SHADOW_MIN_FILTER_RADIUS_TEXELS * u_shadowMapTexelSize;
     float angle = interleavedGradientNoise(_fragCoord) * 6.283185;
     vec2 diskRotation = vec2(sin(angle), cos(angle));
-    vec2 offset = max(vec2_splat(SUBSURFACE_TRANSMITTANCE_FILTER_TEXELS) * _texelSize * _cascadeScale, vec2_splat(_minRadiusUV)) * _shadowCoord.w;
+    vec2 offset = max(vec2_splat(SUBSURFACE_TRANSMITTANCE_FILTER_TEXELS) * _texelSize * _cascadeScale, vec2_splat(minRadiusUV)) * _shadowCoord.w;
     float invW = 1.0 / _shadowCoord.w;
     float result = 0.0;
 
 #if SM_CSM
     float totalWeight = 0.0;
-    for ( int i = 0; i < PCF_LOD_OFFSET_NUM_SAMPLES; ++i )
+    for ( int i = 0; i < SHADOW_DISK_NUM_SAMPLES; ++i )
     {
-        vec2 jitteredOffset = rotateSample(samplePoisson(i, PCF_LOD_OFFSET_NUM_SAMPLES), diskRotation) * offset;
+        vec2 jitteredOffset = rotateSample(samplePoisson(i, SHADOW_DISK_NUM_SAMPLES), diskRotation) * offset;
         vec4 sampleCoord = _shadowCoord + vec4(jitteredOffset, 0.0, 0.0);
         vec2 sampleUV = sampleCoord.xy / sampleCoord.w;
         float edgeDist = min(min(sampleUV.x, 1.0 - sampleUV.x),
@@ -483,12 +458,12 @@ float transmittancePCF(sampler2D _sampler, vec4 _shadowCoord, float _bias, vec2 
     return (totalWeight > 0.5) ? result / totalWeight
                                : transmittanceLod(_sampler, 0.0, _shadowCoord, _bias, _planeGrad, vec2_splat(0.0), _model, _density);
 #else
-    for ( int i = 0; i < PCF_LOD_OFFSET_NUM_SAMPLES; ++i )
+    for ( int i = 0; i < SHADOW_DISK_NUM_SAMPLES; ++i )
     {
-        vec2 jitteredOffset = rotateSample(samplePoisson(i, PCF_LOD_OFFSET_NUM_SAMPLES), diskRotation) * offset;
+        vec2 jitteredOffset = rotateSample(samplePoisson(i, SHADOW_DISK_NUM_SAMPLES), diskRotation) * offset;
         result += transmittanceLod(_sampler, 0.0, _shadowCoord + vec4(jitteredOffset, 0.0, 0.0), _bias, _planeGrad, jitteredOffset * invW, _model, _density);
     }
-    return result / float(PCF_LOD_OFFSET_NUM_SAMPLES);
+    return result / float(SHADOW_DISK_NUM_SAMPLES);
 #endif
 }
 
@@ -505,8 +480,11 @@ float VSM(sampler2D _sampler, vec4 _shadowCoord, float _bias, float _depthMultip
         return 1.0;
     }
 
-    float receiver = (_shadowCoord.z/_shadowCoord.w - _bias) * _depthMultiplier;
-    vec2 occluder = texture2D(_sampler, texCoord).xy * _depthMultiplier;
+    // The light's minimum variance and depth multiplier are for depths from 0.5 to 1.
+    vec2 moments = texture2D(_sampler, texCoord).xy;
+    moments = vec2(0.5 * moments.x + 0.5, 0.25 * moments.y + 0.5 * moments.x + 0.25);
+    float receiver = (0.5 * (_shadowCoord.z/_shadowCoord.w - _bias) + 0.5) * _depthMultiplier;
+    vec2 occluder = moments * _depthMultiplier;
 
     if (receiver < occluder.x)
     {
@@ -590,17 +568,15 @@ vec4 blur9VSM(sampler2D _sampler, vec2 _uv0, vec4 _uv1, vec4 _uv2, vec4 _uv3, ve
 }
 
 
-// Returns vec3(avgBlockerDepth, closestBlockerDepth, blockerRatio)
-//   avgBlockerDepth:     mean depth of all blockers found (for general penumbra)
-//   closestBlockerDepth: maximum depth among blockers (nearest to receiver, for contact hardening)
-//   blockerRatio:        fraction of search samples that found a blocker [0..1]
+// Returns vec2(avgBlockerDepth, blockerRatio)
+//   avgBlockerDepth: mean depth of all blockers found, -1 without any
+//   blockerRatio:    fraction of search samples that found a blocker [0..1]
 // _diskRotation = vec2(sin(angle), cos(angle)) for per-pixel Poisson disk rotation
 // Every search tap compares against the receiver plane at that tap (see hardShadowLod).
-vec3 findBlocker(sampler2D _sampler, vec4 _shadowCoord, vec2 _searchSize, float _bias, vec2 _planeGrad, vec2 _diskRotation)
+vec2 findBlocker(sampler2D _sampler, vec4 _shadowCoord, vec2 _searchSize, float _bias, vec2 _planeGrad, vec2 _diskRotation)
 {
     int blockerCount = 0;
     float avgBlockerDepth = 0.0;
-    float closestBlockerDepth = 0.0;
     vec2 texCoord = _shadowCoord.xy / _shadowCoord.w;
     float receiverDepth = (_shadowCoord.z / _shadowCoord.w) - _bias;
 
@@ -616,7 +592,6 @@ vec3 findBlocker(sampler2D _sampler, vec4 _shadowCoord, vec2 _searchSize, float 
         if (shadowMapDepth < receiverDepth + receiverPlaneDelta(sampleUV, texCoord, _planeGrad))
         {
             avgBlockerDepth += shadowMapDepth;
-            closestBlockerDepth = max(closestBlockerDepth, shadowMapDepth);
             blockerCount++;
         }
     }
@@ -632,45 +607,44 @@ vec3 findBlocker(sampler2D _sampler, vec4 _shadowCoord, vec2 _searchSize, float 
     }
 
     float blockerRatio = float(blockerCount) / float(BLOCKER_SEARCH_NUM_SAMPLES);
-    return vec3(avgBlockerDepth, closestBlockerDepth, blockerRatio);
+    return vec2(avgBlockerDepth, blockerRatio);
 }
 
 
 
-float PCSS(sampler2D _sampler, vec4 _shadowCoord, float _bias, vec2 _planeGrad, vec4 _pcssParams, vec2 _texelSize, vec2 fragCoord, float _cascadeScale, float _minRadiusUV)
+float PCSS(sampler2D _sampler, vec4 _shadowCoord, float _bias, vec2 _planeGrad, vec2 _penumbraScale, vec2 _texelSize, vec2 _fragCoord, float _cascadeScale)
 {
     // -----------------------------------------------------------------------
     // PCSS Parameters
     // -----------------------------------------------------------------------
 
-    // Blocker search radius in texels, converted to UV via _texelSize (like PCF).
+    // Blocker search radius in texels, converted to UV via _texelSize.
     float searchRadiusTexels = 10.0;
     vec2 searchRadiusUV = vec2_splat(searchRadiusTexels) * _texelSize * _cascadeScale;
 
-    // Penumbra scale. Amplifies depth ratio into UV (same convention as before).
-	vec2 penumbraScale = _pcssParams.zw * pow(_cascadeScale, 0.8) * 2.0;
-	
+    // Penumbra scale. Amplifies depth ratio into UV.
+    vec2 penumbraScale = _penumbraScale * pow(_cascadeScale, 0.8) * 2.0;
 
-    // Maximum filter radius in texels; converted to UV via _texelSize (like PCF).
+    // Maximum filter radius in texels; converted to UV via _texelSize.
     float maxFilterRadiusUV = 50.0 * _texelSize.x * _cascadeScale;
+    float minFilterRadiusUV = SHADOW_MIN_FILTER_RADIUS_TEXELS * u_shadowMapTexelSize;
 
     // -----------------------------------------------------------------------
     // Per-pixel Poisson disk rotation (Interleaved Gradient Noise)
     // -----------------------------------------------------------------------
-    vec2 noiseCoord = fragCoord;//(_shadowCoord.xy / _shadowCoord.w) * (1.0 / _texelSize.x);
-    float noise = interleavedGradientNoise(noiseCoord);
+    float noise = interleavedGradientNoise(_fragCoord);
     float rotationAngle = noise * 6.283185;
     vec2 diskRotation = vec2(sin(rotationAngle), cos(rotationAngle));
 
-    // Receiver depth in normalized shadow map space
+    // The receiver's depth in the map
     float receiverDepth = (_shadowCoord.z / _shadowCoord.w) - _bias;
 
     // -----------------------------------------------------------------------
     // Step 1: Blocker Search
     // -----------------------------------------------------------------------
-    vec3 blockerResult = findBlocker(_sampler, _shadowCoord, searchRadiusUV, _bias, _planeGrad, diskRotation);
+    vec2 blockerResult = findBlocker(_sampler, _shadowCoord, searchRadiusUV, _bias, _planeGrad, diskRotation);
     float avgBlockerDepth = blockerResult.x;
-    float blockerRatio = blockerResult.z;
+    float blockerRatio = blockerResult.y;
 
     if (avgBlockerDepth < -0.99)
     {
@@ -682,22 +656,24 @@ float PCSS(sampler2D _sampler, vec4 _shadowCoord, float _bias, vec2 _planeGrad, 
     //
     //   penumbraWidth = lightSize * (d_receiver - d_blocker) / d_blocker
     //
+    // d counts from the light, taken to lie as far before the map's near plane as the far one lies behind it.
+    //
     // penumbraScale produces UV; clamp to texel-based max for resolution independence.
     // Scale penumbra by _cascadeScale so far cascades use proportionally smaller
     // UV offsets (each texel covers more world space), keeping softness consistent.
     // -----------------------------------------------------------------------
-    float depthParam =  max(0.0, receiverDepth - avgBlockerDepth) / max(avgBlockerDepth, 0.001);
+    float depthParam = max(0.0, receiverDepth - avgBlockerDepth) / (1.0 + avgBlockerDepth);
     vec2 penumbraUV = penumbraScale * depthParam;
-    float filterRadiusU = clamp(penumbraUV.x, _minRadiusUV, maxFilterRadiusUV);
-    float filterRadiusV = clamp(penumbraUV.y, _minRadiusUV, maxFilterRadiusUV);
+    float filterRadiusU = clamp(penumbraUV.x, minFilterRadiusUV, maxFilterRadiusUV);
+    float filterRadiusV = clamp(penumbraUV.y, minFilterRadiusUV, maxFilterRadiusUV);
 
-    // Offset in UV, scaled by _shadowCoord.w for consistency with PCF
+    // Before the division by w, as the filter takes it.
     vec2 offset = vec2(filterRadiusU, filterRadiusV) * _shadowCoord.w;
 
     // -----------------------------------------------------------------------
     // Step 3: Percentage-Closer Filtering
     // -----------------------------------------------------------------------
-    float visibility = PCFLodOffset(_sampler, 0.0, offset, _shadowCoord, _bias, _planeGrad, _texelSize, diskRotation);
+    float visibility = filterShadowDisk(_sampler, offset, _shadowCoord, _bias, _planeGrad, diskRotation);
 
     // -----------------------------------------------------------------------
     // Step 4: Edge fade based on blocker ratio

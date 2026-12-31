@@ -114,10 +114,10 @@ struct shadow_uniform_values
     float bias = 0.0f;
     /// Receiver normal offset, in shadow-map texels.
     float normal_offset = 0.0f;
-    /// The filter's own parameters: VSM's smallest variance or ESM's hardness, then the depth multiplier of either.
+    /// The filter's own parameters: VSM's smallest variance or ESM's hardness, then what multiplies the depth of either.
     float filter_params[2] = {};
-    /// How far the filter, or the blur of a VSM or ESM map, reaches across the map and down it.
-    float filter_offset[2] = {1.0f, 1.0f};
+    /// How far PCSS's penumbra, or the blur of a VSM or ESM map, reaches across the map and down it.
+    float filter_offset[2] = {};
     /// The contrast the Inspector's preview shows the map with.
     float preview_power = 1.0f;
     bool shows_coverage = false;
@@ -271,7 +271,7 @@ auto get_cached_maps_epoch() -> uint64_t;
 class shadowmap_generator
 {
 public:
-    /// submit_uniforms: leave the depth attachments unbound.
+    /// submit_uniforms: bind no comparison samplers.
     static constexpr uint8_t no_compare_stage = UINT8_MAX;
 
     explicit shadowmap_generator(std::shared_ptr<shadow_resources> resources);
@@ -332,11 +332,10 @@ public:
     auto get_rt_texture(uint8_t split) const -> bgfx::TextureHandle;
     /// The program that shows a map as an image, built by the first call.
     auto get_depth_render_program() const -> gpu_program::ptr;
-    /// Binds the stored-depth maps from @p stage on and, unless @p compare_stage is
-    /// no_compare_stage, the maps' depth attachments with LEQUAL comparison samplers from
-    /// @p compare_stage on (point-sampled maps only: hard, PCF and PCSS). The matrices take
-    /// positions as offsets from @p view_origin, the origin of the view that reads them
-    /// (gfx::set_view_origin; 0 for a view that works in absolute positions).
+    /// Binds the maps from @p stage on and, unless @p compare_stage is no_compare_stage, once more with LEQUAL
+    /// comparison samplers from @p compare_stage on, for the one filter that compares by them (PCF). The matrices take
+    /// positions as offsets from @p view_origin, the origin of the view that reads them (gfx::set_view_origin; 0 for a
+    /// view that works in absolute positions).
     void submit_uniforms(uint8_t stage,
                          uint8_t compare_stage = no_compare_stage,
                          const math::vec3& view_origin = math::vec3(0.0f)) const;
@@ -374,8 +373,8 @@ public:
     /// The light's tile in the shadow atlas; none while it keeps a map of its own or has no tile.
     auto get_atlas_tile() const -> hpp::optional<shadow_atlas_tile>;
 
-    /// Whether the map stores linear depth (sm_depth::linear): a receiver's stored depth is then z + 0.5 of its map
-    /// coordinates, not z / w.
+    /// Whether the map stores linear depth (sm_depth::linear): a receiver's stored depth is then z of its map coordinates,
+    /// not z / w.
     auto has_linear_depth() const -> bool;
 
     /// World position -> map coordinates (before the divide by w) of map @p face: a spot light's one map (0), or a
@@ -491,6 +490,9 @@ private:
 
     /// Whether the light is a directional one, whose maps are cascades.
     auto has_cascades() const -> bool;
+
+    /// has_filtered_maps() of the light's.
+    auto has_color_maps() const -> bool;
 
     /// How the light's maps pack their depth.
     auto get_packing() const -> pack_depth;
@@ -612,25 +614,25 @@ private:
     /// Draws the stencil mask that splits a stencil-packed point light's map between its faces.
     void submit_stencil_mask(bgfx::ViewId view) const;
 
-    /// Writes the light's static copy into its tile: the depth, and the atlas colour rebuilt from it.
+    /// Writes the light's static copy into its tile.
     void submit_static_copy_restore(bgfx::ViewId view) const;
 
-    /// The state a view's casters draw with; @p writes_color false for the static copy, which has no colour.
-    auto get_caster_state(uint8_t view, bool writes_color) const -> caster_render_state;
+    /// What a map that is drawn whole starts from.
+    auto get_map_clear_flags() const -> uint16_t;
+
+    /// The state a view's casters draw with.
+    auto get_caster_state(uint8_t view) const -> caster_render_state;
 
     /// Draws what collect_shadow_casters gathered into the views of @p view_mask.
-    /// @param writes_color False for the static copy, which has no colour.
     void submit_shadow_casters(uint8_t view_mask,
                                const map_views& views,
                                const shadow_collection& collection,
-                               bool writes_color,
                                ::unravel::rendering::pipeline_stats* stats);
 
     /// Draws one gathered individual caster into the views of @p view_mask.
     void submit_individual_caster(const individual_caster& caster,
                                   uint8_t view_mask,
                                   const map_views& views,
-                                  bool writes_color,
                                   ::unravel::rendering::pipeline_stats* stats);
 
     /// The baked animation program of this map's depth and packing is usable on the device.

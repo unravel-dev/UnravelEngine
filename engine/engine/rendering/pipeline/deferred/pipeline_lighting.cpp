@@ -10,7 +10,7 @@ namespace ANONYMOUS
 {
 using namespace rendering::deferred_detail;
 
-/// First sampler stage of the shadow maps' depth attachments in the light programs (s_shadowDepth0).
+/// First sampler stage of the shadow maps' comparison samplers in the light programs (s_shadowDepth0).
 constexpr uint8_t light_shadow_compare_stage = 12;
 /// First sampler stage of the shadow maps in the light programs (s_shadowMap0).
 constexpr uint8_t light_shadow_map_stage = 7;
@@ -171,7 +171,7 @@ auto has_room_for_probe_face() -> bool
 auto deferred::get_light_program(const light& l) const -> const color_lighting&
 {
     const auto type = uint8_t(l.type);
-    const auto depth = uint8_t(l.shadow_params.depth);
+    const auto depth = uint8_t(l.get_shadow_map_depth());
     const auto impl = uint8_t(l.shadow_params.type);
     const hpp::optional<size_t> tent_slot =
         l.shadow_params.type == sm_impl::pcf ? ANONYMOUS::get_pcf_tent_slot(l) : hpp::optional<size_t>{};
@@ -1512,7 +1512,6 @@ auto find_fog_sun(scene& scn,
     sun.illuminance = picked->component->get_linear_color() * (light.intensity * light.volumetric_intensity);
     sun.shadow = use_shadow_maps ? picked->find_cascades() : nullptr;
     sun.shadow_cascades = sun.shadow != nullptr ? std::uint32_t(light.directional_shadow_params.num_splits) : 0u;
-    sun.shadow_depth_offset = light.shadow_params.depth == sm_depth::linear ? 0.5f : 0.0f;
     sun.shadow_strength = light.shadow_params.strength;
     // The terrains' map, as the sun's direct light reads it: beside its cascades.
     sun.terrain_shadow = picked->component->find_shadow_map() != nullptr ? terrain_shadow : nullptr;

@@ -31,7 +31,7 @@ uniform vec4 u_shadowBiasParams;
 SAMPLER2D(s_particle_irradiance, 12);
 /// xyz: the direction the sun's light travels; w: its shadow cascades (0 = no shadow).
 uniform vec4 u_particle_sun_direction;
-/// rgb: the sun's irradiance (linear, lux, pre-exposed); w: the stored depth offset of linear shadow maps.
+/// rgb: the sun's irradiance (linear, lux, pre-exposed).
 uniform vec4 u_particle_sun_color;
 /// x: local lights; y: the view's pre-exposure (the SH is absolute); z: the share of its light the sun's shadows take
 /// away.
@@ -74,8 +74,8 @@ float particle_cascade_visibility(sampler2D shadow_map, mat4 shadow_matrix, vec3
 {
 	vec4 coord = mul(shadow_matrix, vec4(position, 1.0));
 	vec2 uv = coord.xy / coord.w;
-	float depth = (coord.z + u_particle_sun_color.w) / coord.w;
-	if(any(lessThan(uv, vec2_splat(0.01))) || any(greaterThan(uv, vec2_splat(0.99))) || depth <= 0.0 || depth >= 1.0)
+	float depth = coord.z / coord.w;
+	if(any(lessThan(uv, vec2_splat(0.01))) || any(greaterThan(uv, vec2_splat(0.99))) || depth >= 1.0)
 	{
 		return -1.0;
 	}

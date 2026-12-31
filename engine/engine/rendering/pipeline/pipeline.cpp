@@ -137,7 +137,7 @@ struct particle_scene_lighting
     bgfx::TextureHandle irradiance = BGFX_INVALID_HANDLE;
     /// The direction the sun's light travels; w: its shadow cascades (0 = none read).
     math::vec4 sun_direction{0.0f, -1.0f, 0.0f, 0.0f};
-    /// The sun's irradiance (linear, lux, pre-exposed); w: the stored depth offset of linear shadow maps.
+    /// The sun's irradiance (linear, lux, pre-exposed).
     math::vec4 sun_color{0.0f};
     const shadow::shadowmap_generator* shadow = nullptr;
     float pre_exposure = 1.0f;
@@ -201,11 +201,10 @@ auto gather_particle_lighting(scene& scn,
     {
         const auto& light = sun->settings;
         lighting.shadow = use_shadow_maps ? sun->find_cascades() : nullptr;
-        const float stored_depth_offset = light.shadow_params.depth == sm_depth::linear ? 0.5f : 0.0f;
         const math::vec3 color = sun->component->get_linear_color() * light.intensity * pre_exposure;
         const float cascades = lighting.shadow != nullptr ? float(light.directional_shadow_params.num_splits) : 0.0f;
         lighting.sun_direction = math::vec4(sun->frame.z_unit_axis(), cascades);
-        lighting.sun_color = math::vec4(color, stored_depth_offset);
+        lighting.sun_color = math::vec4(color, 0.0f);
     }
     scn.registry->view<transform_component, light_component, active_component>().each(
         [&](auto e, auto&& transform_comp, auto&& light_comp, auto&& active)
@@ -2318,7 +2317,7 @@ void pipeline::bind_forward_light_shadow_atlas()
 {
     const auto& pick = forward_light_pick_;
     // A stand-in keeps the sampler bound while no light of the draw has a map: every record then says unshadowed.
-    const auto atlas = shadow::shadow_atlas::get().get_color_texture();
+    const auto atlas = shadow::shadow_atlas::get().get_depth_texture();
     if(pick.has_shadow && bgfx::isValid(atlas))
     {
         bgfx::setTexture(k_forward_light_shadow_stage,

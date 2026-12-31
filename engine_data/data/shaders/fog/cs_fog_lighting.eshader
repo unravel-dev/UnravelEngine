@@ -72,8 +72,7 @@ uniform vec4 u_fog_jitter;
 uniform mat4 u_fog_prev_view_proj;
 /// xyz = camera position - last frame's camera position, w unused.
 uniform vec4 u_fog_prev_offset;
-/// x = the sun's shadow cascades (0 = unshadowed), y = depth a linear-depth cascade stores beyond its receiver, z = the
-/// share of its light the sun's shadows take away.
+/// x = the sun's shadow cascades (0 = unshadowed), y = the share of its light the sun's shadows take away.
 uniform vec4 u_fog_shadow;
 /// x = the GI's diffuse intensity, by which the GI fog volume lights the froxels; y = how much of the sky's light the
 /// GI fog volume's replaces, 0 where it was not traced.
@@ -99,8 +98,8 @@ vec2 fog_cascade_visibility(sampler2D shadow_map, mat4 shadow_matrix, vec3 posit
 {
 	vec4 coord = mul(shadow_matrix, vec4(position, 1.0));
 	vec2 uv = coord.xy / coord.w;
-	float depth = (coord.z + u_fog_shadow.y) / coord.w;
-	if(any(lessThan(uv, vec2_splat(0.0))) || any(greaterThan(uv, vec2_splat(1.0))) || depth <= 0.0 || depth >= 1.0)
+	float depth = coord.z / coord.w;
+	if(any(lessThan(uv, vec2_splat(0.0))) || any(greaterThan(uv, vec2_splat(1.0))) || depth >= 1.0)
 	{
 		return vec2(-1.0, depth);
 	}
@@ -236,7 +235,7 @@ float fog_light_shadow_tap(int record, vec4 params, vec3 position, vec3 light_of
 	{
 		return 1.0;
 	}
-	float receiver = params.y > 0.5 ? coord.z + 0.5 : coord.z / coord.w;
+	float receiver = params.y > 0.5 ? coord.z : coord.z / coord.w;
 	vec4 rect = b_fog_light_shadows[record];
 	vec2 atlas_uv = rect.xy + clamp(uv, vec2_splat(params.z), vec2_splat(1.0 - params.z)) * rect.zw;
 	return step(receiver, texture2DLod(s_fog_shadow_atlas, atlas_uv, 0.0).x);
@@ -330,7 +329,7 @@ vec4 fog_light_froxel(vec3 offset, vec3 coord, uint lights, float bias_squared)
 	vec3 view_direction = offset / max(length(offset), 1e-6);
 	vec3 position = u_fog_camera.xyz + offset;
 	vec3 sun_direction = u_fog_sun_direction.xyz;
-	float sun_shadow = mix(1.0, fog_sun_visibility(position, sun_direction), u_fog_shadow.z);
+	float sun_shadow = mix(1.0, fog_sun_visibility(position, sun_direction), u_fog_shadow.y);
 	float sun_visibility = sun_shadow * CloudShadow(position, sun_direction);
 	float sun_phase = fog_phase_hg(dot(view_direction, sun_direction), u_fog_range.w);
 	// An if, not ?: (fxc evaluates both sides of one).

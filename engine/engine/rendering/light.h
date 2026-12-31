@@ -31,11 +31,13 @@ enum class sm_depth : uint8_t
 };
 
 /**
- * @brief Enum representing the packing method for depth in shadow mapping.
+ * @brief What a shadow map holds of its casters.
  */
 enum class pack_depth : uint8_t
 {
-    rgba = 0,
+    /// Their depth.
+    depth = 0,
+    /// The moments of a variance shadow map.
     vsm = 1,
 
     count
@@ -54,6 +56,13 @@ enum class sm_impl : uint8_t
 
     count,
 };
+
+/// Whether the maps of @p impl are colors that the lighting interpolates. Those of the others are a depth alone, which it
+/// compares.
+constexpr auto has_filtered_maps(sm_impl impl) -> bool
+{
+    return impl == sm_impl::vsm || impl == sm_impl::esm;
+}
 
 /**
  * @brief Enum representing the resolution of shadow maps.
@@ -262,6 +271,15 @@ struct light
      *         light's sphere off its cone.
      */
     auto compute_world_bounds_sphere(const math::vec3& position, const math::vec3& direction) const -> math::bsphere;
+
+    /**
+     * @brief The depth its shadow maps store: shadowmap_params::depth for a spot or point light. A directional light's
+     * projection gives linear depth by itself.
+     */
+    auto get_shadow_map_depth() const -> sm_depth
+    {
+        return type == light_type::directional ? sm_depth::invz : shadow_params.depth;
+    }
 
     /**
      * @brief The emitting tube's segment: its direction scaled by source_length.

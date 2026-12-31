@@ -42,9 +42,11 @@ namespace shadow
 namespace
 {
 
-/// What every caster draws with, but for the sides it culls (apply_shadow_cull).
-constexpr uint64_t SHADOW_CASTER_STATE =
-    BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_MSAA;
+/// ESM's depth multiplier is set as for a map that holds depths from 0.5 to 1; the maps hold them from 0 to 1.
+constexpr float ESM_DEPTH_MULTIPLIER_SCALE = 0.5f;
+
+/// What every caster draws with, but for the sides it culls (apply_shadow_cull) and the color of a map that has one.
+constexpr uint64_t SHADOW_CASTER_STATE = BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_MSAA;
 
 /// Draws where the stencil mask of a stencil-packed point light (submit_stencil_mask) holds the reference it is
 /// combined with: 1 for the faces that lie across the map, 0 for the ones that lie along it.
@@ -90,8 +92,8 @@ auto get_map_size(sm_resolution t) -> uint16_t
 /// kinds spread over the whole range.
 auto get_preview_power(const light& l) -> float
 {
-    const bool is_perspective_depth = l.type != light_type::directional && l.shadow_params.depth == sm_depth::invz;
-    return is_perspective_depth ? 10.0f : 1.0f;
+    const bool is_perspective_depth = l.type != light_type::directional && l.get_shadow_map_depth() == sm_depth::invz;
+    return is_perspective_depth ? 5.0f : 1.0f;
 }
 
 void mtxYawPitchRoll(float* _result, float _yaw, float _pitch, float _roll)
@@ -215,38 +217,22 @@ void set_quad_view(bgfx::ViewId view, uint16_t x, uint16_t y, uint16_t size, bgf
     bgfx::setViewFrameBuffer(view, target);
 }
 
-/// Writes the matrix from clip space to the uv and the stored depth of a view placed at @p placement into @p result.
-void make_map_bias(float (&result)[16], bool is_linear_depth, const map_placement& placement = {})
+/// Writes the matrix from clip space to the uv of a view placed at @p placement into @p result. The depth stays what the map
+/// holds: a cascade's runs from 0 at its light-side plane to 1 at the far one.
+void make_map_bias(float (&result)[16], const map_placement& placement = {})
 {
     bx::mtxIdentity(result);
     result[0] = 0.5f * placement.size[0];
     // The texture's v runs down the light view's up axis.
     result[5] = -0.5f * placement.size[1];
-    result[10] = 0.5f;
     result[12] = placement.center[0];
     result[13] = placement.center[1];
-    // A directional light's cascade depth runs from 0.5 at its light-side plane to 1 at the far one (a linear map's
-    // with the 0.5 the lighting adds): the lighting measures from it how far toward the sun the cascade holds casters,
-    // and leaves ground past that to the terrains' sun shadow map (fs_pbr_lighting.sh).
-    result[14] = is_linear_depth ? 0.0f : 0.5f;
 }
 
 /// Width over height of a view @p fov_x by @p fov_y degrees wide.
 auto get_view_aspect(float fov_x, float fov_y) -> float
 {
     return bx::tan(bx::toRad(fov_x * 0.5f)) / bx::tan(bx::toRad(fov_y * 0.5f));
-}
-
-/// A map of its own for a light, @p size texels wide: what its views store, and their depth.
-auto create_map_target(uint16_t size, bgfx::TextureFormat::Enum color_format) -> bgfx::FrameBufferHandle
-{
-    const bgfx::TextureHandle color = bgfx::createTexture2D(size, size, false, 1, color_format, BGFX_TEXTURE_RT);
-    const bgfx::TextureHandle depth =
-        bgfx::createTexture2D(size, size, false, 1, bgfx::TextureFormat::D24S8, BGFX_TEXTURE_RT);
-    bgfx::Attachment attachments[2];
-    attachments[0].init(color, bgfx::Access::Write, 0, 1, 0, BGFX_ATTACHMENT_AUTO_GEN_MIPS);
-    attachments[1].init(depth, bgfx::Access::Write, 0, 1, 0, BGFX_ATTACHMENT_NONE);
-    return bgfx::createFrameBuffer(BX_COUNTOF(attachments), attachments, true);
 }
 
 /// Mixes @p value into a cached-map key (shadow map caching).
@@ -386,14 +372,19 @@ auto shadowmap_generator::has_cascades() const -> bool
 
 auto shadowmap_generator::get_packing() const -> pack_depth
 {
-    return settings_.impl == sm_impl::vsm ? pack_depth::vsm : pack_depth::rgba;
+    return settings_.impl == sm_impl::vsm ? pack_depth::vsm : pack_depth::depth;
+}
+
+auto shadowmap_generator::has_color_maps() const -> bool
+{
+    return has_filtered_maps(settings_.impl);
 }
 
 auto shadowmap_generator::get_rt_texture(uint8_t split) const -> bgfx::TextureHandle
 {
     if(uses_atlas_)
     {
-        return split == 0 && atlas_tile_ ? shadow_atlas::get().get_color_texture() : bgfx::TextureHandle{bgfx::kInvalidHandle};
+        return split == 0 && atlas_tile_ ? shadow_atlas::get().get_depth_texture() : bgfx::TextureHandle{bgfx::kInvalidHandle};
     }
     if(!bgfx::isValid(rt_shadow_map_[split]))
     {
@@ -468,27 +459,27 @@ void shadowmap_generator::submit_uniforms(uint8_t stage, uint8_t compare_stage, 
     submit_values(view_origin);
 
     const auto& uniforms = resources_->get_uniforms();
-    // Depth maps hold raw float depth: point sampling (interpolated depth is neither of the
-    // two surfaces it lies between) and clamped edges. Blurred VSM / ESM maps interpolate.
-    const bool filtered_map = settings_.impl == sm_impl::vsm || settings_.impl == sm_impl::esm;
-    const uint32_t sampler_flags = (filtered_map ? 0u : uint32_t(BGFX_SAMPLER_POINT)) | BGFX_SAMPLER_UVW_CLAMP;
+    // Depth is point sampled (interpolated, it is neither of the two surfaces it lies between), with clamped edges. VSM and
+    // ESM maps interpolate.
+    const uint32_t sampler_flags = (has_color_maps() ? 0u : uint32_t(BGFX_SAMPLER_POINT)) | BGFX_SAMPLER_UVW_CLAMP;
     // Bilinear comparison: each fetch filters the results of the 2x2 texels around it.
     constexpr uint32_t compare_flags = BGFX_SAMPLER_COMPARE_LEQUAL | BGFX_SAMPLER_MIP_POINT | BGFX_SAMPLER_UVW_CLAMP;
+    const bool compares = compare_stage != no_compare_stage && settings_.impl == sm_impl::pcf;
+    const auto bind_map = [&](uint8_t index, bgfx::TextureHandle map)
+    {
+        bgfx::setTexture(stage + index, uniforms.s_shadow_maps[index]->native_handle(), map, sampler_flags);
+        if(compares)
+        {
+            bgfx::setTexture(compare_stage + index, uniforms.s_shadow_depths[index]->native_handle(), map, compare_flags);
+        }
+    };
     if(uses_atlas_)
     {
         if(!atlas_tile_)
         {
             return;
         }
-        const auto& atlas = shadow_atlas::get();
-        bgfx::setTexture(stage, uniforms.s_shadow_maps[0]->native_handle(), atlas.get_color_texture(), sampler_flags);
-        if(compare_stage != no_compare_stage)
-        {
-            bgfx::setTexture(compare_stage,
-                             uniforms.s_shadow_depths[0]->native_handle(),
-                             atlas.get_depth_texture(),
-                             compare_flags);
-        }
+        bind_map(0, shadow_atlas::get().get_depth_texture());
         gfx::set_uniform(uniforms.u_shadow_atlas_rect, atlas_rect_);
         return;
     }
@@ -499,28 +490,9 @@ void shadowmap_generator::submit_uniforms(uint8_t stage, uint8_t compare_stage, 
     {
         return;
     }
-    const auto get_map_target = [this](uint8_t index)
-    {
-        return bgfx::isValid(rt_shadow_map_[index]) ? rt_shadow_map_[index] : rt_shadow_map_[0];
-    };
     for(uint8_t ii = 0; ii < ShadowMapRenderTargets::Count; ++ii)
     {
-        bgfx::setTexture(stage + ii,
-                         uniforms.s_shadow_maps[ii]->native_handle(),
-                         bgfx::getTexture(get_map_target(ii)),
-                         sampler_flags);
-    }
-    if(filtered_map || compare_stage == no_compare_stage)
-    {
-        return;
-    }
-    constexpr uint8_t depth_attachment = 1;
-    for(uint8_t ii = 0; ii < ShadowMapRenderTargets::Count; ++ii)
-    {
-        bgfx::setTexture(compare_stage + ii,
-                         uniforms.s_shadow_depths[ii]->native_handle(),
-                         bgfx::getTexture(get_map_target(ii), depth_attachment),
-                         compare_flags);
+        bind_map(ii, bgfx::getTexture(bgfx::isValid(rt_shadow_map_[ii]) ? rt_shadow_map_[ii] : rt_shadow_map_[0]));
     }
 }
 
@@ -547,9 +519,7 @@ auto shadowmap_generator::needs_clear() const -> bool
 auto shadowmap_generator::uses_shadow_atlas(const light& l) -> bool
 {
     const bool is_local = l.type == light_type::spot || l.type == light_type::point;
-    const bool compares_depth = l.shadow_params.type == sm_impl::hard || l.shadow_params.type == sm_impl::pcf ||
-                                l.shadow_params.type == sm_impl::pcss;
-    return l.casts_shadows && is_local && compares_depth;
+    return l.casts_shadows && is_local && !has_filtered_maps(l.shadow_params.type);
 }
 
 auto shadowmap_generator::make_atlas_request(const light& l, float importance) const -> shadow_atlas_request
@@ -628,7 +598,7 @@ void shadowmap_generator::read_light(const light& l)
     const auto& params = l.shadow_params;
     settings_.type = l.type;
     settings_.impl = params.type;
-    settings_.depth = params.depth;
+    settings_.depth = l.get_shadow_map_depth();
     settings_.is_blurred = false;
 
     values_.strength = params.strength;
@@ -666,9 +636,6 @@ void shadowmap_generator::read_light(const light& l)
     };
     switch(params.type)
     {
-        case sm_impl::pcf:
-            set_filter(params.pcf.x_offset, params.pcf.y_offset);
-            break;
         case sm_impl::pcss:
             set_filter(params.pcss.penumbra_x_offset, params.pcss.penumbra_y_offset);
             break;
@@ -684,10 +651,11 @@ void shadowmap_generator::read_light(const light& l)
             set_filter(params.esm.blur_x_offset,
                        params.esm.blur_y_offset,
                        params.esm.hardness,
-                       params.esm.depth_multiplier);
+                       params.esm.depth_multiplier * ESM_DEPTH_MULTIPLIER_SCALE);
             break;
         default:
-            set_filter(1.0f, 1.0f);
+            // Nothing: the programs of a PCF map have its reach (get_pcf_kernel).
+            set_filter(0.0f, 0.0f);
             break;
     }
 }
@@ -736,10 +704,11 @@ void shadowmap_generator::place_maps(const light& l, const shadow_map_settings& 
         shadow_atlas::get().release(get_atlas_owner());
         atlas_tile_.reset();
     }
-    // A light that starts to blur its map needs a target for it.
-    const bool needs_blur_target = settings_.is_blurred && !bgfx::isValid(rt_blur_);
-    const bool are_maps_kept = !was_in_atlas && !needs_blur_target && current_shadow_map_size_ == size &&
+    // Only a light that blurs its maps has a target for it.
+    const bool is_blur_target_right = settings_.is_blurred == bgfx::isValid(rt_blur_);
+    const bool are_maps_kept = !was_in_atlas && is_blur_target_right && current_shadow_map_size_ == size &&
                                last_settings.impl == settings_.impl && last_settings.type == settings_.type &&
+                               last_settings.is_stencil_packed == settings_.is_stencil_packed &&
                                last_settings.cascade_count == settings_.cascade_count;
     if(!are_maps_kept)
     {
@@ -754,12 +723,26 @@ void shadowmap_generator::create_own_maps(uint16_t size)
     needs_clear_ = true;
     current_shadow_map_size_ = size;
 
-    // Float depth (moments for VSM): a packed UNORM8 depth decodes with an error of metres on a deep directional map.
+    if(!has_color_maps())
+    {
+        for(uint8_t ii = 0; ii < get_map_count(); ++ii)
+        {
+            rt_shadow_map_[ii] = create_shadow_depth_target(size, uses_stencil_mask(), "Shadow Map");
+        }
+        return;
+    }
+    // Float color: a packed UNORM8 depth decodes with an error of metres on a deep directional map. The depth beside it only
+    // sorts a map's casters while they are drawn, so the maps share one.
     const auto color_format =
         get_packing() == pack_depth::vsm ? bgfx::TextureFormat::RG32F : bgfx::TextureFormat::R32F;
+    const auto depth_format = uses_stencil_mask() ? bgfx::TextureFormat::D24S8 : bgfx::TextureFormat::D32F;
+    const bgfx::TextureHandle depth =
+        bgfx::createTexture2D(size, size, false, 1, depth_format, BGFX_TEXTURE_RT_WRITE_ONLY);
     for(uint8_t ii = 0; ii < get_map_count(); ++ii)
     {
-        rt_shadow_map_[ii] = create_map_target(size, color_format);
+        const bgfx::TextureHandle textures[] = {
+            bgfx::createTexture2D(size, size, false, 1, color_format, BGFX_TEXTURE_RT), depth};
+        rt_shadow_map_[ii] = bgfx::createFrameBuffer(uint8_t(std::size(textures)), textures, true);
     }
     if(settings_.is_blurred)
     {
@@ -817,7 +800,7 @@ void shadowmap_generator::fit_spot_map(const light& l)
     light_frustums_[0].update(get_absolute_view(0), math::make_mat4(projection.cull_proj));
 
     float bias[16];
-    make_map_bias(bias, has_linear_depth());
+    make_map_bias(bias);
     float clip_to_map[16];
     bx::mtxMul(clip_to_map, light_proj_[ProjType::Horizontal], bias);
     bx::mtxMul(light_mtx_, light_view_[0], clip_to_map);
@@ -859,7 +842,7 @@ void shadowmap_generator::fit_point_map(const light& l)
         light_frustums_[face].update(get_absolute_view(face), math::make_mat4(projections[projection].cull_proj));
 
         float bias[16];
-        make_map_bias(bias, has_linear_depth(), placements[face]);
+        make_map_bias(bias, placements[face]);
         float view_proj[16];
         bx::mtxMul(view_proj, light_view_[face], light_proj_[projection]);
         bx::mtxMul(shadow_map_mtx_[face], view_proj, bias);
@@ -935,7 +918,7 @@ void shadowmap_generator::fit_cascades(const light& l, const camera& cam)
     };
     const math::mat4 absolute_view = get_absolute_view(0);
     float bias[16];
-    make_map_bias(bias, has_linear_depth());
+    make_map_bias(bias);
     for(uint32_t ii = 0; ii < placement.count; ++ii)
     {
         const cascade_crop& crop = placement.crops[ii];
@@ -963,9 +946,9 @@ void shadowmap_generator::fit_cascades(const light& l, const camera& cam)
 
 void shadowmap_generator::update_bias_values()
 {
-    // Stored depth = 0.5 * z_ndc + a constant (make_map_bias), z_ndc = proj[10] * z + proj[14] for ortho and linear
-    // maps and proj[10] + proj[14] / z for perspective 1/z maps; the crop matrices of the cascades do not touch z. The
-    // shader turns a world-space bias into stored depth with these derivatives.
+    // A map's depth is proj[10] * z + proj[14] for ortho and linear maps and proj[10] + proj[14] / z for perspective 1/z
+    // maps; the crop matrices of the cascades do not touch z. The shader turns a world-space bias into the map's depth with
+    // these derivatives.
     float* params = values_.bias_params;
     params[1] = params[2] = params[3] = 0.0f;
     std::fill(std::begin(values_.axis_u), std::end(values_.axis_u), 0.0f);
@@ -981,14 +964,14 @@ void shadowmap_generator::update_bias_values()
     };
     if(has_cascades())
     {
-        params[1] = 0.5f * light_proj_[0][10];
+        params[1] = light_proj_[0][10];
         set_axes(light_view_[0]);
         return;
     }
     const float map_size = float(current_shadow_map_size_);
     const float* proj = light_proj_[ProjType::Horizontal];
-    params[1] = 0.5f * proj[10];
-    params[2] = -0.5f * proj[14];
+    params[1] = proj[10];
+    params[2] = -proj[14];
     params[3] = params[2];
     // Map extent per unit distance along the light axis: 2 z / proj[0] wide, 2 z / proj[5] tall.
     float* persp = values_.persp_texel_params;
@@ -1006,7 +989,7 @@ void shadowmap_generator::update_bias_values()
     persp[0] = persp[2] / (map_size * 0.5f);
     if(settings_.is_stencil_packed)
     {
-        params[3] = -0.5f * light_proj_[ProjType::Vertical][14];
+        params[3] = -light_proj_[ProjType::Vertical][14];
     }
 }
 
@@ -1094,16 +1077,15 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
     {
         // The restore writes every texel of the tile: only the stencil the mask starts from is cleared.
         const uint16_t restored_flags = uses_stencil_mask() ? BGFX_CLEAR_STENCIL : BGFX_CLEAR_NONE;
-        const uint16_t all_flags = BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL;
         begin_local_light_map(views,
                               uses_atlas_ ? shadow_atlas::get().get_frame_buffer() : rt_shadow_map_[0],
-                              uses_static_copy ? restored_flags : all_flags);
+                              uses_static_copy ? restored_flags : get_map_clear_flags());
         if(uses_static_copy)
         {
             submit_static_copy_restore(*views.ahead);
         }
     }
-    submit_shadow_casters(render_views, views, collection, true, stats);
+    submit_shadow_casters(render_views, views, collection, stats);
     // A restored map holds its static copy's casters.
     needs_clear_ = collection.anything_collected || uses_static_copy;
     keep_view_keys(render_views, view_keys);
@@ -1182,7 +1164,7 @@ void shadowmap_generator::begin_cascades(const map_views& views, uint8_t render_
         gfx::set_view_dither_origin(view, dither_origin);
         bgfx::setViewFrameBuffer(view, rt_shadow_map_[ii]);
         bgfx::setViewClear(view,
-                           BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH,
+                           get_map_clear_flags(),
                            SHADOW_CLEAR_COLOR,
                            SHADOW_CLEAR_DEPTH,
                            SHADOW_CLEAR_STENCIL);
@@ -1765,8 +1747,7 @@ auto shadowmap_generator::select_views_to_render(const shadow_collection& collec
 
 auto shadowmap_generator::can_use_static_copy(const shadow_collection& collection) const -> bool
 {
-    // The restore rebuilds the atlas colour from the device depth, which only the projected depth (InvZ) stores as is.
-    return is_map_caching_enabled() && uses_atlas_ && !has_linear_depth() && collection.has_movers &&
+    return is_map_caching_enabled() && uses_atlas_ && collection.has_movers &&
            collection.static_caster_count >= STATIC_COPY_MIN_CASTERS;
 }
 
@@ -1784,14 +1765,13 @@ void shadowmap_generator::refresh_static_copy(const shadow_map_models_t& models,
         return;
     }
 
-    // Depth and stencil only: the copy has no colour.
     const gfx::render_pass::scope scope("Shadowmap Static Copy");
     const uint8_t all_views = uint8_t((1u << get_view_count()) - 1u);
     const map_views views = take_map_views(all_views, false);
-    begin_local_light_map(views, target, BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL);
+    begin_local_light_map(views, target, get_map_clear_flags());
 
     collect_shadow_casters(models, records, cam, caster_filter::static_only, collection);
-    submit_shadow_casters(all_views, views, collection, false, stats);
+    submit_shadow_casters(all_views, views, collection, stats);
 
     static_copy_key_ = collection.static_key;
     static_copy_generation_ = generation;
@@ -1872,15 +1852,11 @@ void shadowmap_generator::submit_stencil_mask(bgfx::ViewId view) const
 
 void shadowmap_generator::submit_static_copy_restore(bgfx::ViewId view) const
 {
-    // The atlas colour stores ndc z * 0.5 + 0.5 and the device depth is ndc z (clip depth runs 0..1 on every
-    // backend): the restore writes colour * 2 - 1 as depth.
-    const auto& uniforms = resources_->get_uniforms();
-    gfx::set_uniform(uniforms.u_restore_params, math::vec4(0.5f, 0.5f, 0.0f, 0.0f));
     bgfx::setTexture(0,
-                     uniforms.s_static_depth->native_handle(),
+                     resources_->get_uniforms().s_static_depth->native_handle(),
                      shadow_atlas::get().get_static_depth_texture(),
                      BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
-    bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_ALWAYS);
+    bgfx::setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_ALWAYS);
     set_screen_triangle();
     auto& program = *resources_->get_programs().restore;
     program.begin();
@@ -1888,11 +1864,16 @@ void shadowmap_generator::submit_static_copy_restore(bgfx::ViewId view) const
     program.end();
 }
 
-auto shadowmap_generator::get_caster_state(uint8_t view, bool writes_color) const -> caster_render_state
+auto shadowmap_generator::get_map_clear_flags() const -> uint16_t
+{
+    return uint16_t(BGFX_CLEAR_DEPTH | (has_color_maps() ? BGFX_CLEAR_COLOR : BGFX_CLEAR_NONE) |
+                    (uses_stencil_mask() ? BGFX_CLEAR_STENCIL : BGFX_CLEAR_NONE));
+}
+
+auto shadowmap_generator::get_caster_state(uint8_t view) const -> caster_render_state
 {
     caster_render_state result;
-    result.state = writes_color ? SHADOW_CASTER_STATE
-                                : SHADOW_CASTER_STATE & ~(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+    result.state = SHADOW_CASTER_STATE | (has_color_maps() ? BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A : 0u);
     if(uses_stencil_mask())
     {
         const uint32_t reference = get_projection(view) == ProjType::Horizontal ? 1u : 0u;
@@ -1904,7 +1885,6 @@ auto shadowmap_generator::get_caster_state(uint8_t view, bool writes_color) cons
 void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
                                                 const map_views& views,
                                                 const shadow_collection& collection,
-                                                bool writes_color,
                                                 ::unravel::rendering::pipeline_stats* stats)
 {
     if(stats != nullptr)
@@ -1917,7 +1897,7 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
         const uint8_t caster_views = caster.view_mask & view_mask;
         if(caster_views != 0u)
         {
-            submit_individual_caster(caster, caster_views, views, writes_color, stats);
+            submit_individual_caster(caster, caster_views, views, stats);
         }
     }
     missed_geometry_views_ = 0;
@@ -1932,7 +1912,7 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
                                        drawn_faces,
                                        views.maps[ii],
                                        ii,
-                                       get_caster_state(ii, writes_color),
+                                       get_caster_state(ii),
                                        stats))
             {
                 missed_geometry_views_ |= uint8_t(1u << ii);
@@ -1953,7 +1933,7 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
             continue;
         }
         const bgfx::ViewId view_id = views.maps[ii];
-        const caster_render_state render_state = get_caster_state(ii, writes_color);
+        const caster_render_state render_state = get_caster_state(ii);
         if(collection.has_static_batches)
         {
             submit_batched_shadow_geometry_cascade(casters.batches[ii], view_id, render_state, false, nullptr, stats);
@@ -2047,7 +2027,6 @@ auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
 void shadowmap_generator::submit_individual_caster(const individual_caster& caster,
                                                    uint8_t view_mask,
                                                    const map_views& views,
-                                                   bool writes_color,
                                                    ::unravel::rendering::pipeline_stats* stats)
 {
     const auto& entity = caster.element->entity;
@@ -2069,7 +2048,7 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
         }
 
         const bgfx::ViewId view_id = views.maps[ii];
-        const caster_render_state render_state = get_caster_state(ii, writes_color);
+        const caster_render_state render_state = get_caster_state(ii);
 
         // One draw per submesh: the models the batches do not take (skinned without skinned batching, or with
         // batching off).

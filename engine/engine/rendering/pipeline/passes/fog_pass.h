@@ -144,8 +144,6 @@ public:
         const shadow::shadowmap_generator* shadow = nullptr;
         /// Cascades of @ref shadow.
         std::uint32_t shadow_cascades = 0;
-        /// Depth the cascades store at a receiver beyond its own (0.5 for linear-depth maps, see the lit particles).
-        float shadow_depth_offset = 0.0f;
         /// The share of its light the sun's shadows take away (light::shadowmap_params::strength).
         float shadow_strength = 1.0f;
         /// The terrains' sun shadow map the volumetric fog reads past what the cascades hold, and outside them; null

@@ -60,12 +60,11 @@ struct shadow_uniforms : uniforms_cache
     map_uniforms u_tetra_normals;
     /// The light's tile in atlas uv (common_shadow.sh shadowMapFetchUV).
     gfx::program::uniform_ptr u_shadow_atlas_rect;
-    /// The stored depth of each map, and its depth attachment read through a comparison sampler.
+    /// Each map, and the same read through a comparison sampler.
     map_uniforms s_shadow_maps;
     map_uniforms s_shadow_depths;
-    /// The static copy a map is restored from, and how its depth becomes the map's colour (fs_shadowmaps_restore).
+    /// The static copy a map is restored from (fs_shadowmaps_restore).
     gfx::program::uniform_ptr s_static_depth;
-    gfx::program::uniform_ptr u_restore_params;
 };
 
 /// The programs that draw the lights' shadow maps.

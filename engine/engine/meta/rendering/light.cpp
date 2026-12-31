@@ -630,8 +630,8 @@ REFLECT(light)
             entt::attribute{"name", "depth"},
             entt::attribute{"pretty_name", "Depth Encoding"},
             entt::attribute{"tooltip",
-                            "How the shadow map stores depth. Inverse is precise near the light, Linear is even "
-                            "over the whole reach."},
+                            "How the shadow map of a point or spot light stores depth. Inverse is precise near the "
+                            "light, Linear is even over the whole reach. A directional light's is always even."},
             entt::attribute{"group", "Advanced"},
             entt::attribute{"group_foldable", true},
             entt::attribute{"group_collapsed", true},

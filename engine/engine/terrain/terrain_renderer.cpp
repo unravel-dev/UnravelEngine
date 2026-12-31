@@ -619,7 +619,7 @@ void terrain_renderer::set_wanted(bool is_wanted)
             for(int vsm = 0; vsm < 2; ++vsm)
             {
                 shadow_programs_[linear][vsm] = std::make_unique<gpu_program>(vertex_shader_,
-                                                                              linear ? "shadow_linear" : "shadow",
+                                                                              linear ? "shadow_linear" : "position",
                                                                               shadow_fragment_,
                                                                               pack_variants[linear][vsm]);
             }

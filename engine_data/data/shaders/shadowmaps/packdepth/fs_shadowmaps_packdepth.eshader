@@ -1,14 +1,15 @@
 [variants]
+// default: the device depth, which a map without a color attachment holds by itself.
 default
+// linear: the light's linear depth, which takes the place of the device depth.
 linear             LINEAR
+// vsm: the moments of a variance shadow map.
 vsm                PACK_VSM
 vsm_linear         PACK_VSM LINEAR
 
 [inputs]
 #if LINEAR
 float v_depth
-#else
-vec4 v_position
 #endif
 
 [code]
@@ -24,7 +25,11 @@ void main()
 #if LINEAR
     float depth = v_depth;
 #else
-    float depth = v_position.z / v_position.w * 0.5 + 0.5;
+    float depth = gl_FragCoord.z;
+#endif
+#if LINEAR && !PACK_VSM
+    // Beside moments the device depth stays: all it does there is sort the casters, which it does as well.
+    gl_FragDepth = depth;
 #endif
 #if PACK_VSM
     float depthSq = depth * depth;
