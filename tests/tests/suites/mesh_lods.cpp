@@ -38,9 +38,11 @@
 #include "soup_distance.h"
 
 #include <engine/foliage/foliage_renderer.h>
+#include <engine/meta/rendering/mesh.hpp>
 #include <engine/meta/rendering/model.hpp>
 #include <engine/rendering/camera.h>
 #include <engine/rendering/lod_screen_sizes.h>
+#include <engine/rendering/lod_shape_error.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
@@ -53,6 +55,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <set>
 #include <random>
 #include <sstream>
 #include <string>
@@ -1030,13 +1033,12 @@ void test_model_takes_a_mesh_with_more_levels()
     check(get_level_at(drawn, 0.001f) == last_level, "its own mesh loaded again with levels draws them too");
 }
 
-/// A dense mesh of one submesh with the levels an import makes: a grid whose vertex at (across, down), both 0 to 1, has
-/// the position and the normal @p place gives. With @p is_round its last column is its first one again.
+/// A mesh of one submesh with the levels an import makes: a grid of @p rows by @p sides squares whose vertex at (across,
+/// down), both 0 to 1, has the position and the normal @p place gives. With @p is_round its last column is its first one
+/// again.
 template<typename Place>
-auto make_grid_load_data(bool is_round, const Place& place) -> mesh::load_data
+auto make_grid_load_data(bool is_round, const Place& place, uint32_t rows = 64, uint32_t sides = 128) -> mesh::load_data
 {
-    constexpr uint32_t rows = 64;
-    constexpr uint32_t sides = 128;
     const uint32_t columns = is_round ? sides : sides + 1;
     mesh::load_data data;
     data.vertex_format.begin(bgfx::RendererType::Noop)
@@ -1073,17 +1075,52 @@ auto make_grid_load_data(bool is_round, const Place& place) -> mesh::load_data
     return data;
 }
 
+/// The point of the sphere of the radius 1 at @p across of the way around and @p down of the way from pole to pole.
+auto get_sphere_point(float across, float down) -> math::vec3
+{
+    const float turn = across * math::two_pi<float>();
+    const float polar = down * math::pi<float>();
+    return {std::sin(polar) * std::cos(turn), std::cos(polar), std::sin(polar) * std::sin(turn)};
+}
+
+/// A flat square of side 1.
+auto make_flat_load_data(uint32_t rows = 64, uint32_t sides = 128) -> mesh::load_data
+{
+    const auto place = [](float across, float down) { return std::make_pair(math::vec3(across, 0.0f, down), math::vec3(0.0f, 1.0f, 0.0f)); };
+    return make_grid_load_data(false, place, rows, sides);
+}
+
 /// A dense sphere of the radius 1 around the origin, without a seam.
 auto make_dense_sphere_load_data() -> mesh::load_data
 {
     return make_grid_load_data(true,
                                [](float across, float down)
                                {
-                                   const float turn = across * math::two_pi<float>();
-                                   const float polar = down * math::pi<float>();
-                                   const math::vec3 out(std::sin(polar) * std::cos(turn), std::cos(polar), std::sin(polar) * std::sin(turn));
+                                   const math::vec3 out = get_sphere_point(across, down);
                                    return std::make_pair(out, out);
                                });
+}
+
+/// The position of every vertex of @p data.
+auto read_positions_of(const mesh::load_data& data) -> std::vector<math::vec3>
+{
+    std::vector<math::vec3> positions(data.vertex_count);
+    for(uint32_t vertex = 0; vertex < data.vertex_count; ++vertex)
+    {
+        positions[vertex] = read_tree_position(data, vertex);
+    }
+    return positions;
+}
+
+/// The corners of the full detail of @p data.
+auto get_full_detail(const mesh::load_data& data) -> std::vector<uint32_t>
+{
+    std::vector<uint32_t> corners;
+    for(const auto& face : data.triangle_data)
+    {
+        corners.insert(corners.end(), face.indices.begin(), face.indices.end());
+    }
+    return corners;
 }
 
 /// The point of the triangles of @p indices closest to the origin.
@@ -1105,33 +1142,126 @@ void test_levels_take_over_unseen()
 {
     auto sphere = make_dense_sphere_load_data();
     require(sphere.lods.size() > 1, "the sphere has levels");
-    std::vector<math::vec3> positions(sphere.vertex_count);
-    for(uint32_t vertex = 0; vertex < sphere.vertex_count; ++vertex)
-    {
-        positions[vertex] = read_tree_position(sphere, vertex);
-    }
-    std::vector<uint32_t> full_detail;
-    for(const auto& face : sphere.triangle_data)
-    {
-        full_detail.insert(full_detail.end(), face.indices.begin(), face.indices.end());
-    }
-    // How far each level lies from full detail where it cuts deepest into the sphere, in diameters.
+    const auto positions = read_positions_of(sphere);
+    const auto full_detail = get_full_detail(sphere);
+    // How far each level lies from full detail where it cuts deepest into the sphere, in diameters of the mesh's bounding
+    // sphere, which screen sizes measure too: the one around its box.
+    const float diameter = math::length(sphere.bbox.get_dimensions());
     std::vector<float> cuts{0.0f};
     for(const auto& lod : sphere.lods)
     {
-        cuts.push_back(0.5f * get_soup_distance(positions, full_detail, get_deepest_point(positions, lod.index_data)));
+        cuts.push_back(get_soup_distance(positions, full_detail, get_deepest_point(positions, lod.index_data)) / diameter);
     }
     const auto handle = test::publish_mesh("test/lod_sizes/sphere", std::move(sphere));
     const uint32_t lod_count = handle.get()->get_lod_count();
     const auto steps = resolve_lod_screen_sizes({}, {}, lod_count);
     const auto sizes = resolve_lod_screen_sizes({}, handle.get()->get_lod_unseen_sizes(), lod_count);
-    check(sizes[1] > 1.2f * steps[1], "a level that looks the same as full detail takes over well before its default size");
+    check(sizes[1] > 1.1f * steps[1], "a level that looks the same as full detail takes over before its default size");
     for(uint32_t level = 1; level < lod_count; ++level)
     {
         const std::string name = "level " + std::to_string(level);
         check(sizes[level] >= steps[level], name + " takes over no later than at its default size");
         const float pixels = get_error_pixels(cuts[level], sizes[level]);
         check(sizes[level] == steps[level] || pixels < 1.0f, name + " cuts " + std::to_string(pixels) + " pixels where it takes over");
+    }
+}
+
+/// A level of detail that draws the first @p face_count faces of @p data, which has one submesh.
+auto make_lod_of_first_faces(const mesh::load_data& data, uint32_t face_count) -> mesh::lod_load_data
+{
+    mesh::lod_load_data level;
+    level.index_data = get_full_detail(data);
+    level.index_data.resize(size_t(face_count) * 3);
+    level.face_count = face_count;
+    level.submeshes = data.submeshes;
+    level.submeshes.front().face_count = face_count;
+    return level;
+}
+
+/// How far each vertex of the triangles @p from, or with @p is_level the middle of each edge and triangle too, lies from the
+/// triangles @p to, the nearest first.
+auto get_sorted_distances(const std::vector<math::vec3>& positions, const std::vector<uint32_t>& from, const std::vector<uint32_t>& to, bool is_level)
+    -> std::vector<float>
+{
+    std::vector<float> distances;
+    for(const uint32_t vertex : std::set<uint32_t>(from.begin(), from.end()))
+    {
+        distances.push_back(get_soup_distance(positions, to, positions[vertex]));
+    }
+    for(size_t corner = 0; is_level && corner + 2 < from.size(); corner += 3)
+    {
+        const math::vec3& a = positions[from[corner]];
+        const math::vec3& b = positions[from[corner + 1]];
+        const math::vec3& c = positions[from[corner + 2]];
+        for(const auto& point : {(a + b) * 0.5f, (b + c) * 0.5f, (c + a) * 0.5f, (a + b + c) / 3.0f})
+        {
+            distances.push_back(get_soup_distance(positions, to, point));
+        }
+    }
+    std::sort(distances.begin(), distances.end());
+    return distances;
+}
+
+void test_shape_errors_are_real_distances()
+{
+    const auto place = [](float across, float down)
+    {
+        const math::vec3 out = get_sphere_point(across, down);
+        return std::make_pair(out * (1.0f + 0.1f * std::sin(7.0f * out.x) * std::sin(9.0f * out.y)), out);
+    };
+    const auto bumpy = make_grid_load_data(true, place, 16, 32);
+    require(bumpy.lods.size() > 1, "the bumpy ball has levels");
+    const auto positions = read_positions_of(bumpy);
+    const auto full_detail = get_full_detail(bumpy);
+    const float diameter = math::length(bumpy.bbox.get_dimensions());
+    for(size_t level = 0; level < bumpy.lods.size(); ++level)
+    {
+        const auto& lod = bumpy.lods[level];
+        const auto lost = get_sorted_distances(positions, full_detail, lod.index_data, false);
+        const auto added = get_sorted_distances(positions, lod.index_data, full_detail, true);
+        const auto get_common = [](const std::vector<float>& distances) { return distances[size_t(double(distances.size() - 1) * 0.99)]; };
+        const std::string name = "level " + std::to_string(level + 1);
+        check_near(lod.shape_error, std::max(lost.back(), added.back()) / diameter, 1e-5f, name + " knows how far it lies from full detail");
+        check_near(lod.common_shape_error,
+                   std::max(get_common(lost), get_common(added)) / diameter,
+                   1e-5f,
+                   name + " knows how far all but a hundredth of it does");
+    }
+}
+
+void test_shape_errors_see_lost_and_added_pieces()
+{
+    // A square of side 1 against its first half: the far edge lies half a side away.
+    const float half_away = 0.5f / std::sqrt(2.0f);
+    auto lost = make_flat_load_data(8, 8);
+    lost.lods = {make_lod_of_first_faces(lost, lost.triangle_count / 2)};
+    measure_lod_shape_errors(lost);
+    check_near(lost.lods[0].shape_error, half_away, 1e-5f, "a level that loses half of its mesh lies that far from it");
+    const auto handle = test::publish_mesh("test/lod_sizes/lost", std::move(lost));
+    check(resolve_lod_screen_sizes({}, handle.get()->get_lod_unseen_sizes(), 2) == resolve_lod_screen_sizes({}, {}, 2),
+          "it takes over at its default size");
+
+    auto added = make_flat_load_data(8, 8);
+    added.lods = {make_lod_of_first_faces(added, added.triangle_count)};
+    added.triangle_count /= 2;
+    added.triangle_data.resize(added.triangle_count);
+    added.submeshes.front().face_count = added.triangle_count;
+    measure_lod_shape_errors(added);
+    check_near(added.lods[0].shape_error, 0.5f / std::sqrt(1.25f), 1e-5f, "a level that covers more than its mesh lies that far from it");
+}
+
+void test_broken_positions_are_no_known_error()
+{
+    for(const float broken : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), 1e30f})
+    {
+        auto square = make_flat_load_data(8, 8);
+        square.lods = {make_lod_of_first_faces(square, square.triangle_count / 2)};
+        const size_t offset = square.vertex_format.getOffset(bgfx::Attrib::Position);
+        std::memcpy(square.vertex_data.data() + offset, &broken, sizeof(broken));
+        measure_lod_shape_errors(square);
+        const auto& lod = square.lods.front();
+        check(std::isinf(lod.shape_error) && std::isinf(lod.common_shape_error),
+              "a mesh with a vertex at " + std::to_string(broken) + " tells nothing of its levels");
     }
 }
 
@@ -1155,20 +1285,13 @@ void test_every_picker_takes_unseen_sizes()
     check(get_level_at(drawn, between) == 0 && get_next_level_at(drawn, between, 0) == 0, "a size of the model's own holds it back");
 }
 
-/// A dense flat mesh.
-auto make_flat_load_data() -> mesh::load_data
-{
-    return make_grid_load_data(false,
-                               [](float across, float down)
-                               {
-                                   return std::make_pair(math::vec3(across, 0.0f, down), math::vec3(0.0f, 1.0f, 0.0f));
-                               });
-}
-
 void test_bending_surfaces_keep_the_default_sizes()
 {
     auto skinned = make_flat_load_data();
     test::skin_to_bone(skinned, "root");
+    measure_lod_shape_errors(skinned);
+    check(std::isinf(skinned.lods.front().shape_error) && std::isinf(skinned.lods.front().common_shape_error),
+          "nothing measures a mesh that bends");
     const auto cape = test::publish_mesh("test/lod_sizes/cape", std::move(skinned));
     require(cape.get()->get_lod_count() > 1, "the skinned mesh has levels");
     check(cape.get()->get_lod_unseen_sizes() == lod_unseen_sizes{}, "a mesh its bones bend");
@@ -1217,18 +1340,34 @@ void test_unseen_sizes_of_flat_meshes_and_leaves()
 }
 
 /// Saves @p saved through the archives @p Out and @p In and gives what they load.
-template<typename Out, typename In>
-auto save_and_load_model(const model& saved, std::ios::openmode mode) -> model
+template<typename Out, typename In, typename T>
+auto save_and_load(const T& saved, std::ios::openmode mode) -> T
 {
     std::stringstream stream(std::ios::in | std::ios::out | mode);
     {
         Out ar(stream);
-        try_save(ar, ser20::make_nvp("model", saved));
+        try_save(ar, ser20::make_nvp("saved", saved));
     }
-    model loaded;
+    T loaded;
     In ar(stream);
-    check(try_load(ar, ser20::make_nvp("model", loaded)), "the model loads");
+    check(try_load(ar, ser20::make_nvp("saved", loaded)), "what was saved loads");
     return loaded;
+}
+
+void test_levels_save_their_shape_errors()
+{
+    auto saved = make_flat_load_data();
+    require(saved.lods.size() > 1, "the flat mesh has levels");
+    saved.lods[0].shape_error = 0.25f;
+    saved.lods[0].common_shape_error = 0.125f;
+    saved.lods[1].shape_error = std::numeric_limits<float>::infinity();
+    auto loaded = save_and_load<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(saved, std::ios::binary);
+    check(loaded.lods.size() == saved.lods.size() && loaded.lods[0].shape_error == 0.25f &&
+              loaded.lods[0].common_shape_error == 0.125f && std::isinf(loaded.lods[1].shape_error),
+          "a compiled mesh keeps how far its levels lie from full detail, and which nothing measured");
+    const auto handle = test::publish_mesh("test/lod_sizes/loaded", std::move(loaded));
+    const auto& sizes = handle.get()->get_lod_unseen_sizes();
+    check(sizes[1] > 0.0f && sizes[2] == 0.0f, "a level nothing measured takes over at its default size");
 }
 
 void test_model_saves_its_sizes()
@@ -1241,9 +1380,9 @@ void test_model_saves_its_sizes()
         return loaded.get_lod_screen_sizes() == saved.get_lod_screen_sizes() &&
                loaded.get_lod_selection_bias() == saved.get_lod_selection_bias();
     };
-    check(is_same(save_and_load_model<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(saved, {})),
+    check(is_same(save_and_load<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(saved, {})),
           "a scene file keeps the sizes");
-    check(is_same(save_and_load_model<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(saved, std::ios::binary)),
+    check(is_same(save_and_load<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(saved, std::ios::binary)),
           "a copy keeps the sizes");
     std::stringstream old_file(R"({"model": {"lod_selection_bias": 1.0}})");
     model loaded;
@@ -1259,6 +1398,10 @@ void run_mesh_lods_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_unseen_errors_give_larger_sizes());
     RUN_CASE(test_model_levels_follow_their_sizes());
     RUN_CASE(test_levels_take_over_unseen());
+    RUN_CASE(test_shape_errors_are_real_distances());
+    RUN_CASE(test_shape_errors_see_lost_and_added_pieces());
+    RUN_CASE(test_broken_positions_are_no_known_error());
+    RUN_CASE(test_levels_save_their_shape_errors());
     RUN_CASE(test_every_picker_takes_unseen_sizes());
     RUN_CASE(test_bending_surfaces_keep_the_default_sizes());
     RUN_CASE(test_unseen_sizes_of_flat_meshes_and_leaves());

@@ -5,6 +5,7 @@
 #include <engine/rendering/gi/mesh_sdf_source.h>
 #include "camera.h"
 #include "generator/generator.hpp"
+#include "lod_shape_error.h"
 #include "glm/gtc/epsilon.hpp"
 
 #include <graphics/index_buffer.h>
@@ -2708,7 +2709,8 @@ auto reduce_lod_cards(const lod_simplify_source& source,
     const auto kept = choose_kept_lod_pieces(pieces, target_faces);
     if(kept.size() < pieces.size())
     {
-        out_error = std::max(out_error, target_error);
+        // The simplifier knows nothing of the dropped pieces, nor of what the kept ones grow.
+        out_error = std::numeric_limits<float>::infinity();
     }
 
     float kept_area = 0.0f;
@@ -2945,6 +2947,16 @@ void add_lod_level_submesh(mesh::lod_load_data& level,
     level.face_count += range.face_count;
 }
 
+/// What turns the simplifier's error of @p submesh, a share of the longest side of its box, into a share of the diameter of
+/// its bounding sphere.
+auto get_lod_error_scale(const mesh::submesh& submesh) -> float
+{
+    const math::vec3 sides = submesh.bbox.is_populated() ? submesh.bbox.get_dimensions() : math::vec3(0.0f);
+    const float diameter = math::length(sides);
+    // A submesh without a box may be as long as its sphere is wide.
+    return diameter > 0.0f ? std::max({sides.x, sides.y, sides.z}) / diameter : 1.0f;
+}
+
 /// One level of @p build's mesh at @p target_faces faces and @p target_error: each submesh simplified on its own, and
 /// one that simplifies to nothing kept whole.
 auto build_lod_level(lod_build_context& build, size_t target_faces, float target_error) -> mesh::lod_load_data
@@ -2969,7 +2981,7 @@ auto build_lod_level(lod_build_context& build, size_t target_faces, float target
             continue;
         }
         add_lod_level_submesh(level, build, base, corners, true);
-        level.simplification_error = std::max(level.simplification_error, error);
+        level.simplification_error = std::max(level.simplification_error, error * get_lod_error_scale(base));
     }
     return level;
 }
@@ -3596,6 +3608,7 @@ auto mesh::generate_lods_for_load_data(load_data& data,
         data.lods.push_back(std::move(level));
     }
     append_lod_vertex_copies(data, copies);
+    measure_lod_shape_errors(data);
 
     APPLOG_INFO("Generated {} LOD levels\n", data.lods.size());
     return true;
@@ -3603,41 +3616,19 @@ auto mesh::generate_lods_for_load_data(load_data& data,
 
 namespace
 {
-/// How far a level lies from full detail at most, for each unit of its simplification error: that one is a mean over the
-/// faces around a vertex, and a curved surface is cut deepest between them.
-constexpr float LOD_LARGEST_ERROR_SHARE = 3.0f;
+/// How much the distance most of a level keeps from full detail weighs against its other errors. A surface that moved
+/// leans too, and light shows that from a third of the distance on; a few points that moved farther show no lit patch.
+constexpr float LOD_COMMON_SHAPE_ERROR_WEIGHT = 3.0f;
 
-/// What turns the simplification error of a level, a share of the longest side of a submesh's box, into the share of the
-/// diameter of the submesh's bounding sphere it lies from full detail at most: the largest of @p submeshes.
-auto get_lod_error_scale(const mesh::submesh_array_t& submeshes) -> float
+/// The screen size below which nobody sees that @p lod is not full detail (get_lod_unseen_sizes).
+auto get_lod_unseen_size(const mesh::lod_load_data& lod) -> float
 {
-    float largest = 0.0f;
-    for(const auto* submesh : submeshes)
-    {
-        const math::vec3 sides = submesh->bbox.is_populated() ? submesh->bbox.get_dimensions() : math::vec3(0.0f);
-        const float diameter = math::length(sides);
-        // A submesh without a box may be as long as its sphere is wide.
-        largest = std::max(largest, diameter > 0.0f ? std::max({sides.x, sides.y, sides.z}) / diameter : 1.0f);
-    }
-    return largest * LOD_LARGEST_ERROR_SHARE;
+    // The simplifier's error tells of the normals and the texture coordinates too, but is a mean, which misses how far the
+    // surface moved.
+    return get_unseen_error_screen_size(
+        std::max({lod.simplification_error, lod.shape_error, lod.common_shape_error * LOD_COMMON_SHAPE_ERROR_WEIGHT}));
 }
 } // namespace
-
-void mesh::update_lod_unseen_sizes()
-{
-    lod_unseen_sizes_ = {};
-    // The errors are measured at rest: they tell nothing of a surface that bones or morph targets bend.
-    if(skin_bind_data_.has_bones() || has_morph_targets())
-    {
-        return;
-    }
-    const float error_scale = get_lod_error_scale(mesh_submeshes_);
-    const size_t level_count = std::min(lods_.size() + 1, lod_unseen_sizes_.size());
-    for(size_t level = 1; level < level_count; ++level)
-    {
-        lod_unseen_sizes_[level] = get_unseen_error_screen_size(lods_[level - 1].simplification_error_ * error_scale);
-    }
-}
 
 auto mesh::restore_lods_from_load_data(const load_data& data) -> bool
 {
@@ -3660,6 +3651,8 @@ auto mesh::restore_lods_from_load_data(const load_data& data) -> bool
     }
     lods_.clear();
     lod_count_ = 1;
+
+    lod_unseen_sizes_ = {};
 
     // Restore each LOD level
     for(const auto& lod_data : data.lods)
@@ -3710,10 +3703,13 @@ auto mesh::restore_lods_from_load_data(const load_data& data) -> bool
 
         lods_.push_back(std::move(lod));
         lod_count_++;
+        if(lods_.size() < lod_unseen_sizes_.size())
+        {
+            lod_unseen_sizes_[lods_.size()] = get_lod_unseen_size(lod_data);
+        }
     }
 
     update_same_submeshes();
-    update_lod_unseen_sizes();
     return true;
 }
 

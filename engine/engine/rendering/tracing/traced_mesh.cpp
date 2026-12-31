@@ -3,6 +3,7 @@
 #include <engine/assets/impl/asset_writer.h>
 #include <engine/meta/core/math/bbox.hpp>
 #include <engine/rendering/mesh.h>
+#include <engine/rendering/mesh_triangles.h>
 
 #include <bgfx/bgfx.h>
 #include <concurrency/parallel.h>
@@ -20,7 +21,6 @@
 #include <cassert>
 #include <cmath>
 #include <fstream>
-#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -113,40 +113,6 @@ auto encode_octahedral(const math::vec3& v) -> uint32_t
     return math::packSnorm2x16(p);
 }
 
-/// The vertices @p indices use, in the order of their first use, and @p indices counted through them; one index at least.
-auto take_used_vertices(std::vector<uint32_t>& indices) -> std::vector<uint32_t>
-{
-    constexpr uint32_t not_taken = std::numeric_limits<uint32_t>::max();
-    const auto [lowest, highest] = std::minmax_element(indices.begin(), indices.end());
-    const uint32_t first = *lowest;
-    // A submesh's vertices lie together in its mesh, so this holds little more than them.
-    std::vector<uint32_t> places(size_t(*highest - first) + 1, not_taken);
-    std::vector<uint32_t> taken;
-    for(uint32_t& index : indices)
-    {
-        uint32_t& place = places[index - first];
-        if(place == not_taken)
-        {
-            place = uint32_t(taken.size());
-            taken.push_back(index);
-        }
-        index = place;
-    }
-    return taken;
-}
-
-auto read_positions(mesh& source, const std::vector<uint32_t>& vertices) -> std::vector<math::vec3>
-{
-    const traced_attribute_reader reader{source.get_vertex_format(), source.get_system_vb()};
-    std::vector<math::vec3> positions;
-    positions.reserve(vertices.size());
-    for(const uint32_t vertex : vertices)
-    {
-        positions.emplace_back(reader.read(bgfx::Attrib::Position, vertex, math::vec4(0.0f)));
-    }
-    return positions;
-}
-
 /// The vertices @p taken of @p source, which lie at @p positions, in traced_vertex_words words each (make_traced_geometry).
 /// A mesh without a second texture coordinate repeats its first, one without a colour is white, as the G-buffer's materials
 /// read them.
@@ -221,7 +187,8 @@ auto measure_error(mesh& source, uint32_t index, const raytracing::gpu_tree& tre
     float farthest = 0.0f;
     if(!corners.empty())
     {
-        for(const math::vec3& position : read_positions(source, take_used_vertices(corners)))
+        const std::vector<uint32_t> vertices = take_used_vertices(corners);
+        for(const math::vec3& position : read_vertex_positions(source.get_vertex_format(), source.get_system_vb(), vertices))
         {
             // A triangle nearer than the farthest so far ends the search: this position changes nothing.
             farthest = std::max(farthest, raytracing::get_distance(tree, position, farthest));
@@ -248,7 +215,7 @@ auto build_lod(mesh& source, uint32_t index, uint32_t lod) -> built_lod
         return built;
     }
     const std::vector<uint32_t> taken = take_used_vertices(indices);
-    const std::vector<math::vec3> positions = read_positions(source, taken);
+    const std::vector<math::vec3> positions = read_vertex_positions(source.get_vertex_format(), source.get_system_vb(), taken);
     raytracing::triangle_scene scene;
     raytracing::gpu_tree tree;
     if(!scene.build(positions, indices, raytracing::backend::native) || !scene.export_gpu_tree(tree) || tree.node_children.empty())

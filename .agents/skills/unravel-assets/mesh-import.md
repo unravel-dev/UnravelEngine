@@ -37,11 +37,15 @@ Normal maps of a model: [texture-import.md](texture-import.md).
   outline and the surface at the sizes the levels take over, against full detail, before the triangles it saves.
 - A level draws from its own screen size (the share of the view's height, as a diameter) down to the next level's.
   `resolve_lod_screen_sizes` (`engine/engine/rendering/lod_screen_sizes.h`) gives models and Foliage Types their sizes:
-  the list set on them, and where it ends the default steps, or a larger size where the level's stored simplification
-  error is too small to see (`mesh::get_lod_unseen_sizes`), so a level never takes over later than its step. The error is
-  measured on the still mesh, so what bends (bones, morph targets, wind, World Position Offset) keeps the steps: code that
-  picks levels asks `model::get_lod_unseen_sizes` or `get_foliage_lod_unseen_sizes`, not the mesh. Nothing measures dropped
-  leaf cards: such a level stores the error it was allowed.
+  the list set on them, and where it ends the default steps, or a larger size where nobody sees that the level is not full
+  detail (`mesh::get_lod_unseen_sizes`), so a level never takes over later than its step. Three errors stored with the
+  level decide that size. Two are distances from full detail, measured both ways once the levels are built
+  (`measure_lod_shape_errors`): the largest stays under a pixel, which catches lost pieces, and the one all but a hundredth
+  of the points keep within under a third of one, since light shows a surface that leans before one that moved. The third
+  is the simplifier's own, a mean that weighs normals and texture coordinates too, under a pixel. A level that dropped leaf
+  cards stores that one as infinite and so keeps its step. All are measured on the still mesh, so what bends (bones, morph
+  targets, wind, World Position Offset) keeps the steps too: code that picks levels asks `model::get_lod_unseen_sizes` or
+  `get_foliage_lod_unseen_sizes`, not the mesh.
 
 ## Morph targets
 

@@ -455,6 +455,8 @@ SAVE(mesh::lod_load_data)
     try_save(ar, ser20::make_nvp("face_count", obj.face_count));
     try_save(ar, ser20::make_nvp("submeshes", obj.submeshes));
     try_save(ar, ser20::make_nvp("simplification_error", obj.simplification_error));
+    try_save(ar, ser20::make_nvp("shape_error", obj.shape_error));
+    try_save(ar, ser20::make_nvp("common_shape_error", obj.common_shape_error));
 }
 SAVE_INSTANTIATE(mesh::lod_load_data, ser20::oarchive_binary_t);
 SAVE_INSTANTIATE(mesh::lod_load_data, ser20::oarchive_associative_t);
@@ -465,6 +467,8 @@ LOAD(mesh::lod_load_data)
     try_load(ar, ser20::make_nvp("face_count", obj.face_count));
     try_load(ar, ser20::make_nvp("submeshes", obj.submeshes));
     try_load(ar, ser20::make_nvp("simplification_error", obj.simplification_error));
+    try_load(ar, ser20::make_nvp("shape_error", obj.shape_error));
+    try_load(ar, ser20::make_nvp("common_shape_error", obj.common_shape_error));
 }
 LOAD_INSTANTIATE(mesh::lod_load_data, ser20::iarchive_binary_t);
 LOAD_INSTANTIATE(mesh::lod_load_data, ser20::iarchive_associative_t);

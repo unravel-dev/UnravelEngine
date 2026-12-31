@@ -392,11 +392,13 @@ inline auto get_format_version<unravel::mesh>() -> uint64_t
     // 38: a mesh keeps its leaf cards' area at full detail (canopy_leaf_area), which GI spreads through its canopy.
     // 39: a mesh keeps the box of a plant's trunk (trunk_bbox) and the points of its convex hull (hull_points), which a
     //     Foliage Type's colliders are made from.
+    // 40: a level of detail keeps how far it lies from full detail (lod_load_data::shape_error, common_shape_error), which
+    //     decides how close to the camera it may take over.
     //
     // NOTE: the compiled asset is a function of the BAKE ALGORITHM, not only of the source
     // mesh. Any change to mesh_sdf_baker that alters its output needs a bump here, or existing
     // projects silently keep the field produced by the previous code. The same holds for the card builder.
-    return 39;
+    return 40;
 }
 
 /// The mesh format that describes a shape for a generator (unravel::mesh_shape) instead of holding geometry.
