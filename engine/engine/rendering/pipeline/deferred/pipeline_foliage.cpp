@@ -229,6 +229,11 @@ auto deferred::foliage_shadow_caster::draws_own_shadow() const -> bool
     return true;
 }
 
+auto deferred::foliage_shadow_caster::leaves_out_nested() const -> bool
+{
+    return true;
+}
+
 auto deferred::foliage_shadow_caster::submit_own_shadow(const shadow_own_draw& own) const -> bool
 {
     if(draw == nullptr || draw->gpu == nullptr)
@@ -256,7 +261,6 @@ void deferred::foliage_shadow_caster::select_faces(const shadow_own_draw& own, u
     const foliage_shadow_faces faces{own.faces,
                                      own.face_count,
                                      own.nesting_faces,
-                                     own.nesting_margins,
                                      get_foliage_shadow_lod_bias(),
                                      drawn};
     auto& cull = draw->gpu_cull;
@@ -426,7 +430,7 @@ auto has_second_pass(const foliage_view_draw& draw) -> bool
 /// What the GPU cull for @p culling_cam tests against: its frustum, the eye that picks the levels, and @p occlusion.
 auto make_foliage_camera_cull(const camera& culling_cam, const occlusion_input& occlusion) -> foliage_gpu_culler::cull_view
 {
-    const foliage_shadow_faces faces{&culling_cam.get_frustum(), 1, nullptr, nullptr, 0};
+    const foliage_shadow_faces faces{&culling_cam.get_frustum(), 1, nullptr, 0};
     return {make_foliage_select_view(culling_cam, nullptr), faces, false, occlusion};
 }
 } // namespace

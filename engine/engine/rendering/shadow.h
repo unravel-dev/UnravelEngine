@@ -5,6 +5,7 @@
 #include <engine/ecs/ecs.h>
 #include <engine/rendering/camera.h>
 #include <engine/rendering/cascade_placement.h>
+#include <engine/rendering/held_view.h>
 #include <engine/rendering/light.h>
 #include <engine/rendering/batch_collector.h>
 #include <engine/rendering/instanced_mesh_source.h>
@@ -25,6 +26,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace unravel
@@ -325,8 +327,7 @@ public:
                              const camera& cam,
                              ::unravel::rendering::pipeline_stats* stats = nullptr);
 
-    /// How many of @p models, the casters the last generate_shadowmaps was given, are models the light's maps hold,
-    /// drawn by it or by an earlier one.
+    /// How many of @p models, the casters the last generate_shadowmaps was given, are models that reach a view of the light.
     auto count_held_casters(const shadow_map_models_t& models) const -> uint32_t;
 
     auto get_rt_texture(uint8_t split) const -> bgfx::TextureHandle;
@@ -414,7 +415,6 @@ private:
     /// What prepare_shadow_casters works out per caster before any of them is collected.
     struct caster_facts
     {
-        entt::entity entity = entt::null;
         uint8_t view_mask = 0;
         uint32_t lod_index = 0;
         /// What the views holding it must know to keep their content: which model, its LOD and mesh, and when its
@@ -422,8 +422,6 @@ private:
         uint64_t content_hash = 0;
         /// Its shadow changed within the last frames, or it is a particle emitter: it stays out of the static copy.
         bool is_mover = false;
-        /// The last collection that took it drew it: when it is not collected, it is marked rendered as before.
-        bool is_marked = false;
     };
 
     /// Which casters collect_shadow_casters takes.
@@ -445,6 +443,8 @@ private:
         hpp::optional<bgfx::ViewId> ahead;
         /// A spot light's map, a point light's tetrahedron faces or the cascades: only those that render are taken.
         std::array<bgfx::ViewId, ShadowMapRenderTargets::Count> maps{};
+        /// The cascades that leave out hidden clusters.
+        std::array<hpp::optional<shadow_map_occlusion>, ShadowMapRenderTargets::Count> occlusion;
     };
 
     /// Takes from @p l what its maps are laid out with (settings_) and what they are read with (values_). What depends
@@ -461,6 +461,9 @@ private:
     void fit_spot_map(const light& l);
     void fit_point_map(const light& l);
     void fit_cascades(const light& l, const camera& cam);
+
+    /// Updates held_view_, which a light that turns or whose maps are not kept has none of.
+    void hold_view(const camera& cam, bool is_turning);
 
     /// Light view @p view for absolute positions, which casters are culled in.
     auto get_absolute_view(uint8_t view) const -> math::mat4;
@@ -513,8 +516,8 @@ private:
     /// The maps of its own this light renders into: its cascades, or one for all the views of another light.
     auto get_map_count() const -> uint8_t;
 
-    /// A directional light's cascades less the lighting's edge band, nearest first (compute_shadow_view_mask); null
-    /// for the lights whose views do not nest.
+    /// The nesting parts of a directional light's cascades (get_cascade_nesting), nearest first; null for the lights whose
+    /// views do not nest.
     auto get_nesting_frustums() const -> const math::frustum*;
 
     /// Skinned casters batch when the instanced skinned program of this map's depth and packing exists.
@@ -526,11 +529,12 @@ private:
         -> shadow_collection;
 
     /// Works out every caster's facts into caster_facts_ and the collection's keys: the casters key with the settings
-    /// of every view, the views' content hashes and the static copy's key.
+    /// of every view, the views' content hashes and the static copy's key. Marks the models that reach a view as rendered this
+    /// frame, whether or not it is drawn again.
     /// @param records The records of the models' scene: all that is read of a model here.
     /// @param batching_bits Which batching paths are on: they change how the casters are drawn.
     void compute_caster_facts(const shadow_map_models_t& models,
-                              const model_render_records& records,
+                              model_render_records& records,
                               const camera& cam,
                               uint64_t batching_bits,
                               shadow_collection& collection);
@@ -551,11 +555,11 @@ private:
     /// content was rendered under.
     auto can_reuse_all_views(uint64_t casters_key) const -> bool;
 
-    /// Notes in cluster_meshes_ the meshes that the casters collected with @p filter asked clusters of.
-    void note_cluster_meshes(caster_filter filter);
+    /// Notes in asked_clusters_ what the casters collected with @p filter asked for.
+    void note_asked_clusters(caster_filter filter);
 
-    /// Marks the casters the last collection drew as rendered this frame, as collecting them would.
-    void mark_reused_casters(const shadow_map_models_t& models, model_render_records& records, uint64_t frame) const;
+    /// Keeps asked_clusters_ from being let go of, and counts those that became ready since.
+    void update_asked_clusters();
 
     /// The views (bits) whose content must be rendered this time: all of them without caching; otherwise those whose
     /// key changed (a local light's faces render together). Writes the keys to @p keys.
@@ -563,7 +567,7 @@ private:
         -> uint8_t;
 
     /// What a view's content depends on besides its casters: the light's matrices and map settings, the atlas
-    /// placement and the cached maps epoch.
+    /// placement and the cached maps epoch, and for a local light the clusters that arrived.
     auto compute_view_settings_key(uint8_t view) const -> uint64_t;
 
     /// The key a view's content is reused by: its settings key and what the view draws.
@@ -589,9 +593,16 @@ private:
     /// of them (map_views::ahead) for a point light or a map its static copy is restored into (@p is_restored).
     auto take_map_views(uint8_t render_views, bool is_restored) const -> map_views;
 
+    /// Whether cascade @p view, whose casters are gathered, leaves out hidden clusters: its map still holds what hid them last,
+    /// and there were so many that the test costs less than what it leaves out.
+    auto tests_occlusion(uint8_t view) const -> bool;
+
     /// Sets the cascades of @p render_views, a bit each, up to draw their casters and clears them. The others keep
     /// their content.
     void begin_cascades(const map_views& views, uint8_t render_views) const;
+
+    /// Sets view @p view up to draw casters into cascade @p cascade, after what @p clear_flags names is cleared.
+    void begin_cascade_view(bgfx::ViewId view, uint8_t cascade, uint16_t clear_flags) const;
 
     /// Sets a spot or point light's views up to draw its casters into @p target, clears what @p clear_flags names there
     /// and draws the stencil mask of a light that uses one.
@@ -642,11 +653,13 @@ private:
     ///        instanced skinned programs, the bones from the skinning palette buffer.
     /// @param clusters The view of the map, for the casters drawn from clusters (gathered_casters::cluster_batches); null
     ///        for the others.
+    /// @param occlusion Leaves out the clusters that are hidden; null for none.
     void submit_batched_shadow_geometry_cascade(shadow_batch_collector& collector,
                                                bgfx::ViewId view_id,
                                                const caster_render_state& render_state,
                                                bool skinned,
                                                const cluster_view* clusters,
+                                               const shadow_map_occlusion* occlusion,
                                                ::unravel::rendering::pipeline_stats* stats);
 
     /// What view @p view sees, and how large an error shows in it: by the size of the map's texels.
@@ -726,10 +739,9 @@ private:
     float light_proj_[ShadowMapRenderTargets::Count][16]{};
 
     math::frustum light_frustums_[ShadowMapRenderTargets::Count];
-    /// A directional light's cascades less the lighting's edge band, in which a caster held whole is left out of the
-    /// farther cascades, and how far that band reaches in from each side of a cascade, in metres.
+    /// The part of each cascade of a directional light in which a caster held whole is left out of the farther ones
+    /// (get_cascade_nesting).
     math::frustum nesting_frustums_[ShadowMapRenderTargets::Count];
-    float nesting_margins_[ShadowMapRenderTargets::Count]{};
     /// The pixel each cascade's casters count their dither from (get_cascade_dither_origin), so it stays on the world
     /// while the cascade moves.
     cascade_dither_origin cascade_dither_origins_[ShadowMapRenderTargets::Count]{};
@@ -739,6 +751,15 @@ private:
                                                                           {bgfx::kInvalidHandle},
                                                                           {bgfx::kInvalidHandle}};
     bgfx::FrameBufferHandle rt_blur_{bgfx::kInvalidHandle};
+    /// A cascade as it was drawn last.
+    struct drawn_cascade
+    {
+        shadow_map_place place;
+        /// How many clusters there were to pick from.
+        uint32_t listed_clusters = 0;
+    };
+    /// None whose map was made since, or that drew no clusters.
+    std::array<hpp::optional<drawn_cascade>, ShadowMapRenderTargets::Count> drawn_cascades_;
 
     /// See needs_clear.
     bool needs_clear_{true};
@@ -768,9 +789,15 @@ private:
     /// The views a geometry caster could not be drawn into by the last submit_shadow_casters: their maps are not
     /// kept as cached.
     uint8_t missed_geometry_views_ = 0;
+    /// The view that the casters of a directional light are to reach, for as long as one is held: a camera that turns or walks
+    /// within it leaves the casters of a kept cascade as they are.
+    held_view held_view_;
     std::vector<caster_facts> caster_facts_;
-    /// The meshes whose clusters the maps and the static copy are drawn from, or will be once those are there.
-    std::vector<const mesh*> cluster_meshes_;
+    /// The meshes whose clusters the maps and the static copy are drawn from, each with whether it waits: its levels of detail are
+    /// drawn until its clusters are ready.
+    std::unordered_map<const mesh*, bool> asked_clusters_;
+    /// How many of those that waited became ready.
+    uint64_t arrived_clusters_ = 0;
     /// Forgets every view key (new or lost render targets).
     void invalidate_view_keys();
     /// The tile in atlas uv (shadow_uniforms::u_shadow_atlas_rect).

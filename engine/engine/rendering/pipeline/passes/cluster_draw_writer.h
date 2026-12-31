@@ -41,9 +41,8 @@ public:
     cluster_draw_writer(const cluster_draw_writer&) = delete;
     auto operator=(const cluster_draw_writer&) -> cluster_draw_writer& = delete;
 
-    /// Loads the programs, those that test occlusion only when @p tests_occlusion, where the device runs them
-    /// (render_feature::cluster_occlusion).
-    void init(rtti::context& ctx, bool tests_occlusion);
+    /// Loads the programs, those that test occlusion where the device runs them (render_feature::cluster_occlusion).
+    void init(rtti::context& ctx);
     /// Whether it writes which cluster each triangle is of too (cluster_draw_buffers::triangles).
     void set_writes_triangles(bool writes_triangles);
     /// Whether the programs can run this frame.
@@ -110,7 +109,7 @@ private:
         std::unique_ptr<gpu_program> triangles;
         std::unique_ptr<gpu_program> room;
         std::unique_ptr<gpu_program> coarsen;
-        /// cs_cluster_occlusion.eshader, null where it is not wanted or the device cannot run it.
+        /// cs_cluster_occlusion.eshader, null where the device cannot run it.
         std::unique_ptr<gpu_program> chunks_occlusion;
         std::unique_ptr<gpu_program> cull_occlusion;
         std::unique_ptr<gpu_program> count_occlusion;

@@ -67,23 +67,34 @@ void upload_uints(bgfx::DynamicIndexBufferHandle handle, const std::vector<T>& d
     }
 }
 
-/// The planes a dispatch tests: FOLIAGE_CULL_FACE_PLANES a face, for every face of @p view; a face with no frustum
-/// holds everything.
-auto make_cull_planes(const foliage_gpu_culler::cull_view& view)
-    -> std::array<math::vec4, FOLIAGE_CULL_MAX_FACES * FOLIAGE_CULL_FACE_PLANES>
+/// Writes FOLIAGE_CULL_FACE_PLANES planes a face from @p first on: those of the @p count frustums at @p frustums, null for faces
+/// that hold everything.
+void write_face_planes(std::array<math::vec4, FOLIAGE_CULL_PLANES>& planes,
+                       uint32_t first,
+                       const math::frustum* frustums,
+                       uint32_t count)
 {
-    std::array<math::vec4, FOLIAGE_CULL_MAX_FACES * FOLIAGE_CULL_FACE_PLANES> planes{};
-    // A plane every sphere lies wholly inside of.
-    planes.fill(math::vec4(0.0f, 0.0f, 0.0f, -1.0e30f));
-    const uint32_t faces = std::min<uint32_t>(view.faces.count, FOLIAGE_CULL_MAX_FACES);
-    for(uint32_t f = 0; f < faces && view.faces.frustums != nullptr; ++f)
+    for(uint32_t f = 0; f < count && frustums != nullptr; ++f)
     {
         for(uint32_t p = 0; p < FOLIAGE_CULL_FACE_PLANES; ++p)
         {
-            planes[f * FOLIAGE_CULL_FACE_PLANES + p] = view.faces.frustums[f].planes[p].data;
+            planes[first + f * FOLIAGE_CULL_FACE_PLANES + p] = frustums[f].planes[p].data;
         }
     }
-    return planes;
+}
+
+/// Sets what a dispatch tests plants against: the planes of every face of @p view, and for faces that nest those of their
+/// nesting parts after them.
+void set_cull_planes(const gfx::program::uniform_ptr& uniform, const foliage_gpu_culler::cull_view& view)
+{
+    std::array<math::vec4, FOLIAGE_CULL_PLANES> planes;
+    // A plane every sphere lies wholly inside of.
+    planes.fill(math::vec4(0.0f, 0.0f, 0.0f, -1.0e30f));
+    constexpr uint32_t nesting_first = FOLIAGE_CULL_MAX_FACES * FOLIAGE_CULL_FACE_PLANES;
+    const uint32_t faces = std::min<uint32_t>(view.faces.count, FOLIAGE_CULL_MAX_FACES);
+    write_face_planes(planes, 0, view.faces.frustums, faces);
+    write_face_planes(planes, nesting_first, view.faces.nesting, faces);
+    gfx::set_uniform(uniform, planes.data(), uint16_t(view.faces.nesting != nullptr ? FOLIAGE_CULL_PLANES : nesting_first));
 }
 
 /// Whether @p view brings a pyramid to test occlusion against: a camera's view whose last frame left one.
@@ -116,13 +127,12 @@ void foliage_gpu_culler::programs::cache_uniforms()
     cache_uniform(nullptr, u_foliage_cull_view, "u_foliage_cull_view", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_foliage_cull_params, "u_foliage_cull_params", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_foliage_cull_store, "u_foliage_cull_store", bgfx::UniformType::Vec4);
-    cache_uniform(nullptr, u_foliage_cull_nesting, "u_foliage_cull_nesting", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_foliage_cull_world, "u_foliage_cull_world", bgfx::UniformType::Mat4);
     cache_uniform(nullptr,
                   u_foliage_cull_planes,
                   "u_foliage_cull_planes",
                   bgfx::UniformType::Vec4,
-                  uint16_t(FOLIAGE_CULL_MAX_FACES * FOLIAGE_CULL_FACE_PLANES));
+                  uint16_t(FOLIAGE_CULL_PLANES));
     cache_uniform(nullptr, u_foliage_cull_interaction, "u_foliage_cull_interaction", bgfx::UniformType::Vec4, 2);
     cache_uniform(nullptr,
                   u_foliage_cull_stamps,
@@ -278,19 +288,8 @@ void foliage_gpu_culler::bind_cull(const buffers& set,
                                 float(view.faces.count),
                                 view.faces.nesting != nullptr ? 1.0f : 0.0f,
                                 float(view.faces.lod_bias)));
-    // A nested face's margins: how far in from its sides a plant must sit for the farther faces to leave it out.
-    math::vec4 nesting_margins(0.0f);
-    if(view.faces.nesting_margins != nullptr)
-    {
-        for(uint32_t f = 0; f < std::min<uint32_t>(view.faces.count, 4u); ++f)
-        {
-            nesting_margins[int(f)] = view.faces.nesting_margins[f];
-        }
-    }
-    gfx::set_uniform(programs_.u_foliage_cull_nesting, nesting_margins);
     gfx::set_uniform(programs_.u_foliage_cull_world, draw.input.world);
-    const auto planes = make_cull_planes(view);
-    gfx::set_uniform(programs_.u_foliage_cull_planes, planes.data(), uint16_t(planes.size()));
+    set_cull_planes(programs_.u_foliage_cull_planes, view);
     bind_interaction(draw.input.interaction);
 }
 

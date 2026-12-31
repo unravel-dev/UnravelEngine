@@ -1676,7 +1676,7 @@ void test_gpu_cull_plan_bounds()
             far_box.min = eye - math::vec3(400.0f);
             far_box.max = eye + math::vec3(400.0f);
             const math::frustum faces[2] = {math::frustum(near_box), math::frustum(far_box)};
-            const foliage_shadow_faces light{faces, 2, faces, nullptr, uint8_t(camera % 2)};
+            const foliage_shadow_faces light{faces, 2, faces, uint8_t(camera % 2)};
             foliage_selection cast;
             select_foliage_shadows(input, view, light, cast, false);
             plan_foliage_gpu_shadow_cull(input, view, light, plan);
@@ -1729,7 +1729,7 @@ void test_gpu_shadow_cull_plan()
     camera.focal = 1.0f;
     for(uint8_t bias = 0; bias < 2; ++bias)
     {
-        const foliage_shadow_faces light{faces, 2, faces, nullptr, bias};
+        const foliage_shadow_faces light{faces, 2, faces, bias};
         foliage_selection selection;
         select_foliage_shadows(input, camera, light, selection, false);
         foliage_gpu_cull_plan plan;
@@ -4663,7 +4663,8 @@ void test_far_impostor_shaders()
         std::regex_search(pixel, far_block, std::regex(R"(#if IMPOSTOR_FAR\s+vec2 frame = weights\.x >= max\(weights\.y, weights\.z\))"));
     const auto far_start = has_far_block ? size_t(far_block.position(0)) : std::string::npos;
     check(std::regex_search(pixel, std::regex(R"(\n\s*far\s+IMPOSTOR_FAR\s*\n)")) && has_far_block &&
-              pixel.find("gl_FragDepth = saturate(clip.z / clip.w);", far_start) != std::string::npos,
+              pixel.find("float depth = saturate(clip.z / clip.w);", far_start) != std::string::npos &&
+              pixel.find("gl_FragDepth = depth;", far_start) != std::string::npos,
           "the impostor's pixel shader has the far form's variant, which reads the frame that weighs most and writes depth");
 #else
     check(false, "the far form's shader is checked against the engine's shader sources (GI_TESTS_SHADER_DIR)");

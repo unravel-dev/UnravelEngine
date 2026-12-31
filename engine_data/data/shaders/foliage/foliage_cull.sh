@@ -42,12 +42,10 @@ uniform vec4 u_foliage_cull_view;
 uniform vec4 u_foliage_cull_params;
 /// x = the element the store's plants start at, y = faces, z = 1 for nested faces, w = the shadow level bias.
 uniform vec4 u_foliage_cull_store;
-/// Nested faces 0 to 3: how far in from a face's sides, in metres, the lighting's edge band reaches. A plant leaves the
-/// farther faces only when it lies that far inside a nearer one.
-uniform vec4 u_foliage_cull_nesting;
 /// The component's space to world.
 uniform mat4 u_foliage_cull_world;
-/// FOLIAGE_CULL_FACE_PLANES planes a face (xyz the outward normal, w the offset), FOLIAGE_CULL_MAX_FACES faces.
+/// FOLIAGE_CULL_FACE_PLANES planes a face (xyz the outward normal, w the offset), FOLIAGE_CULL_MAX_FACES faces. Of nested
+/// faces, those of each one's nesting part follow: a plant wholly inside it is left out of the farther faces.
 uniform vec4 u_foliage_cull_planes[FOLIAGE_CULL_PLANES];
 /// The bodies that bend plants this frame (foliage_interaction): [0] = (the min of the box the stamps reach, the
 /// stamps), [1] = (its max, 0).
@@ -217,9 +215,9 @@ float foliage_thinning_presence(float _rank, float _share)
 int foliage_classify_sphere(uint _face, vec3 _centre, float _radius)
 {
 	int result = 1;
-	for(uint p = 0u; p < uint(FOLIAGE_CULL_PLANES / FOLIAGE_CULL_MAX_FACES); ++p)
+	for(uint p = 0u; p < uint(FOLIAGE_CULL_FACE_PLANES); ++p)
 	{
-		vec4 plane = u_foliage_cull_planes[_face * uint(FOLIAGE_CULL_PLANES / FOLIAGE_CULL_MAX_FACES) + p];
+		vec4 plane = u_foliage_cull_planes[_face * uint(FOLIAGE_CULL_FACE_PLANES) + p];
 		float distance = dot(plane.xyz, _centre) + plane.w;
 		if(distance >= _radius)
 		{
@@ -231,13 +229,6 @@ int foliage_classify_sphere(uint _face, vec3 _centre, float _radius)
 		}
 	}
 	return result;
-}
-
-/// How far in from face @p _face's sides the lighting's edge band reaches (u_foliage_cull_nesting).
-float foliage_nesting_margin(uint _face)
-{
-	vec4 margins = u_foliage_cull_nesting;
-	return _face == 0u ? margins.x : (_face == 1u ? margins.y : (_face == 2u ? margins.z : margins.w));
 }
 
 #if FOLIAGE_CULL_OCCLUSION
@@ -340,7 +331,7 @@ void foliage_cull_plant(uint _index, uint _faces)
 			continue;
 		}
 		foliage_emit(foliage_run_key(f, type, lod, types), _index, 0.0, bend);
-		if(nested && query > 0 && foliage_classify_sphere(f, centre, radius + foliage_nesting_margin(f)) > 0)
+		if(nested && query > 0 && foliage_classify_sphere(uint(FOLIAGE_CULL_MAX_FACES) + f, centre, radius) > 0)
 		{
 			break;
 		}

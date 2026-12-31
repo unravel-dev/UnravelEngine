@@ -5,7 +5,6 @@
 #include <engine/rendering/material.h>
 
 #include <graphics/device_caps.h>
-#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -25,10 +24,9 @@ auto get_steady_frustum(const camera& culling_cam, float height) -> math::frustu
         return culling_cam.get_frustum();
     }
     // The jitter stays within a pixel to each side.
-    math::mat4 projection = culling_cam.get_projection_unjittered().get_matrix();
+    const math::mat4& projection = culling_cam.get_projection().get_matrix();
     const float width = height * std::abs(projection[1][1] / projection[0][0]);
-    projection = math::scale(math::mat4(1.0f), math::vec3(1.0f / (1.0f + 2.0f / width), 1.0f / (1.0f + 2.0f / height), 1.0f)) * projection;
-    return {culling_cam.get_view(), math::transform(projection)};
+    return culling_cam.get_frustum_unjittered({2.0f / width, 2.0f / height});
 }
 
 } // namespace

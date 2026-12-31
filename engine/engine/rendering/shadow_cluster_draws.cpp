@@ -7,45 +7,67 @@ namespace unravel
 {
 namespace shadow
 {
+namespace
+{
+
+/// The transient texture every map's pyramid is built in, one after another.
+constexpr const char* SHADOW_PYRAMID_TEXTURE = "SHADOW_OCCLUSION_PYRAMID";
+
+} // namespace
 
 shadow_cluster_draws::shadow_cluster_draws(rtti::context& ctx)
 {
-    writer_.init(ctx, false);
+    writer_.init(ctx);
 }
 
-void shadow_cluster_draws::begin_run(cluster_store* store, gpu_frame_counts* counts)
+void shadow_cluster_draws::begin_run(const shadow_cluster_run& run)
 {
-    counts_ = counts;
-    store_ = store != nullptr && writer_.begin() ? store : nullptr;
-    if(store_ == nullptr)
+    run_ = run;
+    if(run_.store != nullptr && !writer_.begin())
+    {
+        run_.store = nullptr;
+    }
+    if(!is_running())
     {
         return;
     }
-    store_->update();
+    run_.store->update();
     stats_ = {};
 }
 
-auto shadow_cluster_draws::get_content_key() const -> uint64_t
+auto shadow_cluster_draws::can_test_occlusion() const -> bool
 {
-    return store_->get_added_serial() + 1;
+    return writer_.can_test_occlusion();
+}
+
+auto shadow_cluster_draws::is_ready(const mesh* shape) const -> bool
+{
+    return run_.store->find(shape) != nullptr;
 }
 
 auto shadow_cluster_draws::takes(const drawn_model& drawn, const model_draw& draw, uint32_t lod_index) const -> bool
 {
-    return draws_from_clusters(*store_, drawn, draw, lod_index);
+    return draws_from_clusters(*run_.store, drawn, draw, lod_index);
 }
 
-void shadow_cluster_draws::keep(hpp::span<const mesh* const> meshes)
+void shadow_cluster_draws::keep(const mesh* shape)
 {
-    for(const mesh* shape : meshes)
-    {
-        store_->keep(shape);
-    }
+    run_.store->keep(shape);
+}
+
+auto shadow_cluster_draws::build_pyramid(const hiz_pass::depth_source& map,
+                                         const shadow_map_place& place,
+                                         bgfx::ViewId view) const -> occlusion_pyramid
+{
+    const auto texture = run_.targets->tex_acquire_transient(SHADOW_PYRAMID_TEXTURE, hiz_pass::get_farthest_desc(map.size));
+    const occlusion_source source{.depth = map, .is_standard_depth = true, .view_proj = place.view_proj, .eye = place.origin};
+    return build_occlusion_pyramid(*run_.pyramids, *run_.targets, source, texture, {view, view});
 }
 
 auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
                                     const cluster_view& seen,
-                                    const shadow_batch_collector& casters) -> const cluster_draw_buffers*
+                                    const shadow_batch_collector& casters,
+                                    const shadow_map_occlusion* occlusion) -> const cluster_draw_buffers*
 {
     APP_SCOPE_PERF("Rendering/Shadow Clusters");
     list_.fill(seen,
@@ -54,7 +76,7 @@ auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
                {
                    for(auto* batch : casters.get_prepared_batches())
                    {
-                       list_.add_batch(*store_, *batch, batch->key.cull);
+                       list_.add_batch(*run_.store, *batch, batch->key.cull);
                    }
                });
     stats_.submeshes += uint32_t(list_.get_draws().size());
@@ -63,11 +85,24 @@ auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
     {
         return nullptr;
     }
-    // The maps draw one after another, so all of them share the buffers of the first phase, which the G-buffer writes later.
-    const auto& buffers = writer_.dispatch(view, list_, *store_, 0);
-    if(counts_ != nullptr)
+    occlusion_pyramid last;
+    if(occlusion != nullptr)
     {
-        add_cluster_counts(*counts_, view, gpu_count_source::shadow_clusters, buffers, list_);
+        last = build_pyramid(occlusion->map, occlusion->last, occlusion->last_depth);
+    }
+    const bool hides = last.texture != nullptr;
+    // The maps draw one after another, so all of them share the buffers of the first phase, which the G-buffer writes later, and
+    // the one pyramid.
+    const auto& buffers =
+        writer_.dispatch(view, list_, *run_.store, 0, {.pyramid = hides ? &last : nullptr, .has_second_pass = hides});
+    if(hides)
+    {
+        const auto drawn = build_pyramid(occlusion->map, {seen.raster.view_proj, seen.origin}, occlusion->drawn_depth);
+        writer_.dispatch_revealed(occlusion->drawn_depth, list_, *run_.store, buffers, &drawn);
+    }
+    if(run_.counts != nullptr)
+    {
+        add_cluster_counts(*run_.counts, hides ? occlusion->drawn_depth : view, gpu_count_source::shadow_clusters, buffers, list_);
     }
     return &buffers;
 }

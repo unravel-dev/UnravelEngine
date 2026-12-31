@@ -76,13 +76,7 @@ public:
     void keep(const mesh* shape);
 
     /// The clusters of @p shape, null while they are not in the buffers.
-    auto find(const mesh& shape) const -> const stored_clusters*;
-
-    /// Another number each time a mesh was added to the buffers: what draws from clusters may change then.
-    auto get_added_serial() const -> uint64_t
-    {
-        return added_serial_;
-    }
+    auto find(const mesh* shape) const -> const stored_clusters*;
 
     /// The meshes whose clusters are being read or built.
     auto get_opening_meshes() const -> uint32_t;
@@ -130,7 +124,6 @@ private:
     /// The buffers lack a mesh that is there, or hold much of meshes that are gone; since the frame outdated_since_.
     bool is_outdated_ = false;
     uint32_t outdated_since_ = 0;
-    uint64_t added_serial_ = 0;
     /// The last upload had no room for some mesh.
     bool is_over_capacity_ = false;
     /// The bytes the buffers were made with, and those of them whose meshes are gone.

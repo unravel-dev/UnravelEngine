@@ -9,7 +9,8 @@
 
 #define FOLIAGE_CULL_GROUP                    64
 #define FOLIAGE_CULL_MAX_FACES                6
-#define FOLIAGE_CULL_PLANES                   36
+#define FOLIAGE_CULL_FACE_PLANES              6
+#define FOLIAGE_CULL_PLANES                   72
 #define FOLIAGE_CULL_ROW_GROUPS               65535
 #define FOLIAGE_MAX_LODS                      8
 #define FOLIAGE_MIN_FADE                      0.00390625

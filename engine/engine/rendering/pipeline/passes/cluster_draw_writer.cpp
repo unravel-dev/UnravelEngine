@@ -124,7 +124,7 @@ cluster_draw_writer::cpu_rows::~cpu_rows()
     }
 }
 
-void cluster_draw_writer::init(rtti::context& ctx, bool tests_occlusion)
+void cluster_draw_writer::init(rtti::context& ctx)
 {
     // Uniforms before programs: the OpenGL renderer wires a program's uniforms at link time.
     programs_.cache_uniforms();
@@ -138,7 +138,7 @@ void cluster_draw_writer::init(rtti::context& ctx, bool tests_occlusion)
     programs_.coarsen = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_coarsen"));
     programs_.draw_args = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_draw_args"));
     programs_.indices = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_indices"));
-    if(tests_occlusion && get_render_feature_support().is_available(render_feature::cluster_occlusion))
+    if(get_render_feature_support().is_available(render_feature::cluster_occlusion))
     {
         programs_.chunks_occlusion = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_occlusion"), "chunks");
         programs_.cull_occlusion = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_occlusion"));

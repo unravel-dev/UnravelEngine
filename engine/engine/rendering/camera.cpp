@@ -3,6 +3,7 @@
 
 #include <graphics/graphics.h>
 #include <graphics/render_pass.h>
+#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 
@@ -253,6 +254,13 @@ auto camera::get_projection_unjittered() const -> math::transform
     projection[jitter_column][0] -= aa_data_.z;
     projection[jitter_column][1] -= aa_data_.w;
     return math::transform(projection);
+}
+
+auto camera::get_frustum_unjittered(const math::vec2& widening) const -> math::frustum
+{
+    const math::vec3 narrowing(1.0f / (1.0f + widening.x), 1.0f / (1.0f + widening.y), 1.0f);
+    const math::mat4 projection = math::scale(math::mat4(1.0f), narrowing) * get_projection_unjittered().get_matrix();
+    return {get_view(), math::transform(projection)};
 }
 
 auto camera::get_view() const -> const math::transform&

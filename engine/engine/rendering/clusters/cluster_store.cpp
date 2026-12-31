@@ -151,9 +151,9 @@ void cluster_store::keep(const mesh* shape)
     }
 }
 
-auto cluster_store::find(const mesh& shape) const -> const stored_clusters*
+auto cluster_store::find(const mesh* shape) const -> const stored_clusters*
 {
-    const auto found = meshes_.find(&shape);
+    const auto found = meshes_.find(shape);
     return found != meshes_.end() && found->second.is_uploaded ? &found->second.stored : nullptr;
 }
 
@@ -244,7 +244,6 @@ void cluster_store::upload_meshes()
     uint64_t word_bytes = 0;
     std::vector<mesh_entry*> held;
     size_t left_out = 0;
-    bool has_added = false;
     for(auto& [shape, entry] : meshes_)
     {
         // Still being opened: its place comes with a later upload.
@@ -257,13 +256,11 @@ void cluster_store::upload_meshes()
         const uint64_t chunks_after = chunk_bytes + clusters.chunks.size() * sizeof(cluster_chunk);
         const uint64_t groups_after = group_bytes + clusters.groups.size() * sizeof(cluster_group_record);
         const uint64_t words_after = word_bytes + clusters.words.size() * sizeof(uint32_t);
-        const bool was_uploaded = std::exchange(entry.is_uploaded, false);
         entry.is_uploaded = !clusters.clusters.empty() && clusters_after <= most_bytes && chunks_after <= most_bytes &&
                             groups_after <= most_bytes && words_after <= most_word_bytes;
         if(entry.is_uploaded)
         {
             held.push_back(&entry);
-            has_added = has_added || !was_uploaded;
             cluster_bytes = clusters_after;
             chunk_bytes = chunks_after;
             group_bytes = groups_after;
@@ -276,7 +273,6 @@ void cluster_store::upload_meshes()
     }
     uploaded_bytes_ = cluster_bytes + chunk_bytes + group_bytes + word_bytes;
     unused_bytes_ = 0;
-    added_serial_ += has_added ? 1 : 0;
     is_over_capacity_ = left_out > 0;
     if(is_over_capacity_)
     {

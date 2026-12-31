@@ -34,6 +34,10 @@ the buffers.
 - `cluster_draw_list` cannot know what a view draws of a range, only the most it can: what it appends for larger errors is there
   for views that may find no room, most of which do.
 
+- A cascade of the sun that listed many clusters the last time (`get_least_tested_clusters`) leaves out the hidden ones as
+  a camera does: against what its map held, then against what this draw put there. The two pyramids are one borrowed image, so
+  no map keeps one. Small maps cost more to test than to draw. A map with color shares its depth image and is not tested.
+
 ## Leaving out triangles
 
 - `cs_cluster_triangles.eshader` keeps, of the clusters picked, the triangles that may cover the center of a pixel; most of a

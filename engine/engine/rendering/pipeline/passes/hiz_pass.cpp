@@ -15,6 +15,18 @@ namespace
 constexpr uint32_t HIZ_GROUP_SIZE = 8;
 } // namespace
 
+hiz_pass::depth_source::depth_source(const gfx::texture::ptr& depth)
+{
+    if(depth)
+    {
+        *this = depth_source(depth->native_handle(), depth->get_size());
+    }
+}
+
+hiz_pass::depth_source::depth_source(bgfx::TextureHandle depth, const usize32_t& depth_size) : texture(depth), size(depth_size)
+{
+}
+
 auto hiz_pass::init(rtti::context& ctx) -> bool
 {
     // Get the asset manager for loading compute shaders
@@ -32,12 +44,14 @@ auto hiz_pass::init(rtti::context& ctx) -> bool
     // Cache uniforms using the uniforms_cache pattern
     hiz_generate_.cache_uniforms();
     hiz_generate_farthest_.cache_uniforms();
+    hiz_generate_farthest_standard_.cache_uniforms();
     hiz_downsample_.cache_uniforms();
     hiz_downsample_farthest_.cache_uniforms();
 
     // Create compute programs using gpu_program for compute shaders
     hiz_generate_.program = std::make_shared<gpu_program>(cs_hiz_generate);
     hiz_generate_farthest_.program = std::make_shared<gpu_program>(cs_hiz_downsample, "farthest_depth");
+    hiz_generate_farthest_standard_.program = std::make_shared<gpu_program>(cs_hiz_downsample, "farthest_standard_depth", false);
     hiz_downsample_.program = std::make_shared<gpu_program>(cs_hiz_downsample);
     hiz_downsample_farthest_.program = std::make_shared<gpu_program>(cs_hiz_downsample, "farthest");
 
@@ -54,27 +68,45 @@ auto hiz_pass::get_farthest_desc(usize32_t depth_size) -> gfx::texture_desc
             .has_mips = true};
 }
 
+auto hiz_pass::get_generate(reduction holds) -> hiz_generate_program&
+{
+    switch(holds)
+    {
+        case reduction::farthest:
+            return hiz_generate_farthest_;
+        case reduction::farthest_of_standard_depth:
+            return hiz_generate_farthest_standard_;
+        default:
+            return hiz_generate_;
+    }
+}
+
 auto hiz_pass::run(gfx::render_view& rview, const run_params& params) -> bool
 {
     // Validate input parameters
     const auto& depth_buffer = params.depth_buffer;
     const auto& output_hiz = params.output_hiz;
-    if (!depth_buffer || !output_hiz)
+    if (!bgfx::isValid(depth_buffer.texture) || !output_hiz)
     {
         return false;
     }
     // Without its programs (a device without compute) the pyramid is not written; the pipeline turns its readers
     // off on such a device (render_feature::hiz), so nothing reads the unwritten texture.
     // begin() links a program whose shader loaded after init.
-    auto& generate = params.farthest ? hiz_generate_farthest_ : hiz_generate_;
-    auto& downsample = params.farthest ? hiz_downsample_farthest_ : hiz_downsample_;
+    const bool is_farthest = params.holds != reduction::nearest;
+    auto& generate = get_generate(params.holds);
+    if(generate.program)
+    {
+        generate.program->set_wanted(true);
+    }
+    auto& downsample = is_farthest ? hiz_downsample_farthest_ : hiz_downsample_;
     if(!generate.program || !generate.program->begin() || !downsample.program || !downsample.program->begin())
     {
         return false;
     }
-    const auto make_pass = [&](size_t step, const char* name)
+    const auto take_view = [&](size_t step, const char* name)
     {
-        return params.views ? gfx::render_pass((*params.views)[step], name) : gfx::render_pass(name);
+        return params.views ? (*params.views)[step] : gfx::render_pass(name).id;
     };
 
     const uint32_t hiz_width = output_hiz->info.width;
@@ -83,22 +115,22 @@ auto hiz_pass::run(gfx::render_view& rview, const run_params& params) -> bool
 
     // 1) Generate Hi-Z mip 0 from depth buffer
     {
-        const auto pass = make_pass(0, params.farthest ? "Hi-Z/Farthest Generate" : "Hi-Z/Generate Compute Pass");
+        const bgfx::ViewId view = take_view(0, is_farthest ? "Hi-Z/Farthest Generate" : "Hi-Z/Generate Compute Pass");
 
         // Set input depth texture using gfx utilities
-        gfx::set_texture(generate.s_depth, 0, depth_buffer);
+        bgfx::setTexture(0, generate.s_depth->native_handle(), depth_buffer.texture);
 
         // Set output Hi-Z mip 0 as image
         bgfx::setImage(1, output_hiz->native_handle(), 0, bgfx::Access::Write);
 
         // Set parameters for the compute shader
-        const math::vec4 hiz_params(float(hiz_width), float(hiz_height), float(depth_buffer->info.width), float(depth_buffer->info.height));
+        const math::vec4 hiz_params(float(hiz_width), float(hiz_height), float(depth_buffer.size.width), float(depth_buffer.size.height));
         gfx::set_uniform(generate.u_hiz_params, hiz_params);
 
         // Dispatch compute shader with 8x8 thread groups
         uint32_t num_groups_x = compute_group_count(hiz_width, HIZ_GROUP_SIZE);
         uint32_t num_groups_y = compute_group_count(hiz_height, HIZ_GROUP_SIZE);
-        gfx::dispatch(pass.id, generate.program->native_handle(), num_groups_x, num_groups_y, 1);
+        gfx::dispatch(view, generate.program->native_handle(), num_groups_x, num_groups_y, 1);
 
         generate.program->end();
     }
@@ -106,7 +138,7 @@ auto hiz_pass::run(gfx::render_view& rview, const run_params& params) -> bool
     // 2) Generate remaining mip levels using compute shaders - optimized batching
     if (num_mips > 1)
     {
-        const auto pass = make_pass(1, params.farthest ? "Hi-Z/Farthest Downsample" : "Hi-Z/Downsample Compute Pass");
+        const bgfx::ViewId view = take_view(1, is_farthest ? "Hi-Z/Farthest Downsample" : "Hi-Z/Downsample Compute Pass");
 
         for (uint32_t mip = 1; mip < num_mips; ++mip)
         {
@@ -134,7 +166,7 @@ auto hiz_pass::run(gfx::render_view& rview, const run_params& params) -> bool
             // Dispatch compute shader with 8x8 thread groups
             uint32_t num_groups_x = compute_group_count(current_mip_width, HIZ_GROUP_SIZE);
             uint32_t num_groups_y = compute_group_count(current_mip_height, HIZ_GROUP_SIZE);
-            gfx::dispatch(pass.id, downsample.program->native_handle(), num_groups_x, num_groups_y, 1);
+            gfx::dispatch(view, downsample.program->native_handle(), num_groups_x, num_groups_y, 1);
         }
 
         // End the program once after all dispatches

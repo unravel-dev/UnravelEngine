@@ -5,6 +5,8 @@ default
 farthest                  HIZ_FARTHEST
 // farthest_depth: as farthest, from the depth buffer: the first mip, which has half its size.
 farthest_depth            HIZ_FARTHEST HIZ_FROM_DEPTH
+// farthest_standard_depth: as farthest_depth, from the depth of a view that is not reversed (a shadow map), which it reverses.
+farthest_standard_depth   HIZ_FARTHEST HIZ_FROM_DEPTH HIZ_STANDARD_DEPTH
 
 [code]
 /*
@@ -39,7 +41,9 @@ uniform vec4 u_hiz_params;
 
 float loadInput(ivec2 _texel)
 {
-#if HIZ_FROM_DEPTH
+#if HIZ_STANDARD_DEPTH
+	return 1.0 - texelFetch(s_depth, _texel, 0).x;
+#elif HIZ_FROM_DEPTH
 	return texelFetch(s_depth, _texel, 0).x;
 #else
 	return imageLoad(s_hiz_input, _texel).r;

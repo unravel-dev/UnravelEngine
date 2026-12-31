@@ -1094,8 +1094,8 @@ auto compute_shadow_view_mask(const math::frustum* frustums,
             continue;
         }
         view_mask |= view_bit;
-        // Fully inside this cascade's crop less its edge band: the farther (larger) ones never sample this caster. A
-        // caster in the band shadows receivers there, which read a farther cascade.
+        // Fully inside this cascade's nesting part: the farther (larger) ones never sample this caster. A caster outside of it
+        // may shadow receivers in the edge band, which read a farther cascade.
         if(nesting_frustums != nullptr && query == math::volume_query::inside &&
            nesting_frustums[ii].classify_aabb(world_bounds) == math::volume_query::inside)
         {

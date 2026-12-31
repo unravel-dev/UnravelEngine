@@ -28,12 +28,9 @@ struct shadow_own_draw
     uint8_t face = 0;
     uint8_t face_count = 0;
     const math::frustum* faces = nullptr;
-    /// For a directional light's cascades, each face's world frustum less the lighting's edge band: a caster wholly
-    /// inside a nearer one's is left out of the farther ones, as the receivers read the smallest cascade that holds them
-    /// inside that band. Null for faces that do not nest.
+    /// For a directional light's cascades, the part of each in which a caster held whole is left out of the farther ones
+    /// (get_cascade_nesting). Null for faces that do not nest. Only for a source that says so (leaves_out_nested).
     const math::frustum* nesting_faces = nullptr;
-    /// How far that band reaches in from each side of each face, in metres; null with nesting_faces.
-    const float* nesting_margins = nullptr;
     /// The light whose faces these are, the same for each of its faces in a frame.
     const void* light = nullptr;
     /// The faces the caster draws into this frame, a bit a face: a face whose cached map is kept draws nothing.
@@ -73,6 +70,13 @@ public:
     /// Whether the source draws its shadow with its own programs (submit_own_shadow), as a terrain's vertices come
     /// from its heights, rather than through bind_shadow_geometry and the material's programs.
     [[nodiscard]] virtual auto draws_own_shadow() const -> bool
+    {
+        return false;
+    }
+
+    /// Whether submit_own_shadow leaves out parts of the source by shadow_own_draw::nesting_faces: a cached cascade is then
+    /// drawn again when they move.
+    [[nodiscard]] virtual auto leaves_out_nested() const -> bool
     {
         return false;
     }

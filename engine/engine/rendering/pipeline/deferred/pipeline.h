@@ -917,6 +917,7 @@ private:
         [[nodiscard]] auto get_shadow_material() const -> const material& override;
         [[nodiscard]] auto get_shadow_key() const -> uint64_t override;
         [[nodiscard]] auto draws_own_shadow() const -> bool override;
+        [[nodiscard]] auto leaves_out_nested() const -> bool override;
         [[nodiscard]] auto submit_own_shadow(const shadow_own_draw& draw) const -> bool override;
 
         /// Chooses the plants of the faces of @p own's light drawn this frame (@p faces, a bit a face; the faces a cached

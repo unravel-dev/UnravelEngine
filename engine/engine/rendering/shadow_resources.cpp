@@ -160,7 +160,7 @@ void gathered_casters::clear()
         skinned_batches[view].clear();
         runs[view].clear();
     }
-    cluster_meshes.clear();
+    asked.clear();
     individuals.clear();
     geometry.clear();
     taken.clear();
@@ -191,17 +191,17 @@ auto shadow_resources::get_casters() -> gathered_casters&
     return casters_;
 }
 
-void shadow_resources::begin_run(const feature_limits& limits, const casting_lights& lights, cluster_store* clusters, gpu_frame_counts* counts)
+void shadow_resources::begin_run(const feature_limits& limits, const casting_lights& lights, const shadow_cluster_run& clusters)
 {
     // What the last light left holds on to its meshes.
     casters_.clear();
-    if(clusters != nullptr && lights.has_any && !cluster_draws_)
+    if(clusters.store != nullptr && lights.has_any && !cluster_draws_)
     {
         cluster_draws_ = std::make_unique<shadow_cluster_draws>(engine::context());
     }
     if(cluster_draws_)
     {
-        cluster_draws_->begin_run(clusters, counts);
+        cluster_draws_->begin_run(clusters);
     }
     if(!programs_ && !lights.has_any)
     {

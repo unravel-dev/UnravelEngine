@@ -110,7 +110,7 @@ public:
     void add_batch(const cluster_store& store, batch_group_t<Key>& batch, cull_type cull)
     {
         batch.first_draw = uint32_t(draws_.size());
-        const stored_clusters* stored = store.find(*batch.key.mesh_ptr);
+        const stored_clusters* stored = store.find(batch.key.mesh_ptr.get());
         if(stored == nullptr)
         {
             batch.instances.clear();

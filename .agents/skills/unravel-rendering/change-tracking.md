@@ -92,13 +92,20 @@ key changes.
   view and projection matrices, a local light's radius, atlas placement serial) or `compute_caster_facts` (entity, LOD, the
   model's last change in `render_interest::shadow_caster`, which a loaded or reloaded mesh moves). A new per-object
   input goes through render change tracking; a global one calls `shadow::invalidate_cached_maps()` (the renderer does at
-  play start, play end and return to foreground). Whether casters draw from clusters is in the settings key, with a number
-  that grows when a mesh's clusters arrive (`shadow_cluster_draws::get_content_key`). A kept map keeps the clusters of its
-  casters in the store (`shadow_cluster_draws::keep`).
+  play start, play end and return to foreground). Whether casters draw from clusters is in the settings key. When clusters that a
+  light waited for are ready (`shadowmap_generator::update_asked_clusters`, which also keeps the clusters of kept maps in the
+  store), its casters are collected again: a cascade is drawn anew only when what it holds moved to clusters, a local light's
+  maps are.
 - An atlas tile placed again, even on the same square, has a new placement serial: another light may have drawn
   there in between.
-- The sun's reach test follows the camera per submesh, so its cascade keys also take the collected batches'
-  content hash; local lights key on caster facts alone.
+- The sun's reach test follows the view per submesh, so its cascade keys also take the collected batches'
+  content hash; local lights key on caster facts alone. Nothing in that test may follow the camera frame by frame, or a
+  turning camera draws every cascade anew: it tests a view wider than the camera's, held until the camera leaves it
+  or its lens changes (`held_view.h`), and leaves out what nearer cascades hold by `get_cascade_nesting`, which moves in
+  coarser steps than they do. A source that leaves out parts of itself by those nesting parts says so
+  (`shadow_geometry_source::leaves_out_nested`): they are then in its key.
+- A model whose box reaches a view of a light is marked rendered even when none of its parts do. Unmarked, its parts' boxes go out of
+  date, all of them are drawn then, and it comes and goes every other frame.
 - Static copy: a local light in the atlas with moving casters in reach restores the casters that hold still from a
   copy (`shadow_atlas::get_static_frame_buffer`, `fs_shadowmaps_restore.eshader`) and draws only the movers. A caster
   is a mover while its last change in `render_interest::shadow_caster` `is_settling` over `MOVER_SETTLE_FRAMES`.

@@ -43,7 +43,7 @@ void cluster_pass::init(rtti::context& ctx)
 {
     // Uniforms before programs: the OpenGL renderer wires a program's uniforms at link time.
     programs_.cache_uniforms();
-    writer_.init(ctx, true);
+    writer_.init(ctx);
 }
 
 void cluster_pass::set_debug_view_wanted(bool is_wanted)

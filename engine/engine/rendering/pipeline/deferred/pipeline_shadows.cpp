@@ -96,7 +96,10 @@ void deferred::build_shadows(const run_context& run)
     skipped_shadow_lights_ = 0;
     // A probe capture is no view of the statistics.
     gpu_frame_counts* counts = run.is_camera_run() && gpu_counts_.is_counting() ? &gpu_counts_ : nullptr;
-    shadow_resources_->begin_run(run.params.limits, gather_shadow_lights(run), find_cluster_store(run), counts);
+    shadow_resources_->begin_run(
+        run.params.limits,
+        gather_shadow_lights(run),
+        {.store = find_cluster_store(run), .counts = counts, .pyramids = &hiz_pass_, .targets = &run.rview});
     // Before any light renders: reserving can grow the atlas or step lights down, which moves tiles.
     reserve_shadow_atlas_tiles(run.render_cam);
 

@@ -435,9 +435,9 @@ struct shadow_reach
  *
  * @param frustums The light frustums, @p view_count of them, nearest cascade first.
  * @param world_bounds World AABB of the caster (a whole model, or one submesh instance).
- * @param nesting_frustums For a directional light, each cascade's crop less the lighting's
- *                         edge band, nearest first (see above); null for point / spot lights,
- *                         whose views face different directions.
+ * @param nesting_frustums For a directional light, each cascade's nesting part
+ *                         (shadow::get_cascade_nesting), nearest first; null for point / spot
+ *                         lights, whose views face different directions.
  * @param reach Rejects the caster outright when the light does not reach it, or its shadow
  *              cannot reach the view. Applied first, because it can clear the whole mask.
  * @param candidate_mask Views to consider at all; the others stay cleared. For a submesh pass

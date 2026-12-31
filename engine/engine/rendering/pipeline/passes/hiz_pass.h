@@ -17,20 +17,40 @@ namespace unravel
 class hiz_pass
 {
 public:
+    /// A depth to read, which need not be a texture of the engine's own.
+    struct depth_source
+    {
+        depth_source() = default;
+        depth_source(const gfx::texture::ptr& depth);
+        depth_source(bgfx::TextureHandle depth, const usize32_t& depth_size);
+
+        bgfx::TextureHandle texture{bgfx::kInvalidHandle};
+        usize32_t size;
+    };
+
+    /// What each texel of the pyramid holds.
+    enum class reduction : uint8_t
+    {
+        /// The nearest depth under it: what a marched ray may hit.
+        nearest,
+        /// The farthest depth under it: a surface behind it is hidden everywhere there (occlusion tests). The output is one of
+        /// get_farthest_desc().
+        farthest,
+        /// The same of a depth that is not reversed, a shadow map's, as if it were.
+        farthest_of_standard_depth,
+    };
+
     struct run_params
     {
-        gfx::texture::ptr depth_buffer;   ///< Source depth buffer
+        depth_source depth_buffer;        ///< Source depth buffer
         gfx::texture::ptr output_hiz;     ///< Output Hi-Z texture (must be R32F or R16F format with mips)
-        /// Each texel holds the farthest depth under it instead of the nearest: a surface behind it is hidden everywhere
-        /// there (occlusion tests), where the nearest is what a marched ray may hit. The output is one of
-        /// get_farthest_desc().
-        bool farthest = false;
+        reduction holds = reduction::nearest;
         /// The views to build mip 0 and then the coarser mips in, made earlier so that the views made in between run
-        /// after them; without them the pass makes its own.
+        /// after them, which may be one twice; without them the pass makes its own.
         hpp::optional<std::array<bgfx::ViewId, 2>> views;
     };
 
-    /// The output with run_params::farthest for a depth buffer of @p depth_size: half its size, rounded down, as if that were a
+    /// The output that holds the farthest depths of a depth buffer of @p depth_size: half its size, rounded down, as if that were a
     /// mip above it. R32F for the depth's precision, a full mip chain, compute-written and read texel by texel.
     static auto get_farthest_desc(usize32_t depth_size) -> gfx::texture_desc;
 
@@ -68,10 +88,14 @@ private:
         }
     };
 
+    /// What builds mip 0 of a pyramid that holds @p holds.
+    auto get_generate(reduction holds) -> hiz_generate_program&;
+
     hiz_generate_program hiz_generate_;     ///< Initial Hi-Z generation compute program
-    hiz_generate_program hiz_generate_farthest_; ///< Its counterpart for run_params::farthest
+    hiz_generate_program hiz_generate_farthest_; ///< Its counterpart for reduction::farthest
+    hiz_generate_program hiz_generate_farthest_standard_; ///< And for reduction::farthest_of_standard_depth; built when first used
     hiz_downsample_program hiz_downsample_; ///< Hi-Z downsampling compute program
-    hiz_downsample_program hiz_downsample_farthest_; ///< Its farthest-depth variant (run_params::farthest)
+    hiz_downsample_program hiz_downsample_farthest_; ///< Its counterpart for the farthest depths
 };
 
 } // namespace unravel 

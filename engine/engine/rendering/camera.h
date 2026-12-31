@@ -206,6 +206,13 @@ public:
     auto get_projection_unjittered() const -> math::transform;
 
     /**
+     * @brief What the camera sees through a lens without its jitter.
+     *
+     * @param widening How much wider and taller the lens is, as shares of its width and height.
+     */
+    auto get_frustum_unjittered(const math::vec2& widening = math::vec2(0.0f)) const -> math::frustum;
+
+    /**
      * @brief Retrieves the current view matrix.
      *
      * @return The current view matrix.

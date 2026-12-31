@@ -37,8 +37,11 @@ public:
      *
      * @param compute_shader The compute shader asset.
      * @param variant The compute shader's variant, as its .eshader lists it.
+     * @param is_wanted Whether the program builds now (set_wanted).
      */
-    gpu_program(asset_handle<gfx::shader> compute_shader, std::string variant = gfx::shader::DEFAULT_VARIANT);
+    gpu_program(asset_handle<gfx::shader> compute_shader,
+                std::string variant = gfx::shader::DEFAULT_VARIANT,
+                bool is_wanted = true);
 
     /**
      * @brief Constructor to create a program from vertex and fragment shader assets.

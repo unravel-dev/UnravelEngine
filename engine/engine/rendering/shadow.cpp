@@ -152,18 +152,31 @@ constexpr double CASCADE_ORIGIN_STEP = 64.0;
 /// Render frames a caster's shadow must hold still before it joins a light's static copy: one that changed recently
 /// is expected to change again, and every caster joining or leaving renders the copy again.
 constexpr uint64_t MOVER_SETTLE_FRAMES = 30;
+/// How far the sides of the held view (held_view_) stand off, as a share of the Shadow Distance.
+constexpr float HELD_VIEW_MARGIN = 0.02f;
 /// Casters that hold still a light needs in reach before it draws over a static copy: below that, drawing them again
 /// costs less than restoring the whole tile.
 constexpr uint32_t STATIC_COPY_MIN_CASTERS = 4;
 
-/// The most render passes one light's maps take: four cascades, each blurred in two passes. A point light takes ten at
-/// most, its static copy and its map with a view ahead and four faces each.
-constexpr bgfx::ViewId SHADOW_MAX_LIGHT_PASSES = 12;
+/// The most render passes one light's maps take: four cascades, each with the three views that leave out hidden clusters
+/// (shadow_map_occlusion). A blurred cascade takes three, a point light ten at most: its static copy and its map with a view
+/// ahead and four faces each.
+constexpr bgfx::ViewId SHADOW_MAX_LIGHT_PASSES = 16;
 
 /// What the maps clear to: the blur fails on completely white regions.
 constexpr uint32_t SHADOW_CLEAR_COLOR = 0xfefefefe;
 constexpr float SHADOW_CLEAR_DEPTH = 1.0f;
 constexpr uint8_t SHADOW_CLEAR_STENCIL = 0;
+
+/// How many clusters a cascade lists at least where it leaves out the hidden ones (shadow_map_occlusion): with fewer, building the
+/// depth pyramids takes longer than drawing what they hide. The pyramids cost as much as the map has texels, its casters only about
+/// as much as it is wide, so a map twice as wide needs twice the clusters.
+constexpr auto get_least_tested_clusters(uint32_t map_size) -> uint32_t
+{
+    constexpr uint32_t CLUSTERS_PER_TEXEL_OF_WIDTH = 88;
+    constexpr uint32_t LEAST_WIDTH = 1024;
+    return CLUSTERS_PER_TEXEL_OF_WIDTH * std::max(map_size, LEAST_WIDTH);
+}
 
 /// Where a view lies in the texture it is read from, in uv.
 struct map_placement
@@ -198,6 +211,13 @@ constexpr float TETRAHEDRON_NORMALS[TetrahedronFaces::Count][4] = {{0.0f, -0.577
 
 constexpr const char* SHADOW_MAP_PASS_NAMES[ShadowMapRenderTargets::Count] = {
     "Shadowmap Pass 1", "Shadowmap Pass 2", "Shadowmap Pass 3", "Shadowmap Pass 4"};
+
+constexpr const char* SHADOW_LAST_DEPTH_PASS_NAMES[ShadowMapRenderTargets::Count] = {
+    "Shadowmap Last Depth 1", "Shadowmap Last Depth 2", "Shadowmap Last Depth 3", "Shadowmap Last Depth 4"};
+constexpr const char* SHADOW_DRAWN_DEPTH_PASS_NAMES[ShadowMapRenderTargets::Count] = {
+    "Shadowmap Drawn Depth 1", "Shadowmap Drawn Depth 2", "Shadowmap Drawn Depth 3", "Shadowmap Drawn Depth 4"};
+constexpr const char* SHADOW_REVEALED_PASS_NAMES[ShadowMapRenderTargets::Count] = {
+    "Shadowmap Revealed 1", "Shadowmap Revealed 2", "Shadowmap Revealed 3", "Shadowmap Revealed 4"};
 
 constexpr const char* SHADOW_VERTICAL_BLUR_PASS_NAMES[ShadowMapRenderTargets::Count] = {
     "Shadowmap VBlur Pass 0", "Shadowmap VBlur Pass 1", "Shadowmap VBlur Pass 2", "Shadowmap VBlur Pass 3"};
@@ -251,6 +271,40 @@ auto mix_floats(uint64_t key, const float* values, size_t count) -> uint64_t
         key = mix_key(key, bits);
     }
     return key;
+}
+
+auto mix_frustum(uint64_t key, const math::frustum& frustum) -> uint64_t
+{
+    for(const auto& plane : frustum.planes)
+    {
+        key = mix_floats(key, math::value_ptr(plane.data), 4);
+    }
+    return key;
+}
+
+/// Mixes @p value into the hash of every view of @p view_mask, a bit each.
+void mix_into_views(uint64_t (&view_hashes)[ShadowMapRenderTargets::Count], uint8_t view_mask, uint64_t value)
+{
+    for(uint8_t ii = 0; ii < ShadowMapRenderTargets::Count; ++ii)
+    {
+        if((view_mask & (1u << ii)) != 0u)
+        {
+            view_hashes[ii] = mix_key(view_hashes[ii], value);
+        }
+    }
+}
+
+/// Mixes into the hash of every cascade of @p view_mask the nesting parts of the nearer ones, which @p nesting_frustums holds.
+void mix_nesting_into_views(uint64_t (&view_hashes)[ShadowMapRenderTargets::Count],
+                            uint8_t view_mask,
+                            const math::frustum* nesting_frustums)
+{
+    uint64_t nearer = 0;
+    for(uint8_t ii = 0; (view_mask >> ii) != 0u; ++ii)
+    {
+        mix_into_views(view_hashes, uint8_t(view_mask & (1u << ii)), nearer);
+        nearer = mix_frustum(nearer, nesting_frustums[ii]);
+    }
 }
 
 std::atomic<bool> map_caching_enabled{true};
@@ -349,6 +403,7 @@ void shadowmap_generator::destroy_own_maps()
         bgfx::destroy(rt_blur_);
         rt_blur_ = {bgfx::kInvalidHandle};
     }
+    drawn_cascades_ = {};
     if(destroyed)
     {
         invalidate_view_keys();
@@ -662,7 +717,7 @@ void shadowmap_generator::read_light(const light& l)
 
 void shadowmap_generator::update(const camera& cam, const light& l, const math::transform& ltrans)
 {
-    direction_ = ltrans.z_unit_axis();
+    const math::vec3 last_direction = std::exchange(direction_, ltrans.z_unit_axis());
     // A spot or point light's matrices take offsets from the light; the cascades set theirs from the camera.
     origin_ = ltrans.get_position();
     light_bounds_ = l.compute_world_bounds_sphere(origin_, direction_);
@@ -681,6 +736,7 @@ void shadowmap_generator::update(const camera& cam, const light& l, const math::
             break;
         default:
             fit_cascades(l, cam);
+            hold_view(cam, direction_ != last_direction);
             break;
     }
     update_bias_values();
@@ -903,16 +959,17 @@ void shadowmap_generator::fit_cascades(const light& l, const camera& cam)
     // The projection the cascades are cropped from.
     float base_proj[16];
     bx::mtxOrtho(base_proj, -1.0f, 1.0f, -1.0f, 1.0f, -settings_.far_plane, settings_.far_plane, 0.0f, false);
-    // Its scale and offset across the map, less @p edge_band at each edge, and the depth range centred on the crop.
-    const auto crop_projection = [&](float* result, const cascade_crop& crop, float edge_band)
+    // The scale of @p crop with its middle at @p offset, less @p margin of half its width at each side, and the depth range
+    // centred on the crop.
+    const auto crop_projection = [&](float* result, const cascade_crop& crop, const float* offset, float margin)
     {
-        const float share = 1.0f - 2.0f * edge_band;
+        const float share = 1.0f - margin;
         float crop_matrix[16];
         bx::mtxIdentity(crop_matrix);
         crop_matrix[0] = crop.scale / share;
         crop_matrix[5] = crop.scale / share;
-        crop_matrix[12] = crop.offset[0] / share;
-        crop_matrix[13] = crop.offset[1] / share;
+        crop_matrix[12] = offset[0] / share;
+        crop_matrix[13] = offset[1] / share;
         crop_matrix[14] = -crop.depth_center;
         bx::mtxMul(result, crop_matrix, base_proj);
     };
@@ -929,19 +986,29 @@ void shadowmap_generator::fit_cascades(const light& l, const camera& cam)
         // Where the world's texel grid starts in the map: the casters' dither keeps to the world's texels with it.
         cascade_dither_origins_[ii] = get_cascade_dither_origin(crop, origin_light, current_shadow_map_size_);
 
-        crop_projection(light_proj_[ii], crop, 0.0f);
+        crop_projection(light_proj_[ii], crop, crop.offset, 0.0f);
         light_frustums_[ii].update(absolute_view, math::make_mat4(light_proj_[ii]));
-        // Less the band at its edges where the lighting leaves receivers to the next cascade: a caster held whole by
-        // the rest shadows no receiver of a farther cascade.
+        // A caster held whole by this part shadows no receiver of a farther cascade.
+        const cascade_nesting nesting = get_cascade_nesting(crop, input);
         float nesting_proj[16];
-        crop_projection(nesting_proj, crop, cascade_edge_band);
+        crop_projection(nesting_proj, crop, nesting.offset, nesting.margin);
         nesting_frustums_[ii].update(absolute_view, math::make_mat4(nesting_proj));
-        nesting_margins_[ii] = 2.0f * cascade_edge_band * crop.half_size;
 
         float clip_to_map[16];
         bx::mtxMul(clip_to_map, light_proj_[ii], bias);
         bx::mtxMul(shadow_map_mtx_[ii], light_view, clip_to_map);
     }
+}
+
+void shadowmap_generator::hold_view(const camera& cam, bool is_turning)
+{
+    // Every cascade of a light that turns is drawn again, so a wider view would only add casters.
+    if(!is_map_caching_enabled() || is_turning)
+    {
+        held_view_.reset();
+        return;
+    }
+    held_view_.update(cam, settings_.far_plane * HELD_VIEW_MARGIN);
 }
 
 void shadowmap_generator::update_bias_values()
@@ -1011,11 +1078,8 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
     // Work out what every view would draw, then render only the views whose content changed (shadow map caching): the
     // others keep last frame's content, untouched (no clear, no draws). Decided before any view is set up: a light
     // that renders nothing takes no views.
+    update_asked_clusters();
     shadow_collection collection = prepare_shadow_casters(models, records, cam);
-    if(auto* cluster_draws = resources_->get_cluster_draws(); cluster_draws != nullptr)
-    {
-        cluster_draws->keep(cluster_meshes_);
-    }
     if(!collection.reuse_all && is_directional)
     {
         collect_shadow_casters(models, records, cam, caster_filter::all, collection);
@@ -1131,12 +1195,36 @@ auto shadowmap_generator::take_map_views(uint8_t render_views, bool is_restored)
     }
     for(uint8_t ii = 0; ii < get_view_count(); ++ii)
     {
-        if((render_views & (1u << ii)) != 0u)
+        if((render_views & (1u << ii)) == 0u)
+        {
+            continue;
+        }
+        if(!tests_occlusion(ii))
         {
             views.maps[ii] = gfx::render_pass(SHADOW_MAP_PASS_NAMES[ii]).id;
+            continue;
         }
+        const uint32_t size = current_shadow_map_size_;
+        shadow_map_occlusion& occlusion = views.occlusion[ii].emplace();
+        occlusion.map = {bgfx::getTexture(rt_shadow_map_[ii]), {size, size}};
+        occlusion.last = drawn_cascades_[ii]->place;
+        occlusion.last_depth = gfx::render_pass(SHADOW_LAST_DEPTH_PASS_NAMES[ii]).id;
+        views.maps[ii] = gfx::render_pass(SHADOW_MAP_PASS_NAMES[ii]).id;
+        occlusion.drawn_depth = gfx::render_pass(SHADOW_DRAWN_DEPTH_PASS_NAMES[ii]).id;
+        occlusion.revealed = gfx::render_pass(SHADOW_REVEALED_PASS_NAMES[ii]).id;
     }
     return views;
+}
+
+auto shadowmap_generator::tests_occlusion(uint8_t view) const -> bool
+{
+    if(!resources_->get_casters().cluster_batches[view].has_batches() || !resources_->get_cluster_draws()->can_test_occlusion())
+    {
+        return false;
+    }
+    // Color maps share their depth, so none of them holds what hid its casters last.
+    const bool keeps_depth = has_cascades() && !has_color_maps() && drawn_cascades_[view].has_value();
+    return keeps_depth && drawn_cascades_[view]->listed_clusters >= get_least_tested_clusters(current_shadow_map_size_);
 }
 
 auto shadowmap_generator::uses_stencil_mask() const -> bool
@@ -1152,24 +1240,28 @@ void shadowmap_generator::begin_cascades(const map_views& views, uint8_t render_
         {
             continue;
         }
-        const bgfx::ViewId view = views.maps[ii];
-        const view_rect rect = get_view_rect(ii);
-        bgfx::setViewRect(view, rect.x, rect.y, rect.width, rect.height);
-        const view_transform transform = get_view_transform(ii);
-        bgfx::setViewTransform(view, transform.view, transform.projection);
-        // The cascades' views take offsets from origin_ (gfx::set_view_origin).
-        gfx::set_view_origin(view, math::value_ptr(origin_));
-        // Their casters' dither counts from where the world's texel grid starts in each map.
-        const float dither_origin[2] = {cascade_dither_origins_[ii].x, cascade_dither_origins_[ii].y};
-        gfx::set_view_dither_origin(view, dither_origin);
-        bgfx::setViewFrameBuffer(view, rt_shadow_map_[ii]);
-        bgfx::setViewClear(view,
-                           get_map_clear_flags(),
-                           SHADOW_CLEAR_COLOR,
-                           SHADOW_CLEAR_DEPTH,
-                           SHADOW_CLEAR_STENCIL);
-        bgfx::touch(view);
+        begin_cascade_view(views.maps[ii], ii, get_map_clear_flags());
+        if(views.occlusion[ii])
+        {
+            begin_cascade_view(views.occlusion[ii]->revealed, ii, BGFX_CLEAR_NONE);
+        }
     }
+}
+
+void shadowmap_generator::begin_cascade_view(bgfx::ViewId view, uint8_t cascade, uint16_t clear_flags) const
+{
+    const view_rect rect = get_view_rect(cascade);
+    bgfx::setViewRect(view, rect.x, rect.y, rect.width, rect.height);
+    const view_transform transform = get_view_transform(cascade);
+    bgfx::setViewTransform(view, transform.view, transform.projection);
+    // The cascades' views take offsets from origin_ (gfx::set_view_origin).
+    gfx::set_view_origin(view, math::value_ptr(origin_));
+    // Their casters' dither counts from where the world's texel grid starts in each map.
+    const float dither_origin[2] = {cascade_dither_origins_[cascade].x, cascade_dither_origins_[cascade].y};
+    gfx::set_view_dither_origin(view, dither_origin);
+    bgfx::setViewFrameBuffer(view, rt_shadow_map_[cascade]);
+    bgfx::setViewClear(view, clear_flags, SHADOW_CLEAR_COLOR, SHADOW_CLEAR_DEPTH, SHADOW_CLEAR_STENCIL);
+    bgfx::touch(view);
 }
 
 void shadowmap_generator::begin_local_light_map(const map_views& views,
@@ -1260,7 +1352,8 @@ auto shadowmap_generator::make_caster_test(const camera& cam) const -> caster_te
     // the one to trigger it.
     if(has_cascades())
     {
-        test.reach.view_frustum = &cam.get_frustum();
+        const auto* held = held_view_.find();
+        test.reach.view_frustum = held != nullptr ? held : &cam.get_frustum();
         test.reach.light_direction = direction_;
         test.reach.max_distance = settings_.far_plane;
     }
@@ -1294,20 +1387,19 @@ auto shadowmap_generator::prepare_shadow_casters(const shadow_map_models_t& mode
     if(can_reuse_all_views(collection.casters_key))
     {
         collection.reuse_all = true;
-        mark_reused_casters(models, records, gfx::get_render_frame());
     }
     return collection;
 }
 
 void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models,
-                                               const model_render_records& records,
+                                               model_render_records& records,
                                                const camera& cam,
                                                uint64_t batching_bits,
                                                shadow_collection& collection)
 {
     const uint8_t view_count = get_view_count();
     const uint64_t frame = gfx::get_render_frame();
-    uint64_t key = mix_key(batching_bits, models.size());
+    uint64_t key = mix_key(mix_key(batching_bits, models.size()), arrived_clusters_);
     uint64_t static_key = 0;
     for(uint8_t ii = 0; ii < view_count; ++ii)
     {
@@ -1315,37 +1407,17 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
         key = mix_key(key, settings_key);
         static_key = mix_key(static_key, settings_key);
     }
-    // A directional light's caster test follows the camera, for the submeshes too. Unjittered: the jitter moves the
-    // frustum every frame by less than a pixel.
-    if(has_cascades())
+    // A directional light's caster test follows the view, for the submeshes too.
+    if(const auto* held = held_view_.find(); has_cascades() && held != nullptr)
     {
-        const math::mat4 view_projection = cam.get_view_projection_unjittered();
-        key = mix_floats(key, math::value_ptr(view_projection), 16);
+        key = mix_frustum(key, *held);
     }
-    // Mixes @p value into the content hash of every view of @p view_mask.
-    const auto mix_into_views = [&](uint8_t view_mask, uint64_t value)
-    {
-        for(uint8_t ii = 0; ii < view_count; ++ii)
-        {
-            if((view_mask & (1u << ii)) != 0u)
-            {
-                collection.view_hashes[ii] = mix_key(collection.view_hashes[ii], value);
-            }
-        }
-    };
     caster_facts_.resize(models.size());
     for(size_t caster_index = 0; caster_index < models.size(); ++caster_index)
     {
         const auto& element = models[caster_index];
         auto& facts = caster_facts_[caster_index];
         const entt::entity entity = element.entity.entity();
-        // The list changed under this place: the mark of whatever held it does not apply. Marked rendered, as every
-        // caster in reach was before it was last collected.
-        if(facts.entity != entity)
-        {
-            facts.entity = entity;
-            facts.is_marked = true;
-        }
         // The caster test of the pose-aware world AABB. Bind-pose local bounds are never used - they don't track
         // node/bone animation. This is the model-level reject in front of the per-submesh tests, which fall back to
         // "visible" while a model's proxy bounds are stale (model_component::get_submit_extras); the world bounds are
@@ -1371,7 +1443,6 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
         key = mix_key(key, facts.view_mask);
         if(facts.view_mask == 0u)
         {
-            facts.is_marked = false;
             continue;
         }
         if(!is_model)
@@ -1381,10 +1452,17 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
             const uint64_t source_key = element.instances != nullptr ? element.instances->get_mesh_shadow_key()
                                                                      : element.geometry->get_shadow_key();
             key = mix_key(key, source_key);
-            mix_into_views(facts.view_mask, source_key);
+            mix_into_views(collection.view_hashes, facts.view_mask, source_key);
+            if(has_cascades() && element.geometry != nullptr && element.geometry->leaves_out_nested())
+            {
+                mix_nesting_into_views(collection.view_hashes, facts.view_mask, nesting_frustums_);
+            }
             collection.has_movers = true;
             continue;
         }
+        // Marked whether or not any of its parts is drawn: the boxes of the parts of a model that nothing marks go out of date, all of
+        // them are drawn then, and it would come and go every other frame.
+        records.mark_rendered(element.slot, frame);
         facts.lod_index = records.pick_lod(element.slot,
                                            cam,
                                            screen_radius_squared,
@@ -1393,14 +1471,19 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
         // (an emissive pulse) keeps the map.
         const uint64_t change_frame = record->shadow_change_frame;
         facts.content_hash = mix_key(uint64_t(entt::to_integral(entity)), change_frame);
-        facts.content_hash = mix_key(facts.content_hash, facts.lod_index);
+        key = mix_key(key, facts.lod_index);
+        // What a cascade is collected from tells which levels it draws, which those drawn from clusters have none of.
+        if(!has_cascades())
+        {
+            facts.content_hash = mix_key(facts.content_hash, facts.lod_index);
+        }
         // A mask or an offset that follows the time or the camera changes the shadow every frame without an edit.
         if(record->is_shadow_animated)
         {
             facts.content_hash = mix_key(facts.content_hash, frame);
         }
         key = mix_key(key, facts.content_hash);
-        mix_into_views(facts.view_mask, facts.content_hash);
+        mix_into_views(collection.view_hashes, facts.view_mask, facts.content_hash);
         facts.is_mover = record->is_shadow_animated || is_settling(change_frame, MOVER_SETTLE_FRAMES, frame);
         if(facts.is_mover)
         {
@@ -1465,9 +1548,13 @@ auto collect_model_casts(const drawn_model& drawn,
         // The clusters are those of every level of detail, so one batch takes the model whichever it asks for.
         const bool asks_clusters = cluster_draws != nullptr && takes_clusters(drawn, draw, lod_index);
         const bool is_clustered = asks_clusters && cluster_draws->takes(drawn, draw, lod_index);
-        if(asks_clusters && (casters.cluster_meshes.empty() || casters.cluster_meshes.back() != draw.shape))
+        if(asks_clusters)
         {
-            casters.cluster_meshes.push_back(draw.shape);
+            // The parts of a model often follow one another.
+            if(casters.asked.empty() || casters.asked.back() != draw.shape)
+            {
+                casters.asked.push_back(draw.shape);
+            }
         }
         model_draw taken = draw;
         taken.lod_index = is_clustered ? 0 : draw.lod_index;
@@ -1518,7 +1605,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
     // Mesh particles are instanced whatever the project's batching setting: they have no other path.
     bool has_instanced_casters = false;
 
-    // For CSM (directional lights) a caster fully inside a nearer cascade's crop less its edge band
+    // For CSM (directional lights) a caster fully inside a nearer cascade's nesting part
     // is not drawn into the farther (larger) cascades. This is exact ONLY because the
     // lighting shader samples the smallest cascade whose crop holds the receiver inside that band
     // (fs_pbr_lighting.sh, CalculateSurfaceShadow): a caster that shadows a receiver
@@ -1542,11 +1629,6 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
         {
             casters.taken.push_back(uint32_t(caster_index));
         }
-        else if(filter == caster_filter::movers_only && facts.is_marked)
-        {
-            // Drawn from the static copy: marked rendered as when it was collected into it.
-            records.mark_rendered(models[caster_index].slot, frame);
-        }
     }
     const auto get_slot = [&](size_t index)
     {
@@ -1557,9 +1639,8 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
         records.prefetch_draws(get_slot, taken_index);
         const uint32_t caster_index = casters.taken[taken_index];
         const auto& element = models[caster_index];
-        auto& facts = caster_facts_[caster_index];
+        const auto& facts = caster_facts_[caster_index];
         const uint8_t view_mask = facts.view_mask;
-        facts.is_marked = false;
 
         if(element.instances != nullptr)
         {
@@ -1599,21 +1680,21 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
         {
             // Drawn by submit_shadow_casters, into the views that render.
             casters.individuals.push_back({&element, facts.lod_index, view_mask, ways});
+            // The content of a batch tells which level it draws.
+            mix_into_views(collection.view_hashes, view_mask, facts.lod_index);
         }
         const uint8_t drawn_views = batched_views | (ways.draws_alone() ? view_mask : uint8_t(0));
         if(drawn_views != 0u)
         {
             ++collection.models_by_views[drawn_views];
-            records.mark_rendered(element.slot, frame);
-            facts.is_marked = true;
             collection.anything_collected = true;
         }
     }
 
-    note_cluster_meshes(filter);
+    note_asked_clusters(filter);
     collection.has_static_batches = static_batching_enabled || has_instanced_casters;
-    // The reach test keeps submeshes by the camera, which the casters' facts do not see: a cascade's content is also
-    // what was collected into it.
+    // The reach test keeps submeshes by the view, which the casters' facts do not see: a cascade's content is also what was
+    // collected into it.
     if(has_cascades())
     {
         for(uint8_t ii = 0; ii < view_count; ++ii)
@@ -1642,7 +1723,7 @@ auto shadowmap_generator::count_held_casters(const shadow_map_models_t& models) 
     uint32_t count = 0;
     for(size_t caster_index = 0; caster_index < models.size(); ++caster_index)
     {
-        count += caster_facts_[caster_index].is_marked && models[caster_index].is_model() ? 1u : 0u;
+        count += caster_facts_[caster_index].view_mask != 0u && models[caster_index].is_model() ? 1u : 0u;
     }
     return count;
 }
@@ -1657,30 +1738,37 @@ auto shadowmap_generator::can_reuse_all_views(uint64_t casters_key) const -> boo
     return std::all_of(view_key_valid_, view_key_valid_ + view_count, [](bool is_valid) { return is_valid; });
 }
 
-void shadowmap_generator::note_cluster_meshes(caster_filter filter)
+void shadowmap_generator::note_asked_clusters(caster_filter filter)
 {
     // The movers are drawn over a static copy, which holds the others.
     if(filter != caster_filter::movers_only)
     {
-        cluster_meshes_.clear();
+        asked_clusters_.clear();
     }
-    auto& asked = resources_->get_casters().cluster_meshes;
-    cluster_meshes_.insert(cluster_meshes_.end(), asked.begin(), asked.end());
-    std::sort(cluster_meshes_.begin(), cluster_meshes_.end());
-    cluster_meshes_.erase(std::unique(cluster_meshes_.begin(), cluster_meshes_.end()), cluster_meshes_.end());
+    for(const mesh* shape : resources_->get_casters().asked)
+    {
+        const auto [asked, is_new] = asked_clusters_.try_emplace(shape, false);
+        if(is_new)
+        {
+            asked->second = !resources_->get_cluster_draws()->is_ready(shape);
+        }
+    }
 }
 
-void shadowmap_generator::mark_reused_casters(const shadow_map_models_t& models,
-                                              model_render_records& records,
-                                              uint64_t frame) const
+void shadowmap_generator::update_asked_clusters()
 {
-    // The casters are the ones the last collection saw (the key holds every one of them, in order).
-    for(size_t caster_index = 0; caster_index < models.size(); ++caster_index)
+    auto* cluster_draws = resources_->get_cluster_draws();
+    if(cluster_draws == nullptr)
     {
-        const auto& element = models[caster_index];
-        if(caster_facts_[caster_index].is_marked && element.is_model())
+        return;
+    }
+    for(auto& [shape, is_waiting] : asked_clusters_)
+    {
+        cluster_draws->keep(shape);
+        if(is_waiting && cluster_draws->is_ready(shape))
         {
-            records.mark_rendered(element.slot, frame);
+            is_waiting = false;
+            ++arrived_clusters_;
         }
     }
 }
@@ -1693,9 +1781,13 @@ auto shadowmap_generator::compute_view_key(uint8_t view, const shadow_collection
 auto shadowmap_generator::compute_view_settings_key(uint8_t view) const -> uint64_t
 {
     uint64_t key = mix_key(get_cached_maps_epoch(), current_shadow_map_size_);
-    // What the clusters of a caster draw follows from the matrices below, but not whether it is drawn from them.
-    const auto* cluster_draws = resources_->get_cluster_draws();
-    key = mix_key(key, cluster_draws != nullptr ? cluster_draws->get_content_key() : 0);
+    // What the clusters of a caster draw follows from the matrices below, but not whether it is drawn from them. A cascade tells
+    // that by what is collected into it.
+    key = mix_key(key, resources_->get_cluster_draws() != nullptr ? 1u : 0u);
+    if(!has_cascades())
+    {
+        key = mix_key(key, arrived_clusters_);
+    }
     key = mix_key(key,
                   uint64_t(settings_.type) | uint64_t(settings_.depth) << 8u | uint64_t(settings_.impl) << 16u |
                       uint64_t(settings_.is_stencil_packed) << 24u);
@@ -1891,6 +1983,13 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
     {
         stats->drawn_shadow_casters += count_drawn_casters(collection, view_mask);
     }
+    for(uint8_t ii = 0; ii < get_view_count(); ++ii)
+    {
+        if((view_mask & (1u << ii)) != 0u)
+        {
+            drawn_cascades_[ii].reset();
+        }
+    }
     auto& casters = resources_->get_casters();
     for(const auto& caster : casters.individuals)
     {
@@ -1936,16 +2035,20 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
         const caster_render_state render_state = get_caster_state(ii);
         if(collection.has_static_batches)
         {
-            submit_batched_shadow_geometry_cascade(casters.batches[ii], view_id, render_state, false, nullptr, stats);
+            submit_batched_shadow_geometry_cascade(casters.batches[ii], view_id, render_state, false, nullptr, nullptr, stats);
         }
-        if(resources_->get_cluster_draws() != nullptr)
+        const auto* cluster_draws = resources_->get_cluster_draws();
+        if(cluster_draws != nullptr && casters.cluster_batches[ii].has_batches())
         {
             const cluster_view seen = make_cluster_view(ii);
-            submit_batched_shadow_geometry_cascade(casters.cluster_batches[ii], view_id, render_state, false, &seen, stats);
+            const auto* occlusion = views.occlusion[ii] ? &*views.occlusion[ii] : nullptr;
+            submit_batched_shadow_geometry_cascade(
+                casters.cluster_batches[ii], view_id, render_state, false, &seen, occlusion, stats);
+            drawn_cascades_[ii] = {{seen.raster.view_proj, seen.origin}, cluster_draws->get_listed_clusters()};
         }
         if(collection.has_skinned_batches)
         {
-            submit_batched_shadow_geometry_cascade(casters.skinned_batches[ii], view_id, render_state, true, nullptr, stats);
+            submit_batched_shadow_geometry_cascade(casters.skinned_batches[ii], view_id, render_state, true, nullptr, nullptr, stats);
         }
         if(collection.has_runs)
         {
@@ -1973,7 +2076,6 @@ auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
         draw.face_count = get_view_count();
         draw.faces = light_frustums_;
         draw.nesting_faces = get_nesting_frustums();
-        draw.nesting_margins = nesting_margins_;
         draw.light = this;
         draw.drawn_faces = drawn_faces;
         draw.begin_program = [this](const material& mat, const std::string& vertex_variant)
@@ -2108,6 +2210,7 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
                                                                 const caster_render_state& render_state,
                                                                 bool skinned,
                                                                 const cluster_view* clusters,
+                                                                const shadow_map_occlusion* occlusion,
                                                                 ::unravel::rendering::pipeline_stats* stats)
 {
     // Prepare batches for rendering
@@ -2127,7 +2230,7 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
     const cluster_draw_buffers* cluster_buffers = nullptr;
     if(clusters != nullptr)
     {
-        cluster_buffers = resources_->get_cluster_draws()->dispatch(view_id, *clusters, collector);
+        cluster_buffers = resources_->get_cluster_draws()->dispatch(view_id, *clusters, collector, occlusion);
         if(cluster_buffers == nullptr)
         {
             collector.clear();
@@ -2212,9 +2315,8 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
         if(cluster_buffers != nullptr)
         {
             set_caster_state(batch->key.cull, render_state);
-            // A shadow map has one pass.
             cluster_draw_writer::submit(view_id,
-                                        UINT16_MAX,
+                                        occlusion != nullptr ? occlusion->revealed : UINT16_MAX,
                                         prog->native_handle(),
                                         *mesh_ptr,
                                         *cluster_buffers,
@@ -2244,9 +2346,9 @@ auto shadowmap_generator::make_cluster_view(uint8_t view) const -> cluster_view
     // Of a perspective map, a texel's size is that at a distance of one.
     const float texel = has_cascades() ? values_.csm_texel_world[view] : values_.persp_texel_params[0];
     const math::vec4 viewpoint = has_cascades() ? math::vec4(-direction_, 0.0f) : math::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+    const view_rect rect = get_view_rect(view);
     const view_transform transform = get_view_transform(view);
     const math::mat4 view_proj = math::make_mat4(transform.projection) * math::make_mat4(transform.view);
-    const view_rect rect = get_view_rect(view);
     return cluster_view::make(light_frustums_[view],
                               origin_,
                               viewpoint,

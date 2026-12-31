@@ -23,6 +23,8 @@ constexpr uint32_t FOLIAGE_CULL_GROUP = 64;
 constexpr uint32_t FOLIAGE_CULL_MAX_FACES = 6;
 /// Planes a face has: a frustum's six.
 constexpr uint32_t FOLIAGE_CULL_FACE_PLANES = 6;
+/// Planes one cull tests at most: those of every face, then those of every face's nesting part.
+constexpr uint32_t FOLIAGE_CULL_PLANES = 2 * FOLIAGE_CULL_MAX_FACES * FOLIAGE_CULL_FACE_PLANES;
 /// The flags of a type's row: its mesh is loaded; it casts shadows.
 constexpr uint32_t FOLIAGE_CULL_TYPE_DRAWN = 1;
 constexpr uint32_t FOLIAGE_CULL_TYPE_CASTS_SHADOWS = 2;
@@ -153,7 +155,8 @@ struct foliage_cull_constant
 inline constexpr foliage_cull_constant FOLIAGE_CULL_CONSTANTS[] = {
     {"FOLIAGE_CULL_GROUP", FOLIAGE_CULL_GROUP},
     {"FOLIAGE_CULL_MAX_FACES", FOLIAGE_CULL_MAX_FACES},
-    {"FOLIAGE_CULL_PLANES", FOLIAGE_CULL_MAX_FACES * FOLIAGE_CULL_FACE_PLANES},
+    {"FOLIAGE_CULL_FACE_PLANES", FOLIAGE_CULL_FACE_PLANES},
+    {"FOLIAGE_CULL_PLANES", FOLIAGE_CULL_PLANES},
     {"FOLIAGE_CULL_ROW_GROUPS", MAX_DISPATCH_GROUPS_PER_AXIS},
     {"FOLIAGE_MAX_LODS", FOLIAGE_MAX_LODS},
     {"FOLIAGE_MIN_FADE", FOLIAGE_MIN_FADE},

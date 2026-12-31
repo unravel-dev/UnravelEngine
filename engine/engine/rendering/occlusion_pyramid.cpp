@@ -2,7 +2,7 @@
 
 #include <engine/rendering/default_textures.h>
 
-#include <array>
+#include <graphics/graphics.h>
 
 namespace unravel
 {
@@ -14,6 +14,30 @@ constexpr uint8_t occlusion_pyramid_stage = 7;
 constexpr uint16_t occlusion_vectors = 7;
 
 } // namespace
+
+auto build_occlusion_pyramid(hiz_pass& pass,
+                             gfx::render_view& rview,
+                             const occlusion_source& source,
+                             const gfx::texture::ptr& texture,
+                             const std::array<bgfx::ViewId, 2>& views) -> occlusion_pyramid
+{
+    hiz_pass::run_params params;
+    params.depth_buffer = source.depth;
+    params.output_hiz = texture;
+    params.holds = source.is_standard_depth ? hiz_pass::reduction::farthest_of_standard_depth : hiz_pass::reduction::farthest;
+    params.views = views;
+    if(!pass.run(rview, params))
+    {
+        return {};
+    }
+    occlusion_pyramid pyramid{.texture = texture, .view_proj = source.view_proj, .eye = source.eye, .frame = gfx::get_render_frame()};
+    // The depths are reversed as they are read, and what is tested against them with this: z = w - z.
+    for(int column = 0; source.is_standard_depth && column < 4; ++column)
+    {
+        pyramid.view_proj[column][2] = pyramid.view_proj[column][3] - pyramid.view_proj[column][2];
+    }
+    return pyramid;
+}
 
 void occlusion_uniforms::cache_uniforms()
 {

@@ -310,7 +310,7 @@ public:
         float weight = 1.0f;
         /// The GI tier: each cell traces two pairs of opposite rays a frame at Epic, one pair below.
         gi_project_settings::quality_level quality = gi_project_settings::quality_level::epic;
-        /// The view's depth as a pyramid of the farthest depth under each texel (hiz_pass::run_params::farthest):
+        /// The view's depth as a pyramid of the farthest depth under each texel (hiz_pass::reduction::farthest):
         /// a cell behind every surface of its screen tile traces nothing. Null traces every cell.
         gfx::texture::ptr farthest_depth;
 

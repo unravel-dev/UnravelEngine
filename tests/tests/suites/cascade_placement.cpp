@@ -8,7 +8,7 @@
  * What it pins:
  *   - a cascade's size, texel and slice end depend only on the settings and the lens: they are the same wherever the
  *     camera is and whichever way it or the sun faces, so shadow edges hold still while the camera moves or turns;
- *   - stabilized crops sit on steps of cascade_snap_texels texels of absolute light space and their depth centres on
+ *   - stabilized crops sit on steps of get_cascade_snap_texels() texels of absolute light space and their depth centres on
  *     the depth grid, for any origin;
  *   - a caster's dither, counted from its cascade's dither origin, falls on the same texels of the world wherever a
  *     stabilized crop and the origin move;
@@ -313,21 +313,72 @@ void test_crops_sit_on_absolute_grids()
         for(std::uint32_t cascade = 0; cascade < placement.count; ++cascade)
         {
             const auto& crop = placement.crops[cascade];
+            const double snap_texels = double(get_cascade_snap_texels(input.map_size, cascade + 1 == placement.count));
             for(int axis = 0; axis < 2; ++axis)
             {
-                // In steps of cascade_snap_texels: a step counts as one here.
+                // In steps of get_cascade_snap_texels(): a step counts as one here.
                 const double steps = (double(crop.offset[axis]) - double(crop.scale) * input.origin_light[axis]) *
-                                     half_map / double(cascade_snap_texels);
-                worst_texel = std::max(worst_texel, std::abs(steps - std::round(steps)) * double(cascade_snap_texels));
+                                     half_map / snap_texels;
+                worst_texel = std::max(worst_texel, std::abs(steps - std::round(steps)) * snap_texels);
             }
             const double steps = (double(crop.depth_center) + input.origin_light[2]) / depth_step;
             worst_depth = std::max(worst_depth, std::abs(steps - std::round(steps)));
         }
     }
     check(worst_texel < 0.01,
-          "crops sit on steps of " + std::to_string(cascade_snap_texels) + " whole texels of absolute light space (worst " +
+          "crops sit on their steps of whole texels of absolute light space (worst " +
               std::to_string(worst_texel) + " texel)");
     check(worst_depth < 0.001, "depth centres sit on the depth grid (worst " + std::to_string(worst_depth) + " step)");
+}
+
+void test_nesting_lies_in_the_crop()
+{
+    std::printf("test_nesting_lies_in_the_crop\n");
+    constexpr double tolerance = 1e-4;
+    const auto views = make_view_sweep();
+    double worst_outside = -1.0;
+    std::uint32_t crop_moves = 0;
+    std::uint32_t nesting_moves = 0;
+    for(const std::uint32_t map_size : {512u, 1024u, 2048u, 4096u})
+    {
+        auto input = make_input(views[views.size() / 2]);
+        input.map_size = map_size;
+        input.origin_light[0] = 512.3;
+        cascade_crop last_crop;
+        cascade_nesting last_nesting;
+        // A camera that walks across the light: 2 cm at a time over 40 m.
+        for(int index = 0; index < 2000; ++index)
+        {
+            input.camera_to_light[12] = float(index) * 0.02f;
+            input.camera_to_light[13] = float(index) * -0.013f;
+            const auto crop = place_cascades(input).crops[1];
+            const auto nesting = get_cascade_nesting(crop, input);
+            for(int axis = 0; axis < 2; ++axis)
+            {
+                const double shift = std::abs(double(nesting.offset[axis]) - double(crop.offset[axis]));
+                // How far it reaches past the crop less the lighting's band.
+                worst_outside = std::max(worst_outside, shift + 2.0 * double(cascade_edge_band) - double(nesting.margin));
+            }
+            if(index != 0)
+            {
+                crop_moves += crop.offset[0] != last_crop.offset[0] ? 1u : 0u;
+                nesting_moves += nesting.offset[0] != last_nesting.offset[0] ? 1u : 0u;
+            }
+            last_crop = crop;
+            last_nesting = nesting;
+        }
+    }
+    check(worst_outside < tolerance,
+          "the nesting part lies in the crop less the edge band (worst " + std::to_string(worst_outside) + ")");
+    check(nesting_moves > 0u && nesting_moves * 3u < crop_moves,
+          "the nesting part moves less often than the crop (" + std::to_string(nesting_moves) + " of " +
+              std::to_string(crop_moves) + ")");
+    auto unsteady = make_input(views[views.size() / 2]);
+    unsteady.stabilize = false;
+    const auto crop = place_cascades(unsteady).crops[1];
+    const auto nesting = get_cascade_nesting(crop, unsteady);
+    check(nesting.offset[0] == crop.offset[0] && nesting.offset[1] == crop.offset[1] && nesting.margin == 2.0f * cascade_edge_band,
+          "that of a crop that is not stabilized is all of it but the edge band");
 }
 
 /// A map pixel: its column, and its row counted down the map.
@@ -910,6 +961,7 @@ void run_cascade_placement_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_sizes_hold_for_every_view());
     RUN_CASE(test_crops_sit_on_absolute_grids());
+    RUN_CASE(test_nesting_lies_in_the_crop());
     RUN_CASE(test_dither_keeps_to_the_world());
     RUN_CASE(test_every_view_point_is_covered());
     RUN_CASE(test_cascades_keep_slice_spheres());

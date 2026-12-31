@@ -8,8 +8,10 @@ Shadow map caching: [change-tracking.md](change-tracking.md).
 
 Sun shadow edges never move while the camera moves or turns (`shadow::place_cascades`; suite "cascade placement").
 
-- A cascade keeps its texel size during play, and its crop moves only in steps of `cascade_snap_texels` whole texels of
+- A cascade keeps its texel size during play, and its crop moves only in steps of `get_cascade_snap_texels` whole texels of
   absolute light space. A crop sized per frame, fitted to what the view sees, makes every edge in it swim.
+- A longer step draws a kept map less often and leaves receivers less of each crop: the cascades before the last lose reach,
+  the last one grows and its texels with it, so its step is a quarter of theirs (`last_cascade_snap_share`).
 - The sizes come from the settings and the lens alone (Split 1 to 3, in metres, end the inner cascades' slices).
 - The crops are placed around the camera's view, never from the scene: each inner crop covers the view from where the
   one before it stops, as far as its size reaches, and the last crop holds the whole view.
@@ -22,8 +24,8 @@ Sun shadow edges never move while the camera moves or turns (`shadow::place_casc
   `fs_pbr_lighting.sh`, `mg_forward.sh` and `particle_lighting.sh`): widen one, widen both.
 - The cascade a receiver reads (the smallest crop holding it inside the edge band) and the nested-cascade caster culling
   are one contract: change both. A caster is left out of the farther cascades only when it lies inside a nearer crop less
-  that band (the generator's nesting frustums, `compute_shadow_view_mask`). The foliage culls take the same frustums, and
-  the GPU cull a margin per face (`u_foliage_cull_nesting`).
+  that band and the slack of its steps (`get_cascade_nesting`, `compute_shadow_view_mask`). The foliage culls take the same frustums,
+  the GPU cull as the planes after those of the faces (`u_foliage_cull_planes`).
 
 ## Dithered casters
 
@@ -31,7 +33,7 @@ Sun shadow edges never move while the camera moves or turns (`shadow::place_casc
   crops step over the world, so a pattern keyed on the pixel cuts the same leaves differently at every step and the
   shadow's edges boil while the camera turns.
 - `viewIgn16x16` counts from the cascade's grid origin (`get_cascade_dither_origin`, set per view with
-  `gfx::set_view_dither_origin`; every other view counts from 0). The snap step of 2 texels keeps the GPU's 2x2 pixel
+  `gfx::set_view_dither_origin`; every other view counts from 0). The even snap step keeps the GPU's 2x2 pixel
   quads, whose differences pick texture mips, on the same texels of the world.
 - To check a change: hold the placement where it was (a temporary hook after `place_cascades` in `shadow.cpp`), turn the
   camera a few degrees and compare a capture with a live one at the same camera. They match within capture noise.

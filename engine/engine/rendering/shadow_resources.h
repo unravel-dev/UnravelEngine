@@ -155,8 +155,8 @@ struct gathered_casters
     /// the skinned ones (skinned mesh batching), and the runs of packed instances the instanced sources add.
     std::vector<shadow_batch_collector> batches;
     std::vector<shadow_batch_collector> cluster_batches;
-    /// The meshes whose clusters were asked for, those that are still being opened too. One may be there more than once.
-    std::vector<const mesh*> cluster_meshes;
+    /// The meshes whose clusters the maps were to be drawn from. One may be there more than once.
+    std::vector<const mesh*> asked;
     std::vector<shadow_batch_collector> skinned_batches;
     std::vector<instanced_run_list> runs;
     std::vector<individual_caster> individuals;
@@ -196,10 +196,9 @@ public:
      * the frame a scene appears in pays for them rather than the one a light comes into view in, and a project whose
      * lights cast no shadows never does. Wishes for the ones the run may use (shadow_programs::request), and releases
      * those no caster used for a while.
-     * @param clusters What the run draws its large casters from; null for their levels of detail.
-     * @param counts Takes what the graphics card counts of those it draws (shadow_cluster_draws::begin_run).
+     * @param clusters What the run draws its large casters from clusters with; without a store it draws their levels of detail.
      */
-    void begin_run(const feature_limits& limits, const casting_lights& lights, cluster_store* clusters, gpu_frame_counts* counts);
+    void begin_run(const feature_limits& limits, const casting_lights& lights, const shadow_cluster_run& clusters);
 
     /// What draws casters from clusters; null while the run draws none.
     auto get_cluster_draws() const -> shadow_cluster_draws*;

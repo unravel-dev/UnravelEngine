@@ -35,6 +35,7 @@
 #include <engine/rendering/ecs/components/light_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/ecs/systems/model_system.h>
+#include <engine/rendering/held_view.h>
 #include <engine/rendering/light.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
@@ -102,6 +103,58 @@ void test_materials_revisions()
     mdl.update_material_instances();
     check(get_changed_aspects(after_shared_edit, mdl.get_materials_change_keys()) == render_change::emission,
           "a first emissive override moves only emission");
+}
+
+void test_held_view()
+{
+    std::printf("a view is held while the camera turns and walks within it\n");
+    camera cam;
+    cam.set_viewport_size(usize32_t(1280, 720));
+    cam.set_fov(60.0f);
+    cam.set_far_clip(200.0f);
+    const auto look = [&](float x, float degrees)
+    {
+        const float angle = math::radians(degrees);
+        const math::vec3 eye(x, 2.0f, 0.0f);
+        cam.look_at(eye, eye + math::vec3(std::sin(angle), 0.0f, std::cos(angle)));
+    };
+    const auto holds_camera = [&](const held_view& view)
+    {
+        const math::frustum seen = cam.get_frustum_unjittered();
+        return view.find()->classify_vertices(seen.points.data(), seen.points.size()) == math::volume_query::inside;
+    };
+    held_view view;
+    check(view.find() == nullptr, "none is held at first");
+    look(0.0f, 0.0f);
+    view.update(cam, 4.0f);
+    require(view.find() != nullptr, "an update holds one");
+    const auto first = view.find()->planes;
+    const auto is_first = [&]()
+    {
+        return std::equal(first.begin(),
+                          first.end(),
+                          view.find()->planes.begin(),
+                          [](const math::plane& lhs, const math::plane& rhs)
+                          {
+                              return lhs.data == rhs.data;
+                          });
+    };
+    look(1.0f, 3.0f);
+    view.update(cam, 4.0f);
+    check(is_first() && holds_camera(view), "a camera that turns by 3 degrees and walks a metre stays within it");
+    look(1.0f, 40.0f);
+    view.update(cam, 4.0f);
+    check(!is_first() && holds_camera(view), "one that turns out of it gets a new one around it");
+    const auto turned = view.find()->points;
+    cam.set_fov(15.0f);
+    view.update(cam, 4.0f);
+    const auto get_width = [](const auto& points)
+    {
+        return math::length(points[math::volume_geometry_point::right_top_far] - points[math::volume_geometry_point::left_top_far]);
+    };
+    check(holds_camera(view) && get_width(view.find()->points) < 0.5f * get_width(turned), "one that zooms in gets a narrower one");
+    view.reset();
+    check(view.find() == nullptr, "a reset lets go of it");
 }
 
 void test_change_stamps()
@@ -340,11 +393,12 @@ void test_maps_take_the_passes_they_need()
         check_eq(render_empty_maps(cascades, sun), rendered, "a cascade count out of range renders the nearest one");
     }
     sun.directional_shadow_params.num_splits = 4;
-    // A small step moves the near cascades by whole texels of theirs and less than one texel of the far ones.
+    // Short of the step a cascade moves by (cascade_snap_share), then past that of the near ones and short of the far ones'.
     shadow::shadowmap_generator cascades(resources);
     render_empty_maps(cascades, sun);
-    const uint32_t moved = render_empty_maps(cascades, sun, math::vec3(0.1f, 0.0f, 0.1f));
-    std::printf("  %u of 4 cascades render after a small step of the camera\n", moved);
+    check_eq(render_empty_maps(cascades, sun, math::vec3(0.02f, 0.0f, 0.02f)), 0u, "a camera that moves a little keeps every map");
+    const uint32_t moved = render_empty_maps(cascades, sun, math::vec3(1.0f, 0.0f, 1.0f));
+    std::printf("  %u of 4 cascades render after a step of the camera\n", moved);
     check(moved > 0u && moved < 4u, "only the cascades that render take a pass");
     gfx::render_pass::reset();
 }
@@ -533,6 +587,7 @@ void test_depth_is_the_placing_cameras()
 void run_shadow_caching_suite(rtti::context& ctx)
 {
     RUN_CASE(test_materials_revisions());
+    RUN_CASE(test_held_view());
     RUN_CASE(test_change_stamps());
     RUN_CASE(test_model_swap_stamps());
     RUN_CASE(test_material_reload_stamps());

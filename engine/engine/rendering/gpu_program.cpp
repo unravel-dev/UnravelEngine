@@ -48,7 +48,8 @@ auto describe_varying_mismatches(const gfx::shader& vertex, const gfx::shader& f
     return fmt::format("{}", fmt::join(mismatches, ", "));
 }
 
-gpu_program::gpu_program(asset_handle<gfx::shader> compute_shader, std::string variant)
+gpu_program::gpu_program(asset_handle<gfx::shader> compute_shader, std::string variant, bool is_wanted)
+    : is_wanted_(is_wanted)
 {
     attach_shader(std::move(compute_shader), std::move(variant));
     populate();

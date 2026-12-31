@@ -3,9 +3,10 @@
 #include <engine/rendering/batch_collector.h>
 #include <engine/rendering/clusters/cluster_stats.h>
 #include <engine/rendering/pipeline/passes/cluster_draw_writer.h>
+#include <engine/rendering/pipeline/passes/hiz_pass.h>
 
 #include <context/context.hpp>
-#include <hpp/span.hpp>
+#include <graphics/render_view.h>
 
 #include <bgfx/bgfx.h>
 
@@ -19,6 +20,40 @@ struct model_draw;
 
 namespace shadow
 {
+
+/// What a pipeline run draws its casters from clusters with.
+struct shadow_cluster_run
+{
+    /// Null draws none from clusters.
+    cluster_store* store = nullptr;
+    /// Takes what the graphics card counts of its draws, for as long as the run lasts; null for none.
+    gpu_frame_counts* counts = nullptr;
+    /// Builds the depth pyramid that hides clusters, in a texture of @ref targets. Both are there with a store.
+    hiz_pass* pyramids = nullptr;
+    gfx::render_view* targets = nullptr;
+};
+
+/// Where a map lies: the view-projection of offsets from @ref origin that it is drawn with.
+struct shadow_map_place
+{
+    math::mat4 view_proj{1.0f};
+    math::vec3 origin{0.0f};
+};
+
+/**
+ * @brief How a map leaves out the clusters that are hidden from its light. Those behind what the map showed the last time are not
+ *        drawn at first; then its depth so far tells which of them are hidden no more, and they are drawn over it.
+ */
+struct shadow_map_occlusion
+{
+    /// The map, a depth alone, and where it lay the last time it was drawn.
+    hiz_pass::depth_source map;
+    shadow_map_place last;
+    /// Three views of its own: before that of the map's draws, after it, and one for the draws of what is hidden no more.
+    bgfx::ViewId last_depth = 0;
+    bgfx::ViewId drawn_depth = 0;
+    bgfx::ViewId revealed = 0;
+};
 
 /**
  * @brief Draws the large rigid casters of the lights' shadow maps from clusters (cluster_mesh). Every light shares it.
@@ -34,33 +69,43 @@ public:
     auto operator=(const shadow_cluster_draws&) -> shadow_cluster_draws& = delete;
 
     /**
-     * @brief Starts the maps of a pipeline run, drawn from the clusters in @p store. Null draws none from clusters, as while
-     *        the programs are loading: the rest is for a run that is_running() alone.
-     * @param counts Takes what the graphics card counts of its draws, for as long as the run lasts; null for none.
+     * @brief Starts the maps of @p run. It draws none from clusters while the programs are loading: the rest is for one that
+     *        is_running() alone.
      */
-    void begin_run(cluster_store* store, gpu_frame_counts* counts);
+    void begin_run(const shadow_cluster_run& run);
     auto is_running() const -> bool
     {
-        return store_ != nullptr;
+        return run_.store != nullptr;
     }
+    /// Whether a map can leave out hidden clusters (shadow_map_occlusion).
+    auto can_test_occlusion() const -> bool;
 
-    /// Another number, never 0, whenever maps drawn from the same casters may hold something else.
-    auto get_content_key() const -> uint64_t;
+    /// Whether the clusters of @p shape are ready to be drawn.
+    auto is_ready(const mesh* shape) const -> bool;
 
     /// Whether @p draw, a cast of @p drawn at level of detail @p lod_index, is drawn from clusters (draws_from_clusters).
     auto takes(const drawn_model& drawn, const model_draw& draw, uint32_t lod_index) const -> bool;
 
-    /// Keeps the clusters of @p meshes, which the maps that are not drawn again this frame hold: drawing them again would
-    /// read those from the disk.
-    void keep(hpp::span<const mesh* const> meshes);
+    /// Keeps the clusters of @p shape, which a map holds that may not be drawn again this frame: drawing it again would read them
+    /// from the disk.
+    void keep(const mesh* shape);
 
     /**
      * @brief Dispatches in view @p view what draws the prepared batches of @p casters into the map that @p seen is of. Each
      *        batch gets its first draw.
+     * @param occlusion Leaves out what is hidden; null for none.
      * @return What the draws read, for this view alone; null when the map sees none.
      */
-    auto dispatch(bgfx::ViewId view, const cluster_view& seen, const shadow_batch_collector& casters)
-        -> const cluster_draw_buffers*;
+    auto dispatch(bgfx::ViewId view,
+                  const cluster_view& seen,
+                  const shadow_batch_collector& casters,
+                  const shadow_map_occlusion* occlusion) -> const cluster_draw_buffers*;
+
+    /// How many clusters the last dispatch() listed for the graphics card to pick from.
+    auto get_listed_clusters() const -> uint32_t
+    {
+        return list_.get_cluster_count();
+    }
 
     /// What the run let the graphics card draw, after its last map.
     auto get_stats() const -> const cluster_stats&
@@ -69,13 +114,14 @@ public:
     }
 
 private:
+    /// Builds the pyramid of @p map, which lies at @p place, in view @p view. Without a texture where it cannot.
+    auto build_pyramid(const hiz_pass::depth_source& map, const shadow_map_place& place, bgfx::ViewId view) const -> occlusion_pyramid;
+
     cluster_draw_writer writer_;
-    /// Null while it is not running.
-    cluster_store* store_ = nullptr;
+    /// Without a store while it is not running.
+    shadow_cluster_run run_;
     cluster_draw_list list_;
     cluster_stats stats_;
-    /// Null while the run counts nothing.
-    gpu_frame_counts* counts_ = nullptr;
 };
 
 } // namespace shadow

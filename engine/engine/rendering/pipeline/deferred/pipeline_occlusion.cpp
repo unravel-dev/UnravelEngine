@@ -98,14 +98,17 @@ void deferred::finish_occlusion_test(const run_context& run, const occlusion_tes
 auto deferred::build_occlusion_pyramid(const run_context& run, const occlusion_test& test, const gfx::texture::ptr& texture) -> occlusion_pyramid
 {
     const auto& gbuffer = run.rview.fbo_find("GBUFFER");
-    if(!gbuffer || !build_farthest_depth(run.rview, gbuffer->get_texture(4), texture, {test.pyramid_generate, test.pyramid_downsample}))
+    if(!gbuffer)
     {
         return {};
     }
-    return {.texture = texture,
-            .view_proj = run.render_cam.get_view_projection_relative().get_matrix(),
-            .eye = run.render_cam.get_position(),
-            .frame = gfx::get_render_frame()};
+    return ::unravel::build_occlusion_pyramid(hiz_pass_,
+                                              run.rview,
+                                              {.depth = gbuffer->get_texture(4),
+                                               .view_proj = run.render_cam.get_view_projection_relative().get_matrix(),
+                                               .eye = run.render_cam.get_position()},
+                                              texture,
+                                              {test.pyramid_generate, test.pyramid_downsample});
 }
 
 auto deferred::build_farthest_depth(gfx::render_view& rview,
@@ -116,7 +119,7 @@ auto deferred::build_farthest_depth(gfx::render_view& rview,
     hiz_pass::run_params params;
     params.depth_buffer = depth;
     params.output_hiz = pyramid;
-    params.farthest = true;
+    params.holds = hiz_pass::reduction::farthest;
     params.views = views;
     return hiz_pass_.run(rview, params);
 }

@@ -52,14 +52,15 @@ struct cascade_section_bounds
     }
 };
 
-/// Share of a crop's half width that receivers can use on a map of @p map_size texels: the shaders' edge band on each
-/// side, half the step a snap moves the crop by (cascade_snap_texels) and a texel and a half for the filter.
-auto get_cascade_usable_share(std::uint32_t map_size) -> double
+/// Share of a crop's half width that receivers can use on the maps of @p input: the shaders' edge band on each side, half the
+/// step a snap moves the crop by and a texel and a half for the filter. @p is_last: of the last cascade.
+auto get_cascade_usable_share(const cascade_placement_input& input, bool is_last) -> double
 {
-    const double texels = double(std::max(map_size, CASCADE_MIN_MAP_SIZE));
-    const double margin_texels = 0.5 * double(cascade_snap_texels) + 1.5;
-    // A texel is 2 / texels of the half width.
-    return 1.0 - 2.0 * double(cascade_edge_band) - 2.0 * margin_texels / texels;
+    const std::uint32_t map_size = std::max(input.map_size, CASCADE_MIN_MAP_SIZE);
+    const double step = input.stabilize ? double(get_cascade_snap_texels(map_size, is_last)) : 0.0;
+    const double margin_texels = 0.5 * step + 1.5;
+    // A texel is 2 / map_size of the half width.
+    return 1.0 - 2.0 * double(cascade_edge_band) - 2.0 * margin_texels / double(map_size);
 }
 
 /// Radius of the sphere around the corners' average of the view section [near_depth, far_depth]: its far corners are
@@ -155,14 +156,12 @@ auto find_cascade_farthest_fit(double start, double far_depth, const Fits& fits,
     return fitting;
 }
 
-/// Crop offset @p offset moved to the nearest step of cascade_snap_texels whole texels of absolute light space (the
-/// origin's own light-space position @p origin taken out, then put back): the grid stays fixed to the world wherever the
-/// origin is.
-auto snap_cascade_offset(double offset, double scale, double origin, std::uint32_t map_size) -> double
+/// Crop offset @p offset moved to the nearest step of @p step whole texels of absolute light space (the origin's own light-space
+/// position @p origin taken out, then put back): the grid stays fixed to the world wherever the origin is.
+auto snap_cascade_offset(double offset, double scale, double origin, std::uint32_t map_size, double step) -> double
 {
     const double half_map = double(map_size) * 0.5;
     const double origin_offset = scale * origin;
-    const double step = double(cascade_snap_texels);
     return std::round((offset - origin_offset) * half_map / step) * step / half_map + origin_offset;
 }
 
@@ -200,7 +199,8 @@ void size_cascades(cascade_placement& placement,
         {
             // The whole view in any direction: the sphere of [near, far] inside the usable part. The cascades before it
             // reach farther or less far as the camera turns, and the last one holds whatever they leave.
-            half_size = get_cascade_rounded_half_size(get_cascade_section_radius(lens, near_depth, far_depth) / usable_share,
+            half_size = get_cascade_rounded_half_size(get_cascade_section_radius(lens, near_depth, far_depth) /
+                                                          get_cascade_usable_share(input, true),
                                                       input.stabilize);
             reach = far_depth;
         }
@@ -221,7 +221,8 @@ void set_cascade_crop_center(cascade_crop& crop,
                              double center_x,
                              double center_y,
                              double depth_center,
-                             double far_depth)
+                             double far_depth,
+                             bool is_last)
 {
     const std::uint32_t map_size = std::max(input.map_size, CASCADE_MIN_MAP_SIZE);
     const double scale = double(crop.scale);
@@ -229,8 +230,9 @@ void set_cascade_crop_center(cascade_crop& crop,
     double offset_y = -scale * center_y;
     if(input.stabilize)
     {
-        offset_x = snap_cascade_offset(offset_x, scale, input.origin_light[0], map_size);
-        offset_y = snap_cascade_offset(offset_y, scale, input.origin_light[1], map_size);
+        const auto step = double(get_cascade_snap_texels(map_size, is_last));
+        offset_x = snap_cascade_offset(offset_x, scale, input.origin_light[0], map_size, step);
+        offset_y = snap_cascade_offset(offset_y, scale, input.origin_light[1], map_size, step);
         // The depth centre holds still until the camera moves a step along the light, so a still map keeps its
         // matrices; the 2 * far deep range gives up at most half a step of its margin for it.
         const double depth_step = far_depth * double(cascade_depth_snap_fraction);
@@ -264,7 +266,7 @@ auto place_cascade_over_view(cascade_crop& crop,
                                                                         .get_half_extent() <= usable;
                                                          });
     const auto bounds = get_cascade_section_bounds(lens, input.camera_to_light, section_near, section_far);
-    set_cascade_crop_center(crop, input, bounds.get_center(0), bounds.get_center(1), bounds.get_center(2), far_depth);
+    set_cascade_crop_center(crop, input, bounds.get_center(0), bounds.get_center(1), bounds.get_center(2), far_depth, false);
     crop.section_near = float(section_near);
     crop.section_far = float(section_far);
     return section_far;
@@ -284,7 +286,7 @@ void place_last_cascade(cascade_crop& crop,
                                   : double(CASCADE_FADE_START_MAX);
     const double unfaded_far = std::max(near_depth, far_depth * fade_start);
     const double depth_center = get_cascade_section_bounds(lens, input.camera_to_light, near_depth, unfaded_far).get_center(2);
-    set_cascade_crop_center(crop, input, bounds.get_center(0), bounds.get_center(1), depth_center, far_depth);
+    set_cascade_crop_center(crop, input, bounds.get_center(0), bounds.get_center(1), depth_center, far_depth, true);
     crop.section_near = float(near_depth);
     crop.section_far = float(far_depth);
 }
@@ -307,6 +309,13 @@ void place_cascade_sections(cascade_placement& placement,
 }
 
 } // namespace
+
+auto get_cascade_snap_texels(std::uint32_t map_size, bool is_last) -> std::uint32_t
+{
+    const float share = is_last ? last_cascade_snap_share : cascade_snap_share;
+    const auto pairs = std::uint32_t(float(std::max(map_size, CASCADE_MIN_MAP_SIZE)) * share * 0.5f);
+    return 2u * std::max(pairs, 1u);
+}
 
 auto get_practical_split_depth(float near_depth,
                                float far_depth,
@@ -341,11 +350,32 @@ auto place_cascades(const cascade_placement_input& input) -> cascade_placement
     const double far_depth = std::max(double(input.far_plane), near_depth * 2.0);
     const double half_height = std::tan(double(input.fov_y_degrees) * 3.14159265358979323846 / 360.0);
     const cascade_lens lens{half_height * double(input.aspect), half_height};
-    const double usable_share = get_cascade_usable_share(input.map_size);
+    // Of the cascades before the last.
+    const double usable_share = get_cascade_usable_share(input, false);
 
     size_cascades(placement, input, lens, near_depth, far_depth, usable_share);
     place_cascade_sections(placement, input, lens, near_depth, far_depth, usable_share);
     return placement;
+}
+
+auto get_cascade_nesting(const cascade_crop& crop, const cascade_placement_input& input) -> cascade_nesting
+{
+    // In half widths of the crop, as its offset is.
+    cascade_nesting nesting{{crop.offset[0], crop.offset[1]}, 2.0f * cascade_edge_band};
+    if(!input.stabilize)
+    {
+        return nesting;
+    }
+    const std::uint32_t size = std::max(input.map_size, CASCADE_MIN_MAP_SIZE);
+    const double step = double(cascade_nesting_steps * get_cascade_snap_texels(size, false));
+    for(int axis = 0; axis < 2; ++axis)
+    {
+        nesting.offset[axis] =
+            float(snap_cascade_offset(double(crop.offset[axis]), double(crop.scale), input.origin_light[axis], size, step));
+    }
+    // A texel is 2 / size, and the crop lies at most half a step to either side of this part's centre.
+    nesting.margin += float(step) / float(size);
+    return nesting;
 }
 
 auto get_cascade_dither_origin(const cascade_crop& crop, const double origin_light[3], std::uint32_t map_size)
