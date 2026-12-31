@@ -94,18 +94,6 @@ auto encode_octahedral(const math::vec3& v) -> uint32_t
     return math::packSnorm2x16(p);
 }
 
-auto read_positions(mesh& source, const std::vector<uint32_t>& vertices) -> std::vector<math::vec3>
-{
-    const mesh_attribute_reader reader{source.get_vertex_format(), source.get_system_vb()};
-    std::vector<math::vec3> positions;
-    positions.reserve(vertices.size());
-    for(const uint32_t vertex : vertices)
-    {
-        positions.emplace_back(reader.read(bgfx::Attrib::Position, vertex, math::vec4(0.0f)));
-    }
-    return positions;
-}
-
 /// The vertices @p taken of @p source, which lie at @p positions, in traced_vertex_words words each (make_traced_geometry).
 /// A mesh without a second texture coordinate repeats its first, one without a colour is white, as the G-buffer's materials
 /// read them.
@@ -152,7 +140,8 @@ auto measure_error(mesh& source, uint32_t index, const raytracing::gpu_tree& tre
     float farthest = 0.0f;
     if(!corners.empty())
     {
-        for(const math::vec3& position : read_positions(source, take_used_vertices(corners)))
+        const std::vector<uint32_t> vertices = take_used_vertices(corners);
+        for(const math::vec3& position : read_vertex_positions(source.get_vertex_format(), source.get_system_vb(), vertices))
         {
             // A triangle nearer than the farthest so far ends the search: this position changes nothing.
             farthest = std::max(farthest, raytracing::get_distance(tree, position, farthest));
@@ -179,7 +168,7 @@ auto build_lod(mesh& source, uint32_t index, uint32_t lod) -> built_lod
         return built;
     }
     const std::vector<uint32_t> taken = take_used_vertices(indices);
-    const std::vector<math::vec3> positions = read_positions(source, taken);
+    const std::vector<math::vec3> positions = read_vertex_positions(source.get_vertex_format(), source.get_system_vb(), taken);
     raytracing::triangle_scene scene;
     raytracing::gpu_tree tree;
     if(!scene.build(positions, indices, raytracing::backend::native) || !scene.export_gpu_tree(tree) || tree.node_children.empty())

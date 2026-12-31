@@ -32,7 +32,7 @@ vec3 GiQuantizeCardLighting(vec3 lighting, ivec2 texel, float frame_index)
 /// compound that, while rgba16f's own step is 16 times finer and drifts the blend by under half a percent.
 vec3 GiQuantizeBounceLighting(vec3 lighting, ivec2 texel, float frame_index)
 {
-#if BGFX_SHADER_LANGUAGE_WGSL
+#if GI_BOUNCE_ATLAS_IS_RGBA16F
 	return lighting;
 #else
 	return GiQuantizeCardLighting(lighting, texel, frame_index);

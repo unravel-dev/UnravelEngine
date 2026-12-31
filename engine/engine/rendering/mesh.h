@@ -16,6 +16,7 @@
 #include <hpp/uuid.hpp>
 #include <math/math.h>
 
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -463,9 +464,14 @@ public:
         uint32_t face_count = 0;
         ///< Submeshes for this LOD (face ranges may differ from base LOD)
         std::vector<mesh::submesh> submeshes;
-        ///< The simplifier's error of the level, in shape and attributes: a mean around the worst vertex, the largest of
-        ///< any submesh, as a share of the longest side of that submesh's box
+        ///< The simplifier's error of the level, in shape and attributes: a mean around the worst vertex. Like the two
+        ///< after it the largest of any submesh, as a share of the diameter of that submesh's bounding sphere, and
+        ///< infinite where it is not known (here a level that dropped leaf cards)
         float simplification_error = 0.0f;
+        ///< How far the level lies from full detail at most (measure_lod_shape_errors)
+        float shape_error = std::numeric_limits<float>::infinity();
+        ///< The same for all but the farthest hundredth of the level, which says how the surface as a whole changed
+        float common_shape_error = std::numeric_limits<float>::infinity();
     };
 
     /**
@@ -1590,8 +1596,6 @@ protected:
     auto find_lod_level(uint32_t lod_index) const -> const lod_level*;
     ///< Current LOD count (including base LOD 0).
     uint32_t lod_count_ = 1;
-    /// Works the unseen sizes out of the levels' errors, whenever the levels are set.
-    void update_lod_unseen_sizes();
     /// See get_lod_unseen_sizes.
     lod_unseen_sizes lod_unseen_sizes_{};
 

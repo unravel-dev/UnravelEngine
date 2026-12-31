@@ -75,7 +75,7 @@ Triangles (`world_triangles`, the scene for `RT_BACKEND_TRIANGLES`, which the pa
 - Shaders read whole rows through a typed uvec4 view (`gpu_resource::make_uint4_buffer`, `make_dynamic_uint4_buffer`):
   raw `Load4` is slower on D3D12, which promises it no row alignment.
 - A LOD's error is how far the full detail's vertices lie from its surface, measured when it is built. The importer's
-  error does not serve: it weighs normals and UVs in and is relative to the submesh's size.
+  errors do not serve: each is the largest of all submeshes, and a mesh that bends has none.
 - `get_detail_loss` says what the traced submeshes lack, also while finer LODs are still read: check it before judging
   a traced image.
 

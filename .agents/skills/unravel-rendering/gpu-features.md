@@ -24,6 +24,10 @@ WebGPU change, and the shader buffers that keep vertex shaders within the weakes
   feature, and `runs_shader` drops the compute shaders of features the device does not run.
 - An image declared `IMAGE*_RO` is a texture binding on D3D and needs no row entry; a read through a read-write
   binding is a typed UAV load on D3D (`image_access::read`).
+- WebGPU and Metal read and write a fixed list of formats through one binding, never RG11B10F
+  (`gfx::allows_read_write_format`). The row names the format bound there instead
+  (`image_need::read_write_fallback`), and the shader declares the same one under both languages, as
+  `GI_BOUNCE_ATLAS_FORMAT` does.
 - Where it applies: `apply_view_params` (`rendering_system.cpp`) takes the device limits in every view, the
   project's `feature_limits` where the view uses the project's settings, and then the camera's own Allowed Features;
   `pipeline::apply_feature_support` turns GTAO (ASSAO takes over), ASSAO and auto exposure off; the other features

@@ -85,7 +85,7 @@ auto copy_starter_texture(asset_manager& am, const std::string& file_name, bool 
     meta.importer = importer;
     meta.uid = am.add_asset_info_for_path(target, meta, true);
     fs::path meta_path = target;
-    meta_path += ".meta";
+    meta_path += ex::get_meta_format();
     asset_writer::atomic_write_file(meta_path,
                                     [&](const fs::path& temp)
                                     {

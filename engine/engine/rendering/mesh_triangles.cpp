@@ -6,6 +6,7 @@
 #include <filesystem/file_fingerprint.h>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 
 namespace unravel
@@ -60,6 +61,20 @@ auto take_used_vertices(std::vector<uint32_t>& indices) -> std::vector<uint32_t>
         index = place;
     }
     return taken;
+}
+
+auto read_vertex_positions(const bgfx::VertexLayout& format, const uint8_t* vertex_data, const std::vector<uint32_t>& vertices)
+    -> std::vector<math::vec3>
+{
+    std::vector<math::vec3> positions;
+    positions.reserve(vertices.size());
+    for(const uint32_t vertex : vertices)
+    {
+        std::array<float, 4> position{};
+        bgfx::vertexUnpack(position.data(), bgfx::Attrib::Position, format, vertex_data, vertex);
+        positions.emplace_back(position[0], position[1], position[2]);
+    }
+    return positions;
 }
 
 auto get_mesh_triangles_fingerprint(mesh& source) -> std::string

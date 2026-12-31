@@ -96,7 +96,7 @@ auto write_atlas(asset_manager& am,
                  const std::shared_ptr<texture_importer_meta>& importer) -> written_atlas
 {
     const auto uid = am.add_asset_for_path(path, false);
-    const fs::path meta_path = path.string() + ".meta";
+    const fs::path meta_path = path.string() + ex::get_meta_format();
     asset_meta meta;
     if(!load_from_file(meta_path.string(), meta) || !meta.importer)
     {

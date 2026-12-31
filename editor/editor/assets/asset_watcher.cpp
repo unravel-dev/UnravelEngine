@@ -91,7 +91,7 @@ auto get_absolute_source_path(const fs::path& source_file_path) -> fs::path
 {
     auto absolute_source = fs::resolve_protocol(
         fs::replace(fs::convert_to_protocol(source_file_path), ex::get_meta_directory(), ex::get_data_directory()));
-    if(absolute_source.extension() == ".meta")
+    if(absolute_source.extension() == ex::get_meta_format())
     {
         absolute_source.replace_extension();
     }
@@ -210,10 +210,7 @@ auto has_depencency(const fs::path& file, const fs::path& dep_to_check) -> bool
     return false;
 }
 
-auto remove_meta_tag(const fs::path& synced_path) -> fs::path
-{
-    return fs::replace(synced_path, ".meta", "");
-}
+using asset_compiler::remove_meta_tag;
 
 auto remove_meta_tag(const std::vector<fs::path>& synced_paths) -> std::vector<fs::path>
 {
@@ -343,7 +340,7 @@ auto get_meta_key(const fs::path& path) -> std::string
     auto data_key = fs::convert_to_protocol(p);
     auto key =
         fs::replace(data_key.generic_string(), ex::get_compiled_directory(), ex::get_meta_directory()).generic_string();
-    return key + ".meta";
+    return key + ex::get_meta_format();
 }
 
 /// The other file that already holds @p uid while it still exists: a copy of a file made together with its .meta
@@ -772,7 +769,7 @@ static void add_to_syncer(rtti::context& ctx,
 
     for(const auto& type : ex::get_suported_formats<T>())
     {
-        syncer.set_mapping(type + ".meta",
+        syncer.set_mapping(type + ex::get_meta_format(),
                            {".asset"},
                            on_modified,
                            on_modified,
@@ -865,7 +862,7 @@ void add_to_syncer<gfx::shader>(rtti::context& ctx,
     }
     for(const auto& type : ex::get_suported_formats<gfx::shader>())
     {
-        syncer.set_mapping(type + ".meta",
+        syncer.set_mapping(type + ex::get_meta_format(),
                            supported_extensions,
                            on_modified,
                            on_modified,
@@ -1040,7 +1037,7 @@ void asset_watcher::setup_meta_syncer(rtti::context& ctx,
     {
         for(const auto& type : asset_set)
         {
-            syncer.set_mapping(type, {".meta"}, on_file_modified, on_file_modified, on_file_removed, on_file_renamed);
+            syncer.set_mapping(type, {ex::get_meta_format()}, on_file_modified, on_file_modified, on_file_removed, on_file_renamed);
         }
     }
 

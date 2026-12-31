@@ -81,8 +81,7 @@ struct device_caps
     /// Whether a compute shader can load @p format from a storage image of @p dimension.
     auto can_read_image(bgfx::TextureFormat::Enum format, texture_dimension dimension = texture_dimension::two_d) const
         -> bool;
-    /// Whether a compute shader can read and write @p format through one image binding (under WebGPU: only the
-    /// formats texture-formats-tier2 lists, besides the 32-bit single-channel ones).
+    /// Whether a compute shader can read and write @p format through one image binding.
     auto can_read_write_image(bgfx::TextureFormat::Enum format) const -> bool;
     /// Whether a pass can render to @p format with @p samples per pixel.
     auto can_render_to(bgfx::TextureFormat::Enum format, std::uint8_t samples = 1) const -> bool;
@@ -162,6 +161,13 @@ auto get_device_caps() -> const device_caps&;
 
 /// What the device really offers, without the simulation mask.
 auto get_real_device_caps() -> const device_caps&;
+
+/**
+ * @brief Whether a device with @p renderer can read and write @p format through one image binding. WebGPU and Metal
+ * never do for some formats, rg11b10f among them, so shaders written for them declare another format there. Whether
+ * one device does is device_caps::can_read_write_image.
+ */
+auto allows_read_write_format(bgfx::RendererType::Enum renderer, bgfx::TextureFormat::Enum format) -> bool;
 
 /**
  * @brief Whether @p renderer needs compute to run the engine. OpenGL ES 3.0 (WebGL 2) has none: there every feature

@@ -77,15 +77,12 @@ struct image_need
     bgfx::TextureFormat::Enum format{};
     gfx::texture_dimension dimension{gfx::texture_dimension::two_d};
     image_access access{image_access::write};
-    /// The format the feature binds under WebGPU instead, whose shaders declare another; Count: @ref format.
-    bgfx::TextureFormat::Enum webgpu_format{bgfx::TextureFormat::Count};
+    /// For a read-write image: the format the feature binds with a graphics API that never reads and writes
+    /// @ref format through one binding (gfx::allows_read_write_format), whose shaders declare it; Count: none.
+    bgfx::TextureFormat::Enum read_write_fallback{bgfx::TextureFormat::Count};
 
     /// The format the feature binds on a device with @p renderer.
-    constexpr auto get_format(bgfx::RendererType::Enum renderer) const -> bgfx::TextureFormat::Enum
-    {
-        return renderer == bgfx::RendererType::WebGPU && webgpu_format != bgfx::TextureFormat::Count ? webgpu_format
-                                                                                                    : format;
-    }
+    auto get_format(bgfx::RendererType::Enum renderer) const -> bgfx::TextureFormat::Enum;
 };
 
 /// A render target format a feature's passes render to.
