@@ -470,6 +470,25 @@ private:
     /// map or along it, and each way has its own.
     auto get_projection(uint8_t view) const -> ProjType::Enum;
 
+    /// The matrices view @p view renders with, for offsets from origin_: a cascade has a projection of its own, a face of a spot
+    /// or point light a view.
+    struct view_transform
+    {
+        const float* view = nullptr;
+        const float* projection = nullptr;
+    };
+    auto get_view_transform(uint8_t view) const -> view_transform;
+
+    /// The texels of its map that view @p view renders into, from those of the light's place in it on.
+    struct view_rect
+    {
+        uint16_t x = 0;
+        uint16_t y = 0;
+        uint16_t width = 0;
+        uint16_t height = 0;
+    };
+    auto get_view_rect(uint8_t view) const -> view_rect;
+
     /// Whether the light is a directional one, whose maps are cascades.
     auto has_cascades() const -> bool;
 

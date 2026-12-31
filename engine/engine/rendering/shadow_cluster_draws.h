@@ -55,11 +55,11 @@ public:
     void keep(hpp::span<const mesh* const> meshes);
 
     /**
-     * @brief Dispatches in view @p view what draws the prepared batches of @p casters into the map that @p seen is of, whose
-     *        draws take offsets from @p origin. Each batch gets its first draw.
+     * @brief Dispatches in view @p view what draws the prepared batches of @p casters into the map that @p seen is of. Each
+     *        batch gets its first draw.
      * @return What the draws read, for this view alone; null when the map sees none.
      */
-    auto dispatch(bgfx::ViewId view, const cluster_view& seen, const math::vec3& origin, const shadow_batch_collector& casters)
+    auto dispatch(bgfx::ViewId view, const cluster_view& seen, const shadow_batch_collector& casters)
         -> const cluster_draw_buffers*;
 
     /// What the run let the graphics card draw, after its last map.

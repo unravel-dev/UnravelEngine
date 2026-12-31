@@ -1,0 +1,173 @@
+[code]
+/*
+ * Leaves out the triangles that no pixel shows of the clusters a pass picked (cluster_draw_writer): those that the material
+ * culls, that lie outside of the target, and that miss the center of every pixel, as most of a far mesh's do. A group a cluster.
+ * The positions in the words of a cluster are rounded, so a triangle stays when it shows with any corners that may have been
+ * rounded to its own. MIRROR of cluster_triangle_test in engine/engine/rendering/clusters/cluster_view.h.
+ */
+
+#include "../bgfx_compute.sh"
+#include "cluster_words.sh"
+
+BUFFER_RW(s_cluster_drawn, uint, 2);
+BUFFER_RW(s_cluster_counters, uint, 3);
+/// cluster_instance, CLUSTER_INSTANCE_ROWS rows a draw.
+BUFFER_RO(s_cluster_instances, uvec4, 4);
+
+/// xy = the size of the target in pixels, z = how far the rasterizer may move the corner of a triangle.
+uniform vec4 u_cluster_raster;
+
+/// The vertices of the cluster: x and y in pixels, z how far in front of the eye at least, and w how far off x and y may be.
+SHARED vec4 g_points[CLUSTER_MAX_VERTICES];
+SHARED uint g_shown[CLUSTER_MASK_WORDS];
+SHARED uint g_shown_count;
+
+/// The threads of a group: each takes CLUSTER_THREAD_TRIANGLES triangles.
+#define CLUSTER_THREADS 64
+#define CLUSTER_THREAD_TRIANGLES (CLUSTER_MAX_TRIANGLES / CLUSTER_THREADS)
+
+/// What the shaders may round away of what @p _row makes of a position no farther than @p _farthest from 0 along each axis.
+float get_place_error(vec4 _row, vec3 _farthest)
+{
+	return CLUSTER_PLACE_ROUNDING * (dot(abs(_row.xyz), _farthest) + abs(_row.w));
+}
+
+/// What g_points holds for @p _position, which may be off by @p _position_error along each axis, and its place in the view by
+/// @p _place_error.
+vec4 place_vertex(vec4 _row_x, vec4 _row_y, vec4 _row_w, vec3 _position, float _position_error, float _place_error)
+{
+	vec4 position = vec4(_position, 1.0);
+	vec3 position_error = vec3_splat(_position_error);
+	float depth = dot(_row_w, position);
+	float nearest = depth - dot(abs(_row_w.xyz), position_error) - _place_error;
+	// What lies behind the eye is told by z alone.
+	float safe_depth = nearest > 0.0 ? depth : 1.0;
+	float safe_nearest = nearest > 0.0 ? nearest : 1.0;
+	vec2 clip = vec2(dot(_row_x, position), dot(_row_y, position)) / safe_depth;
+	// What moves a position by a little moves its place by this much of it, along each axis of the mesh.
+	vec3 moves_x = abs(_row_x.xyz - _row_w.xyz * clip.x);
+	vec3 moves_y = abs(_row_y.xyz - _row_w.xyz * clip.y);
+	vec2 off = vec2(dot(moves_x, position_error), dot(moves_y, position_error)) + _place_error * (abs(clip) + 1.0);
+	vec2 off_pixels = off * u_cluster_raster.xy * 0.5 / safe_nearest;
+	return vec4((clip * 0.5 + 0.5) * u_cluster_raster.xy, nearest, max(off_pixels.x, off_pixels.y));
+}
+
+/// How far inside of the side of a triangle from @p _from to @p _to, times its length, lies each of four pixels: the center
+/// @p _center, and those @p _across.x beside it, @p _across.y above it, and both. Within the slack of the side counts as inside.
+vec4 get_inside(vec2 _center, vec2 _across, vec2 _from, vec2 _to, float _turn, float _slack)
+{
+	vec2 edge = (_to - _from) * _turn;
+	vec2 to_center = _center - _from;
+	float inside = edge.x * to_center.y - edge.y * to_center.x + _slack * (abs(edge.x) + abs(edge.y));
+	vec2 more = vec2(-edge.y, edge.x) * _across;
+	return vec4(inside, inside + more.x, inside + more.y, inside + more.x + more.y);
+}
+
+/// Whether a pixel may show the triangle whose corners g_points holds as @p _a, @p _b and @p _c.
+bool shows_triangle(vec4 _a, vec4 _b, vec4 _c, float _culled_winding)
+{
+	if(min(_a.z, min(_b.z, _c.z)) <= 0.0)
+	{
+		return true;
+	}
+	vec2 size = u_cluster_raster.xy;
+	vec2 low = min(_a.xy, min(_b.xy, _c.xy));
+	vec2 high = max(_a.xy, max(_b.xy, _c.xy));
+	vec2 sides = max(abs(low), abs(high));
+	float slack = u_cluster_raster.z + CLUSTER_PIXEL_ROUNDING * max(sides.x, sides.y) + max(_a.w, max(_b.w, _c.w));
+
+	vec2 to_b = _b.xy - _a.xy;
+	vec2 to_c = _c.xy - _a.xy;
+	float area = to_b.x * to_c.y - to_b.y * to_c.x;
+	float area_slack = 2.0 * slack * (abs(to_b.x) + abs(to_b.y) + abs(to_c.x) + abs(to_c.y) + 4.0 * slack);
+	// The pixels whose centers lie within the box around it.
+	vec2 first = max(ceil(low - slack - 0.5), vec2_splat(0.0));
+	vec2 last = min(floor(high + slack - 0.5), size - 1.0);
+	if(area * _culled_winding > area_slack || any(greaterThan(first, last)))
+	{
+		return false;
+	}
+	if(any(greaterThan(last - first, vec2_splat(1.0))))
+	{
+		return true;
+	}
+	// So few that each is tested: a triangle whose corners move by the slack covers no more than what lies within the slack of it.
+	float turn = area < 0.0 ? -1.0 : 1.0;
+	vec2 center = first + 0.5;
+	vec2 across = last - first;
+	vec4 inside = min(get_inside(center, across, _a.xy, _b.xy, turn, slack),
+	                  min(get_inside(center, across, _b.xy, _c.xy, turn, slack), get_inside(center, across, _c.xy, _a.xy, turn, slack)));
+	return max(max(inside.x, inside.y), max(inside.z, inside.w)) >= 0.0;
+}
+
+NUM_THREADS(CLUSTER_THREADS, 1, 1)
+void main()
+{
+	uint local_index = gl_LocalInvocationID.x;
+	uint slot = ClusterGroupIndex(gl_WorkGroupID);
+	if(ClusterIsRevealedPass())
+	{
+		slot += s_cluster_counters[CLUSTER_COUNTER_FIRST_REVEALED];
+	}
+	bool is_there = slot < s_cluster_counters[CLUSTER_COUNTER_CLUSTERS];
+	uint drawn = is_there ? slot * uint(CLUSTER_DRAWN_WORDS) : 0u;
+	uint draw = s_cluster_drawn[drawn + 1u];
+	uint instance_row = (is_there ? draw - uint(u_cluster_pass[0].x) : 0u) * uint(CLUSTER_INSTANCE_ROWS);
+	ClusterPacked opened = ClusterOpen(s_cluster_drawn[drawn]);
+	uint vertices = is_there ? ClusterVertexCount(opened.counts) : 0u;
+	uint triangles = is_there ? ClusterTriangleCount(opened.counts) : 0u;
+
+	// Read ahead of the barrier, along with the vertices. Threads without a triangle read the last one again.
+	uint last_triangle = max(triangles, 1u) - 1u;
+	uvec3 corners[CLUSTER_THREAD_TRIANGLES];
+	for(uint i = 0u; i < uint(CLUSTER_THREAD_TRIANGLES); ++i)
+	{
+		corners[i] = ClusterTriangle(opened, min(local_index + i * uint(CLUSTER_THREADS), last_triangle));
+	}
+	vec4 row_x = uintBitsToFloat(s_cluster_instances[instance_row + 5u]);
+	vec4 row_y = uintBitsToFloat(s_cluster_instances[instance_row + 6u]);
+	vec4 row_w = uintBitsToFloat(s_cluster_instances[instance_row + 7u]);
+	vec3 least = ClusterLeastCorner(opened);
+	vec3 farthest = abs(least) + vec3(uvec3(1u, 1u, 1u) << opened.position_widths) * opened.position_step;
+	float place_error = max(get_place_error(row_x, farthest), max(get_place_error(row_y, farthest), get_place_error(row_w, farthest)));
+	for(uint place = local_index; place < vertices; place += uint(CLUSTER_THREADS))
+	{
+		vec3 position = least + vec3(ClusterPositionSteps(opened, place)) * opened.position_step;
+		g_points[place] = place_vertex(row_x, row_y, row_w, position, CLUSTER_HALF_STEP * opened.position_step, place_error);
+	}
+	if(local_index < uint(CLUSTER_MASK_WORDS))
+	{
+		g_shown[local_index] = 0u;
+	}
+	if(local_index == 0u)
+	{
+		g_shown_count = 0u;
+	}
+	barrier();
+	float culled_winding = uintBitsToFloat(s_cluster_instances[instance_row + 3u].z);
+	for(uint j = 0u; j < uint(CLUSTER_THREAD_TRIANGLES); ++j)
+	{
+		uint tested = local_index + j * uint(CLUSTER_THREADS);
+		if(tested >= triangles)
+		{
+			break;
+		}
+		if(shows_triangle(g_points[corners[j].x], g_points[corners[j].y], g_points[corners[j].z], culled_winding))
+		{
+			atomicOr(g_shown[tested / 32u], 1u << (tested % 32u));
+			atomicAdd(g_shown_count, 1u);
+		}
+	}
+	barrier();
+	if(is_there && local_index < uint(CLUSTER_MASK_WORDS))
+	{
+		s_cluster_drawn[drawn + uint(CLUSTER_DRAWN_MASK) + local_index] = g_shown[local_index];
+	}
+	if(is_there && local_index == 0u && g_shown_count > 0u)
+	{
+		uint first_triangle;
+		atomicFetchAndAdd(s_cluster_counters[uint(CLUSTER_COUNTER_DRAWS) + draw], g_shown_count, first_triangle);
+		s_cluster_drawn[drawn + 2u] = first_triangle;
+		atomicAdd(s_cluster_counters[CLUSTER_COUNTER_SHOWN], g_shown_count);
+	}
+}

@@ -1,8 +1,7 @@
 [code]
 /*
- * The indirect draws of what cluster_cull.sh picked (cluster_pass), a thread each: every draw gets a range of the
- * index buffer for its triangles. One thread writes the dispatch of cs_cluster_indices.eshader, which fills the ranges, and that
- * of the second pass that tests what this one put aside. The second pass has draws of its own, after the first's.
+ * The indirect draws of what a pass picked (cluster_draw_writer), a thread each: every draw gets a range of the index buffer for
+ * its triangles, which cs_cluster_indices.eshader fills. The second pass has draws of its own, after the first's.
  */
 
 #include "../bgfx_compute.sh"
@@ -12,49 +11,21 @@
 BUFFER_RO(s_cluster_instances, uvec4, 0);
 BUFFER_RW(s_cluster_counters, uint, 1);
 BUFFER_WO(s_cluster_draw_args, uvec4, 2);
-BUFFER_WO(s_cluster_dispatch_args, uvec4, 3);
-
-/// x = the draws, y = the triangles the index buffer holds, z = the rows of the drawn clusters.
-uniform vec4 u_cluster_args;
-/// x = the first draw of the pass, so 0 for the first pass alone, y = how many clusters may lie aside for a second one, 0
-/// without one.
-uniform vec4 u_cluster_pass;
-
-/// Writes dispatch @p _dispatch of @p _groups groups, folded as dispatch_folded_groups does.
-void write_dispatch(uint _dispatch, uint _groups)
-{
-	dispatchIndirect(s_cluster_dispatch_args, _dispatch, min(_groups, uint(CLUSTER_ROW_GROUPS)), (_groups + uint(CLUSTER_ROW_GROUPS) - 1u) / uint(CLUSTER_ROW_GROUPS), 1u);
-}
 
 NUM_THREADS(64, 1, 1)
 void main()
 {
 	uint draw = gl_GlobalInvocationID.x;
-	if(draw == 0u)
-	{
-		// Those past the rows there are were not drawn, so they do not count. A group a cluster of this pass.
-		uint clusters = min(s_cluster_counters[CLUSTER_COUNTER_CLUSTERS], uint(u_cluster_args.z));
-		s_cluster_counters[CLUSTER_COUNTER_CLUSTERS] = clusters;
-		bool is_first_pass = u_cluster_pass.x < 0.5;
-		write_dispatch(is_first_pass ? uint(CLUSTER_DISPATCH_INDICES) : uint(CLUSTER_DISPATCH_REVEALED_INDICES),
-		               clusters - s_cluster_counters[CLUSTER_COUNTER_FIRST_REVEALED]);
-		if(is_first_pass && u_cluster_pass.y > 0.0)
-		{
-			uint hidden = min(s_cluster_counters[CLUSTER_COUNTER_HIDDEN], uint(u_cluster_pass.y));
-			write_dispatch(uint(CLUSTER_DISPATCH_REVEALED), (hidden + uint(CLUSTER_CHUNK_SIZE) - 1u) / uint(CLUSTER_CHUNK_SIZE));
-			s_cluster_counters[CLUSTER_COUNTER_FIRST_REVEALED] = clusters;
-		}
-	}
-	if(draw >= uint(u_cluster_args.x))
+	if(draw >= uint(u_cluster_pass[0].z))
 	{
 		return;
 	}
-	uint place = uint(u_cluster_pass.x) + draw;
+	uint place = uint(u_cluster_pass[0].x) + draw;
 	uint counter = uint(CLUSTER_COUNTER_DRAWS) + place;
 	uint triangles = s_cluster_counters[counter];
 	uint first_triangle;
 	atomicFetchAndAdd(s_cluster_counters[CLUSTER_COUNTER_TRIANGLES], triangles, first_triangle);
-	bool has_room = first_triangle + triangles <= uint(u_cluster_args.y);
+	bool has_room = first_triangle + triangles <= uint(u_cluster_pass[1].x);
 	s_cluster_counters[counter] = has_room ? first_triangle : CLUSTER_NO_ROOM;
 	if(!has_room)
 	{

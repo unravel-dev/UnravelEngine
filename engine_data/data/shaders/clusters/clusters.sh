@@ -2,15 +2,38 @@
 #define CLUSTERS_SH_HEADER_GUARD
 
 /*
- * What the cluster shaders share. MIRROR of engine/engine/rendering/clusters: the constants of cluster_mesh.h and
- * cluster_draw_list.h (the suite "cluster meshes" compares them), the rows of cluster_record and cluster_instance, and what
- * cluster_view counts as an error that shows. The counters are cluster_pass's.
+ * What the cluster shaders share. MIRROR of engine/engine/rendering/clusters: the constants of cluster_mesh.h,
+ * cluster_draw_list.h and cluster_draw_buffers.h (the suite "cluster meshes" compares them), the rows of cluster_record,
+ * cluster_group_record and cluster_instance, and what cluster_view counts as an error that shows.
  */
 
 #define CLUSTER_MAX_TRIANGLES 128
+#define CLUSTER_MAX_VERTICES 192
 #define CLUSTER_CHUNK_SIZE 64
-#define CLUSTER_RECORD_ROWS 5
-#define CLUSTER_INSTANCE_ROWS 5
+#define CLUSTER_RECORD_ROWS 3
+#define CLUSTER_GROUP_ROWS 2
+#define CLUSTER_INSTANCE_ROWS 8
+
+/// The words of a cluster picked, in the buffer of those drawn: the cluster, its draw, how many triangles of the draw lie before
+/// its own, and a bit for each of its triangles that is drawn, in CLUSTER_MASK_WORDS words.
+#define CLUSTER_DRAWN_WORDS 7
+#define CLUSTER_DRAWN_MASK 3
+#define CLUSTER_MASK_WORDS 4
+
+/// The words of a chunk with clusters that the first of two passes hid: a bit for each of those, in two words, and which chunk.
+#define CLUSTER_HIDDEN_WORDS 3
+
+/// What a program works for. [0]: x = the first draw of the pass, 0 for the first pass alone, y = whether a second one follows,
+/// z = the draws of a pass, w = the chunks listed. [1]: x = the triangles the index buffer holds, y = the clusters the buffer of
+/// those drawn does, z = the share of both that the first pass may take, w = how many times larger than the view's the error
+/// allowance may get.
+uniform vec4 u_cluster_pass[2];
+
+/// How far off the positions of a cluster may be, in its steps, how much of what adds up to a place in clip space the shaders may
+/// round away, and how much of a place in pixels.
+#define CLUSTER_HALF_STEP 0.505
+#define CLUSTER_PLACE_ROUNDING 0.0000005
+#define CLUSTER_PIXEL_ROUNDING 0.000001
 
 /// The error allowances that cs_cluster_coarsen.eshader picks from (ClusterCoarsening).
 #define CLUSTER_COARSENING_STEPS 16
@@ -20,25 +43,37 @@
 #define CLUSTER_COUNTER_CLUSTERS 0
 #define CLUSTER_COUNTER_TRIANGLES 1
 #define CLUSTER_COUNTER_LOST 2
-/// How many times larger than the view's the error allowance is, a float; 0 where it can not be larger.
+/// How many times larger than the view's the error allowance is, a float; 0 where all found room with the view's.
 #define CLUSTER_COUNTER_COARSENING 3
 /// The clusters and the triangles that each allowance adds to those of the one before, two words each.
 #define CLUSTER_COUNTER_STEPS 4
-/// The clusters the first of two passes put aside, and those it drew, from which on lie the second's.
+/// The chunks that the first of two passes put clusters of aside, and the clusters it drew, from which on lie the second's.
 #define CLUSTER_COUNTER_HIDDEN 36
 #define CLUSTER_COUNTER_FIRST_REVEALED 37
-/// A word a draw, those of the second pass after the first's: its triangles, until cs_cluster_draw_args.eshader puts there where
-/// they start in the index buffer, counted in triangles, or CLUSTER_NO_ROOM.
-#define CLUSTER_COUNTER_DRAWS 38
+/// The triangles that cs_cluster_triangles.eshader left, and whether the clusters of the first pass are picked again with a larger
+/// error allowance.
+#define CLUSTER_COUNTER_SHOWN 38
+#define CLUSTER_COUNTER_PICKED_AGAIN 39
+/// A word a draw: its triangles, until cs_cluster_draw_args.eshader puts there where they start in the index buffer, counted in
+/// triangles, or CLUSTER_NO_ROOM. The draws of the first pass, then those of the second.
+#define CLUSTER_COUNTER_DRAWS 40
 #define CLUSTER_NO_ROOM 4294967295u
 
-/// The indirect dispatches: of the indices of a pass, and of the cull of the second.
-#define CLUSTER_DISPATCH_INDICES 0
+/// The indirect dispatches: of a group for each cluster that a pass picked, of the cull of the second pass and for what that
+/// picked, of the culls that pick the first again, of what chooses their error allowance, and for what they picked.
+#define CLUSTER_DISPATCH_PICKED 0
 #define CLUSTER_DISPATCH_REVEALED 1
-#define CLUSTER_DISPATCH_REVEALED_INDICES 2
+#define CLUSTER_DISPATCH_REVEALED_PICKED 2
+#define CLUSTER_DISPATCH_AGAIN 3
+#define CLUSTER_DISPATCH_COARSEN 4
+#define CLUSTER_DISPATCH_PICKED_AGAIN 5
 
 /// The most groups a dispatch has in a row; dispatch_folded_groups puts what is more in further rows.
 #define CLUSTER_ROW_GROUPS 65535
+
+/// Writes dispatch @p _dispatch of @p _groups groups, folded as dispatch_folded_groups does.
+#define ClusterWriteDispatch(_args, _dispatch, _groups) \
+	dispatchIndirect(_args, _dispatch, min(_groups, uint(CLUSTER_ROW_GROUPS)), (_groups + uint(CLUSTER_ROW_GROUPS) - 1u) / uint(CLUSTER_ROW_GROUPS), 1u)
 
 /// Which of the groups of such a dispatch @p _group is.
 uint ClusterGroupIndex(uvec3 _group)
@@ -62,10 +97,16 @@ uint ClusterLevel(uint _counts)
 	return (_counts >> 16u) & 255u;
 }
 
-/// How many times larger than the view's the error allowance of step @p _step is: 1 for the first, @p _most for the last.
-float ClusterCoarsening(float _most, uint _step)
+/// Whether a program works for the second pass, whose draws follow the first's.
+bool ClusterIsRevealedPass()
 {
-	return _step == 0u ? 1.0 : exp2(log2(_most) * float(_step) / float(CLUSTER_COARSENING_STEPS - 1));
+	return u_cluster_pass[0].x > 0.5;
+}
+
+/// How many times larger than the view's the error allowance of step @p _step is: 1 for the first, the largest for the last.
+float ClusterCoarsening(uint _step)
+{
+	return exp2(log2(u_cluster_pass[1].w) * float(_step) / float(CLUSTER_COARSENING_STEPS - 1));
 }
 
 /// How far a view is taken to be from the errors within the sphere at @p _center: @p _eye holds the eye and, in w, the error
@@ -88,11 +129,13 @@ vec3 ClusterToView(vec4 _row0, vec4 _row1, vec4 _row2, vec3 _position)
 	return vec3(dot(_row0, position), dot(_row1, position), dot(_row2, position));
 }
 
-/// cluster_facing::is_away.
-bool ClusterFacesAway(vec4 _viewpoint, vec4 _bounds, vec4 _cone)
+/// cluster_facing::is_away, with @p _cone a cluster_cone.
+bool ClusterFacesAway(vec4 _viewpoint, vec4 _bounds, uint _cone)
 {
+	ivec4 parts = ivec4(int(_cone << 24u), int(_cone << 16u), int(_cone << 8u), int(_cone)) >> 24;
+	vec4 cone = vec4(parts) / 127.0;
 	vec3 look = _bounds.xyz * _viewpoint.w - _viewpoint.xyz;
-	return dot(look, _cone.xyz) > _cone.w * length(look) + _bounds.w * abs(_viewpoint.w);
+	return dot(look, cone.xyz) > cone.w * length(look) + _bounds.w * abs(_viewpoint.w);
 }
 
 #endif // CLUSTERS_SH_HEADER_GUARD

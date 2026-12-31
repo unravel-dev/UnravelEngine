@@ -30,7 +30,7 @@ namespace
 
 /// The version of what a mesh's file of clusters holds: a new one whenever build_cluster_mesh builds something else from the
 /// same mesh, so files written before read as missing.
-constexpr uint64_t cluster_file_version = 6;
+constexpr uint64_t cluster_file_version = 7;
 
 /// How much a normal that turns by one unit counts as an error, beside a position that moves.
 constexpr float cluster_normal_weight = 0.5f;
@@ -39,19 +39,22 @@ constexpr float cluster_normal_weight = 0.5f;
 constexpr float cluster_least_kept_area = 0.7f;
 /// The error of a thinned group, in radii of the group: it may be drawn once it is a few pixels wide.
 constexpr float cluster_thinned_error = 0.125f;
+/// The step that the positions of a cluster are kept in, in errors of its own triangles: where those do not show, the step is a
+/// small part of what may.
+constexpr float cluster_step_of_error = 1.0f / 16.0f;
 /// How much smaller or larger an error is taken for when a chunk is tested, so rounding never leaves out a cluster.
 constexpr float cluster_chunk_error_slack = 1.001f;
 /// The same for the radius of what holds several spheres.
 constexpr float cluster_chunk_radius_slack = 1.0001f;
 
-/// What a file of clusters starts with. Its submeshes, chunks, clusters and words follow, as they lie in memory.
+/// What a file of clusters starts with. Its submeshes, chunks, groups, clusters and words follow, as they lie in memory.
 struct cluster_file_start
 {
     uint64_t version = 0;
     uint64_t fingerprint_hash = 0;
     uint64_t content_hash = 0;
     /// The items of each array, in the order of for_each_file_array.
-    std::array<uint64_t, 4> counts{};
+    std::array<uint64_t, 5> counts{};
 };
 
 /// The attributes the simplification reads of a vertex.
@@ -120,7 +123,10 @@ auto make_cone(const cluster_source& source, const clodCluster& cluster) -> clus
                                                                &source.positions[0].x,
                                                                source.positions.size(),
                                                                sizeof(math::vec3));
-    return {{bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2]}, bounds.cone_cutoff};
+    cluster_cone cone;
+    cone.packed = uint32_t(uint8_t(bounds.cone_axis_s8[0])) | uint32_t(uint8_t(bounds.cone_axis_s8[1])) << 8u |
+                  uint32_t(uint8_t(bounds.cone_axis_s8[2])) << 16u | uint32_t(uint8_t(bounds.cone_cutoff_s8)) << 24u;
+    return cone;
 }
 
 auto get_area(const cluster_source& source, const clodCluster& cluster) -> float
@@ -183,43 +189,53 @@ void raise_thinned_errors(std::vector<cluster_group>& groups, const std::vector<
 /// Tells the clusters of @p out the groups they are measured at.
 void set_cluster_groups(const std::vector<cluster_group>& groups, const std::vector<cluster_origin>& origins, cluster_mesh& out)
 {
+    // The clusters at full detail come from the first.
+    out.groups.assign(1, cluster_group_record());
     for(const cluster_group& group : groups)
     {
+        const auto place = uint32_t(out.groups.size());
+        out.groups.push_back({make_sphere(group.simplified), std::min(group.simplified.error, cluster_endless_error)});
         for(uint32_t i = group.first_cluster; i < group.first_cluster + group.cluster_count; ++i)
         {
-            cluster_record& cluster = out.clusters[i];
-            cluster.own_group = cluster.bounds;
-            if(origins[i].group >= 0)
-            {
-                const clodBounds& finer = groups[size_t(origins[i].group)].simplified;
-                cluster.own_group = make_sphere(finer);
-                cluster.own_error = finer.error;
-            }
-            cluster.coarser_group = make_sphere(group.simplified);
-            cluster.coarser_error = std::min(group.simplified.error, cluster_endless_error);
+            out.clusters[i].own_group = uint32_t(origins[i].group + 1);
+            out.clusters[i].coarser_group = place;
         }
     }
 }
 
-/// Adds the vertices and triangles of @p cluster, of level @p level, to the words of @p out, and their place and counts to
-/// @p record.
-void add_cluster_words(const cluster_source& source, const clodCluster& cluster, uint32_t level, cluster_record& record, cluster_mesh& out)
+/// Adds the vertices and triangles of @p cluster, of level @p level and with an error of @p own_error, to the words of @p out,
+/// and their place and counts to @p record.
+void add_cluster_words(const cluster_source& source,
+                       const clodCluster& cluster,
+                       uint32_t level,
+                       float own_error,
+                       cluster_record& record,
+                       cluster_mesh& out)
 {
-    std::array<unsigned int, cluster_max_vertices> vertices{};
+    std::array<unsigned int, cluster_max_vertices> used{};
     std::array<unsigned char, size_t(cluster_max_triangles) * 3> corners{};
-    const auto vertex_count = uint32_t(clodLocalIndices(vertices.data(), corners.data(), cluster.indices, cluster.index_count));
-    const auto triangle_count = uint32_t(cluster.index_count / 3);
-    record.first_word = uint32_t(out.words.size());
-    record.counts = triangle_count | (vertex_count << 8u) | (level << 16u);
-    for(uint32_t vertex = 0; vertex < vertex_count; ++vertex)
+    std::array<uint32_t, cluster_max_vertices> vertices{};
+    std::array<math::vec3, cluster_max_vertices> positions{};
+    std::array<cluster_triangle, cluster_max_triangles> triangles{};
+    const size_t vertex_count = clodLocalIndices(used.data(), corners.data(), cluster.indices, cluster.index_count);
+    const size_t triangle_count = cluster.index_count / 3;
+    record.counts = uint32_t(triangle_count | (vertex_count << 8u) | (size_t(level) << 16u));
+    for(size_t vertex = 0; vertex < vertex_count; ++vertex)
     {
-        out.words.push_back(source.vertices[vertices[vertex]]);
+        vertices[vertex] = source.vertices[used[vertex]];
+        positions[vertex] = source.positions[used[vertex]];
     }
-    for(uint32_t triangle = 0; triangle < triangle_count; ++triangle)
+    for(size_t triangle = 0; triangle < triangle_count; ++triangle)
     {
-        const unsigned char* corner = corners.data() + size_t(triangle) * 3;
-        out.words.push_back(uint32_t(corner[0]) | (uint32_t(corner[1]) << 8u) | (uint32_t(corner[2]) << 16u));
+        const unsigned char* corner = corners.data() + triangle * 3;
+        triangles[triangle] = {corner[0], corner[1], corner[2]};
     }
+    pack_cluster({{vertices.data(), vertex_count},
+                  {positions.data(), vertex_count},
+                  {triangles.data(), triangle_count},
+                  own_error * cluster_step_of_error},
+                 record,
+                 out.words);
 }
 
 /// The chunk of @p cluster_count clusters of @p out from @p first_cluster on.
@@ -234,12 +250,17 @@ auto make_chunk(const cluster_mesh& out, uint32_t first_cluster, uint32_t cluste
     for(uint32_t i = 0; i < cluster_count; ++i)
     {
         const cluster_record& cluster = out.clusters[first_cluster + i];
+        const cluster_group_record& own_group = out.groups[cluster.own_group];
+        const cluster_group_record& coarser_group = out.groups[cluster.coarser_group];
         bounds.push_back(cluster.bounds);
-        groups.push_back(cluster.own_group);
-        groups.push_back(cluster.coarser_group);
+        groups.push_back(coarser_group.bounds);
+        if(own_group.error > 0.0f)
+        {
+            groups.push_back(own_group.bounds);
+        }
         chunk.triangle_count += cluster.get_triangle_count();
-        chunk.least_own_error = std::min(chunk.least_own_error, cluster.own_error);
-        chunk.most_coarser_error = std::max(chunk.most_coarser_error, cluster.coarser_error);
+        chunk.least_own_error = std::min(chunk.least_own_error, own_group.error);
+        chunk.most_coarser_error = std::max(chunk.most_coarser_error, coarser_group.error);
     }
     chunk.bounds = merge_spheres(bounds);
     chunk.groups = merge_spheres(groups);
@@ -311,7 +332,8 @@ auto build_submesh_clusters(mesh& source, uint32_t submesh) -> cluster_mesh
                       cluster_record record;
                       record.bounds = make_sphere(cluster.bounds);
                       record.cone = make_cone(triangles, cluster);
-                      add_cluster_words(triangles, cluster, uint32_t(group.depth), record, out);
+                      const float own_error = cluster.refined >= 0 ? groups[size_t(cluster.refined)].simplified.error : 0.0f;
+                      add_cluster_words(triangles, cluster, uint32_t(group.depth), own_error, record, out);
                       out.clusters.push_back(record);
                       const cluster_origin& origin = origins.emplace_back(cluster_origin{cluster.refined, get_area(triangles, cluster)});
                       if(origin.group >= 0)
@@ -331,6 +353,7 @@ auto build_submesh_clusters(mesh& source, uint32_t submesh) -> cluster_mesh
 void append_submesh(const cluster_mesh& submesh, cluster_mesh& out)
 {
     const auto first_cluster = uint32_t(out.clusters.size());
+    const auto first_group = uint32_t(out.groups.size());
     const auto first_word = uint32_t(out.words.size());
     out.submeshes.push_back({uint32_t(out.chunks.size()), uint32_t(submesh.chunks.size())});
     for(cluster_chunk chunk : submesh.chunks)
@@ -340,9 +363,10 @@ void append_submesh(const cluster_mesh& submesh, cluster_mesh& out)
     }
     for(cluster_record cluster : submesh.clusters)
     {
-        cluster.first_word += first_word;
+        move_cluster(cluster, first_group, first_word);
         out.clusters.push_back(cluster);
     }
+    out.groups.insert(out.groups.end(), submesh.groups.begin(), submesh.groups.end());
     out.words.insert(out.words.end(), submesh.words.begin(), submesh.words.end());
 }
 
@@ -352,6 +376,7 @@ void for_each_file_array(Clusters& clusters, Visit&& visit)
 {
     visit(clusters.submeshes);
     visit(clusters.chunks);
+    visit(clusters.groups);
     visit(clusters.clusters);
     visit(clusters.words);
 }
@@ -375,13 +400,23 @@ auto hash_fingerprint(const std::string& fingerprint) -> uint64_t
 
 } // namespace
 
-auto is_cluster_drawn(const cluster_view& view, const cluster_placement& placement, const cluster_record& cluster) -> bool
+void move_cluster(cluster_record& cluster, uint32_t first_group, uint32_t first_word)
 {
-    const auto shows = [&](const cluster_sphere& group, float error)
+    cluster.own_group += first_group;
+    cluster.coarser_group += first_group;
+    cluster.first_word += first_word;
+}
+
+auto is_cluster_drawn(const cluster_view& view,
+                      const cluster_placement& placement,
+                      const cluster_mesh& clusters,
+                      const cluster_record& cluster) -> bool
+{
+    const auto shows = [&](const cluster_group_record& group)
     {
-        return view.shows_error(placement.get_center(group), group.radius * placement.scale, error * placement.scale);
+        return view.shows_error(placement.get_center(group.bounds), group.bounds.radius * placement.scale, group.error * placement.scale);
     };
-    return shows(cluster.coarser_group, cluster.coarser_error) && !shows(cluster.own_group, cluster.own_error) &&
+    return shows(clusters.groups[cluster.coarser_group]) && !shows(clusters.groups[cluster.own_group]) &&
            view.sees(placement.get_center(cluster.bounds), cluster.bounds.radius * placement.scale);
 }
 
@@ -425,11 +460,20 @@ auto build_cluster_mesh(mesh& source, bool is_parallel) -> cluster_mesh
                                              {
                                                  built[submesh] = build_submesh_clusters(source, uint32_t(submesh));
                                              });
+    // The words are by far the most, so they are not to grow by doubling. The one more is what the shaders read along with the
+    // value before it.
+    size_t word_count = 1;
+    for(const cluster_mesh& submesh : built)
+    {
+        word_count += submesh.words.size();
+    }
+    out.words.reserve(word_count);
     for(cluster_mesh& submesh : built)
     {
         append_submesh(submesh, out);
         submesh = {};
     }
+    out.words.push_back(0);
     return out;
 }
 

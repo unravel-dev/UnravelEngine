@@ -1,0 +1,59 @@
+# Clusters
+
+Large static submeshes are drawn from clusters of up to `cluster_max_triangles` triangles, picked on the GPU by what their
+error shows (`engine/engine/rendering/clusters/`, `cluster_pass`, `cluster_draw_writer`, `shadow_cluster_draws`;
+`graphics.cluster_rendering`, off by default). Read this before changing the builder, the file, the culls, the triangle test or
+the buffers.
+
+## What draws from them
+
+- The G-buffer and the velocity pass of a camera run, and the shadow maps of every run. What `draws_from_clusters` refuses, and
+  the mask pass, the G-buffer of probe captures and thumbnails, draw LODs. Both paths keep their error under a third of a pixel
+  of a view 1080 high (`lod_screen_sizes.h`); a project may allow clusters more, up to a pixel
+  (`graphics.cluster_pixel_error`).
+- Compute writes an index buffer over the mesh's own vertices, and the batches' own programs draw it indirectly, so a material
+  needs nothing for it. One whose graph moves vertices keeps its LODs: its clusters' bounds and their stored positions hold the
+  mesh as it is.
+- A shadow map picks its clusters by its own texels (`SHADOW_CLUSTER_ALLOWED_TEXELS`), never by the camera: a map kept by the
+  caching would otherwise hold what another camera position asked for.
+
+## Choosing clusters
+
+- A cluster is drawn where its own group's error does not show and its coarser group's does: every cluster of a group has to
+  come to the same answer, so both tests are one expression over the same `cluster_group_record`, in `cluster_view` and in
+  `clusters.sh` alike. Any other test applies to a cluster's own bounds only after that choice, never to one of the two tests:
+  the [occlusion](occlusion-culling.md), the frustum, and `cluster_facing` for clusters whose triangles the material's culling
+  would all drop, which is made in the mesh's space, where a mirrored or skewed draw needs nothing for it.
+- A cluster's error covers what its triangles move, not what they cover: loose pieces, as leaves, would vanish one by one within
+  it. `raise_thinned_errors` (`cluster_mesh.cpp`) raises the error of a group that lost too much of its area at full detail.
+
+## Leaving out triangles
+
+- `cs_cluster_triangles.eshader` keeps, of the clusters picked, the triangles that may cover the center of a pixel; most of a
+  far mesh's cover none. `cluster_triangle_test` (`cluster_view.h`) mirrors it, and the suite compares it with exact coverage.
+  Its slack is everything that may put a corner elsewhere than the rasterizer does: the rounded positions, the arithmetic of the
+  shaders and the rasterizer's own grid (`gfx::device_caps::max_corner_move`). A looser part costs triangles; a missing one makes holes.
+- The test takes the projection the draws use, jitter included. A view that draws with another matrix than its
+  `cluster_view::raster` loses triangles at random.
+
+## The file
+
+- `build_cluster_mesh` writes a cluster as one run of words (`cluster_packing.h`, read by `cluster_words.sh`): its positions as
+  steps from its least corner, its vertices in the mesh, its triangles, each value in as few bits as the cluster needs. The
+  positions decide what to leave out alone; the draws read the mesh's vertices. A finer step keeps fewer triangles that
+  miss every pixel, a coarser one takes less memory (`cluster_step_of_side`).
+- The shaders read the word after each value with it, so a word follows the last cluster's.
+- It is kept beside the compiled mesh (`get_cluster_mesh_file`): a change of the builder raises `cluster_file_version`. The
+  editor writes the file when a view first asks for the clusters; a deploy of a profile with clusters on brings it in step
+  (`editor/core/deploy/mesh_clusters.h`) and ships it. A game builds clusters only for a mesh made at run time: a model shipped
+  without its file keeps its levels of detail, with a warning.
+
+## Buffers
+
+- What compute writes (`cluster_draw_buffers`) belongs to the `cluster_store` and every view writes it again, a shadow map too:
+  nothing reads it after its draws, or a camera's after its run. `gpu_frame_counts` adds up the counters while someone asks.
+- Their size follows from the pixels of the largest view (`cluster_draw_buffers::get_room`), since only triangles that show
+  take room. When what a view picked has none, `cs_cluster_coarsen.eshader` estimates what each of `cluster_coarsening_steps`
+  error allowances, from the view's own on, would show, and the clusters are picked and tested again with the least that fits: the view gets
+  coarser and no mesh goes missing. The stats show how far the error was raised; triangles counted as lost are holes.
+- One indirect call draws one draw where `has_reliable_multi_draw` is false: a call with several flickers there.

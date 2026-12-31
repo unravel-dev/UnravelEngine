@@ -18,21 +18,34 @@
 namespace unravel::test
 {
 
-/// The integer constants whose names start with @p prefix that the shader file @p path defines (#define PREFIX_NAME 12u),
-/// by name.
-inline auto parse_shader_constants(const std::string& path, const std::string& prefix) -> std::map<std::string, uint32_t>
+/// The constants whose names start with @p prefix and whose values match the pattern @p value that the shader file @p path defines
+/// (#define PREFIX_NAME value), by name.
+inline auto parse_shader_defines(const std::string& path, const std::string& prefix, const std::string& value)
+    -> std::map<std::string, std::string>
 {
-    std::map<std::string, uint32_t> constants;
+    std::map<std::string, std::string> constants;
     std::ifstream file(path);
-    const std::regex define("#define (" + prefix + R"(\w+) (0x[0-9A-Fa-f]+|\d+)u?\s*)");
+    const std::regex define("#define (" + prefix + R"(\w+) ()" + value + R"()u?\s*)");
     std::string line;
     while(std::getline(file, line))
     {
         std::smatch match;
         if(std::regex_match(line, match, define))
         {
-            constants[match[1].str()] = uint32_t(std::stoul(match[2].str(), nullptr, 0));
+            constants[match[1].str()] = match[2].str();
         }
+    }
+    return constants;
+}
+
+/// The integer constants whose names start with @p prefix that the shader file @p path defines (#define PREFIX_NAME 12u),
+/// by name.
+inline auto parse_shader_constants(const std::string& path, const std::string& prefix) -> std::map<std::string, uint32_t>
+{
+    std::map<std::string, uint32_t> constants;
+    for(const auto& [name, value] : parse_shader_defines(path, prefix, R"(0x[0-9A-Fa-f]+|\d+)"))
+    {
+        constants[name] = uint32_t(std::stoul(value, nullptr, 0));
     }
     return constants;
 }
@@ -77,6 +90,18 @@ inline void check_shader_constants(const std::string& path, const std::string& p
     }
     check(is_matching, "the shader layout constants match the C++ ones");
     check(is_owned, "every shader layout constant has a C++ counterpart");
+}
+
+/// Checks that the constants with a decimal point whose names start with @p prefix that the shader file @p path defines are
+/// @p expected.
+inline void check_shader_fractions(const std::string& path, const std::string& prefix, const std::map<std::string, float>& expected)
+{
+    std::map<std::string, float> constants;
+    for(const auto& [name, value] : parse_shader_defines(path, prefix, R"(\d+\.\d+(?:[eE]-?\d+)?)"))
+    {
+        constants[name] = std::stof(value);
+    }
+    check(constants == expected, "the shader's fractions match the C++ ones");
 }
 
 } // namespace unravel::test

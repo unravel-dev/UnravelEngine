@@ -45,13 +45,11 @@ void shadow_cluster_draws::keep(hpp::span<const mesh* const> meshes)
 
 auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
                                     const cluster_view& seen,
-                                    const math::vec3& origin,
                                     const shadow_batch_collector& casters) -> const cluster_draw_buffers*
 {
     APP_SCOPE_PERF("Rendering/Shadow Clusters");
     list_.fill(seen,
-               origin,
-               cluster_draw_buffers::get_most_room(),
+               cluster_draw_buffers::get_room(seen),
                [&]()
                {
                    for(auto* batch : casters.get_prepared_batches())
@@ -61,7 +59,6 @@ auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
                });
     stats_.submeshes += uint32_t(list_.get_draws().size());
     stats_.tested_clusters += list_.get_cluster_count();
-    stats_.is_over_room |= list_.get_most_coarsening() > 1.0f;
     if(list_.get_chunks().empty())
     {
         return nullptr;

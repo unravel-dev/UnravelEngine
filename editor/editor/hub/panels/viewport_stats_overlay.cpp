@@ -844,20 +844,6 @@ void draw_culling_section(const rendering::pipeline_stats& pstats)
                       "nothing in view, or are past their Max Draw Distance. Each drawn light adds shading cost."});
 }
 
-/// What may need more clusters or triangles than there is room for; empty when nothing does.
-auto describe_over_room(const rendering::pipeline_stats& pstats) -> std::string
-{
-    if(pstats.clusters.is_over_room && pstats.shadow_clusters.is_over_room)
-    {
-        return "View, Shadow Maps";
-    }
-    if(pstats.clusters.is_over_room)
-    {
-        return "View";
-    }
-    return pstats.shadow_clusters.is_over_room ? "Shadow Maps" : "";
-}
-
 void draw_pipeline_section(const rendering::pipeline_stats& pstats)
 {
     if(!panel_section::draw_header("##pipeline", ICON_MDI_PIPE, "Pipeline", false).is_open)
@@ -1105,14 +1091,6 @@ void draw_clusters_section(rtti::context& ctx, const rendering::pipeline_stats& 
                   fmt::format("{}", pstats.clusters.tested_clusters),
                   "Clusters the graphics card tested for the view. It draws those that are in view, not hidden and of the\n"
                   "level of detail their distance needs."});
-        const std::string over_room = describe_over_room(pstats);
-        if(!over_room.empty())
-        {
-            draw_row({"Over Room",
-                      over_room,
-                      "What may need more clusters or triangles than there is room for. The graphics card then draws it\n"
-                      "from coarser clusters where it has to. GPU Counts shows by how much the error was raised."});
-        }
         if(pstats.clusters.opening_meshes > 0)
         {
             draw_row({"Building",

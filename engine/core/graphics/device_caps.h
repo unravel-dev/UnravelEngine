@@ -59,6 +59,9 @@ struct device_caps
     /// The GPU renders in tiles and stores and reloads the targets of every pass (a phone's). bgfx does not report it:
     /// an Android device is taken for one.
     bool renders_in_tiles{};
+    /// The farthest the rasterizer moves the corner of a triangle, in pixels: a step of the grid it puts it on. bgfx does not
+    /// report it: a phone, a Mac, or a browser that may run on one is taken for the coarsest grid there is.
+    float max_corner_move{1.0f / 256.0f};
     /// The resources a compute dispatch binds: stages at or above it are not bound.
     std::uint8_t max_compute_bindings{};
     /// The bytes of the largest buffer a shader reads or writes through one binding, 0 without compute. On Direct3D a

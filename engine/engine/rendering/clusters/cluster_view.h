@@ -9,7 +9,14 @@
 namespace unravel
 {
 class camera;
+class packed_cluster;
 enum class cull_type : std::uint32_t;
+
+/// How far off the positions of a cluster may be, in its steps, how much of what adds up to a place in clip space the shaders may
+/// round away, and how much of a place in pixels. MIRRORED by clusters/clusters.sh.
+constexpr float cluster_half_step = 0.505f;
+constexpr float cluster_place_rounding = 5.0e-7f;
+constexpr float cluster_pixel_rounding = 1.0e-6f;
 
 /// A sphere as the shaders read it.
 struct cluster_sphere
@@ -18,13 +25,88 @@ struct cluster_sphere
     float radius = 0.0f;
 };
 
-/// The directions the triangles of a cluster face, a cone around @ref axis, as the shaders read it.
+/// The directions the triangles of a cluster face, a cone around an axis, as the shaders read it: a signed byte for each part of
+/// the axis and, highest, for the cutoff, the sine of the widest angle between a triangle's normal and the axis. A value is a
+/// 127th of its byte.
 struct cluster_cone
 {
-    float axis[3] = {0.0f, 0.0f, 0.0f};
-    /// The sine of the widest angle between a triangle's normal and the axis; 1 when no view sees the backs of all.
-    float cutoff = 1.0f;
+    /// The one that no view sees the backs of: a cutoff of 1 and no axis.
+    static constexpr uint32_t no_cone = 127u << 24u;
+
+    uint32_t packed = no_cone;
+
+    auto get_axis() const -> math::vec3
+    {
+        return {get_part(0), get_part(1), get_part(2)};
+    }
+    auto get_cutoff() const -> float
+    {
+        return get_part(3);
+    }
+
+private:
+    auto get_part(uint32_t part) const -> float
+    {
+        return float(std::int8_t(packed >> (part * 8u))) / 127.0f;
+    }
 };
+
+/// The target a view draws its clusters into, which decides the triangles that show in it.
+struct cluster_raster
+{
+    /// From offsets from the view origin to clip space, as the draws take it, jitter and all.
+    math::mat4 view_proj{1.0f};
+    /// In pixels.
+    math::vec2 size{0.0f};
+    /// How far the rasterizer may move the corner of a triangle (gfx::device_caps::max_corner_move).
+    float slack = 0.0f;
+
+    /// The one of this device.
+    static auto make(const math::mat4& view_proj, const math::vec2& size) -> cluster_raster;
+
+    /// The rows of the matrix that takes positions of a mesh, which @p world puts among the offsets, to clip space: those that
+    /// give x, y and w.
+    auto get_clip_rows(const math::mat4& world) const -> std::array<math::vec4, 3>;
+};
+
+/**
+ * @brief Tells which triangles of a cluster a pixel may show, from the positions that packed_cluster gives: not those that turn
+ *        their culled side, lie outside of the target or miss the center of every pixel. MIRROR of
+ *        clusters/cs_cluster_triangles.eshader.
+ */
+class ENGINE_EXPORT cluster_triangle_test
+{
+public:
+    /**
+     * @param world The matrix to offsets from the view origin.
+     * @param culled_winding cluster_instance::culled_winding.
+     */
+    cluster_triangle_test(const cluster_raster& raster,
+                          const math::mat4& world,
+                          const packed_cluster& cluster,
+                          float culled_winding);
+
+    /// Where @p position lands: x and y in pixels from the corner where clip space has its least ones, z how far in front of the
+    /// eye at least, and w how far off x and y may be.
+    auto place(const math::vec3& position) const -> math::vec4;
+    /// Whether a pixel may show the triangle whose corners place() puts at @p a, @p b and @p c.
+    auto shows(const math::vec4& a, const math::vec4& b, const math::vec4& c) const -> bool;
+
+private:
+    math::vec2 size_{0.0f};
+    float slack_ = 0.0f;
+    float culled_winding_ = 0.0f;
+    /// cluster_raster::get_clip_rows.
+    math::vec4 row_x_{0.0f};
+    math::vec4 row_y_{0.0f};
+    math::vec4 row_w_{0.0f};
+    /// How far off a position may be along each axis of the mesh, and what the shaders round away of it in the view.
+    math::vec3 position_error_{0.0f};
+    float place_error_ = 0.0f;
+};
+
+/// cluster_instance::culled_winding of a draw whose state culls @p cull.
+auto get_culled_winding(cull_type cull) -> float;
 
 /**
  * @brief What decides the clusters a view draws (cluster_mesh): what it sees, and how large an error shows in it.
@@ -35,6 +117,8 @@ struct cluster_cone
  */
 struct cluster_view
 {
+    /// What the positions are offsets from.
+    math::vec3 origin{0.0f};
     /// Facing out: a point outside of one is outside the view.
     std::array<math::vec4, 6> planes{};
     /// Where the view looks from: its eye and 1, or for an orthographic view the direction to look back in and 0.
@@ -44,10 +128,11 @@ struct cluster_view
     float error_scale = 1.0f;
     /// Nothing counts as nearer than this. 0 for an orthographic view.
     float near_distance = 0.0f;
+    cluster_raster raster;
 
-    /// The view of @p culling_cam, @p height pixels high, for a camera that draws around @p origin. An error shows once it
-    /// is larger than @p allowed_pixels.
-    ENGINE_EXPORT static auto make(const camera& culling_cam, const math::vec3& origin, float height, float allowed_pixels)
+    /// The view of what @p culling_cam sees that @p cam draws around its own position, @p size pixels large. An error shows once
+    /// it is larger than @p allowed_pixels.
+    ENGINE_EXPORT static auto make(const camera& culling_cam, const camera& cam, const usize32_t& size, float allowed_pixels)
         -> cluster_view;
 
     /**
@@ -60,7 +145,8 @@ struct cluster_view
                                    const math::vec3& origin,
                                    const math::vec4& viewpoint,
                                    float error_scale,
-                                   float near_distance) -> cluster_view;
+                                   float near_distance,
+                                   const cluster_raster& raster) -> cluster_view;
 
     /// How far @p center is from the eye; means nothing for an orthographic view.
     auto get_distance(const math::vec3& center) const -> float
@@ -100,9 +186,8 @@ struct cluster_facing
     auto is_away(const cluster_sphere& bounds, const cluster_cone& cone) const -> bool
     {
         const math::vec3 center(bounds.center[0], bounds.center[1], bounds.center[2]);
-        const math::vec3 axis(cone.axis[0], cone.axis[1], cone.axis[2]);
         const math::vec3 look = center * viewpoint.w - math::vec3(viewpoint);
-        return math::dot(look, axis) > cone.cutoff * math::length(look) + bounds.radius * math::abs(viewpoint.w);
+        return math::dot(look, cone.get_axis()) > cone.get_cutoff() * math::length(look) + bounds.radius * math::abs(viewpoint.w);
     }
 };
 

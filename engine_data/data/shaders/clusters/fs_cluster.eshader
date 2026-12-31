@@ -14,7 +14,9 @@ flat vec4 v_cluster
 BUFFER_RO(s_cluster_counters, uint, 0);
 /// What cs_cluster_indices.eshader's triangles variant writes.
 BUFFER_RO(s_cluster_triangles, uint, 1);
-BUFFER_RO(s_cluster_drawn, uvec4, 2);
+BUFFER_RO(s_cluster_drawn, uint, 2);
+/// cluster_record, CLUSTER_RECORD_ROWS rows each.
+BUFFER_RO(s_cluster_records, uvec4, 3);
 
 /// x = cluster_pass::debug_view.
 uniform vec4 u_cluster_debug;
@@ -51,10 +53,9 @@ void main()
 {
 	uint draw = uint(v_cluster.x + 0.5);
 	uint id = s_cluster_triangles[s_cluster_counters[uint(CLUSTER_COUNTER_DRAWS) + draw] + CLUSTER_PRIMITIVE];
-	uvec4 drawn = s_cluster_drawn[id / uint(CLUSTER_MAX_TRIANGLES)];
-	// Its words are a cluster's own, and its model's slot tells the places of a mesh apart. Neither changes with what else the
-	// view shows, as its draw does.
-	uint cluster = drawn.x + uint(v_cluster.y + 0.5) * 7919u;
+	uint drawn = id / uint(CLUSTER_MAX_TRIANGLES) * uint(CLUSTER_DRAWN_WORDS);
+	// The model's slot tells the places of a mesh apart. It does not change with what else the view shows, as its draw does.
+	uint cluster = s_cluster_drawn[drawn] + uint(v_cluster.y + 0.5) * 7919u;
 	vec3 color;
 	int view = int(u_cluster_debug.x);
 	if(view == CLUSTER_VIEW_TRIANGLES)
@@ -67,7 +68,7 @@ void main()
 	}
 	else
 	{
-		float level = min(float(ClusterLevel(drawn.y)), CLUSTER_LAST_LEVEL);
+		float level = min(float(ClusterLevel(s_cluster_records[s_cluster_drawn[drawn] * uint(CLUSTER_RECORD_ROWS) + 1u].w)), CLUSTER_LAST_LEVEL);
 		color = cluster_hue(level / CLUSTER_LAST_LEVEL * CLUSTER_LAST_HUE);
 	}
 	gl_FragColor = vec4(color, 1.0);

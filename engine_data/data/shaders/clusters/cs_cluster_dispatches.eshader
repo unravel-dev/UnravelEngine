@@ -1,0 +1,48 @@
+[variants]
+// default: the dispatches with a group for each cluster that a pass picked, and for each chunk with one that the first put aside.
+default
+// room: whether what the first pass picked has room. Where it has none, the dispatches that pick the clusters again.
+room                      CLUSTER_ROOM
+
+[code]
+/*
+ * The indirect dispatches that go through what a pass picked (cluster_draw_writer): one thread. Those that pick again are the
+ * counting variant of the cull, cs_cluster_coarsen.eshader and the cull.
+ */
+
+#include "../bgfx_compute.sh"
+#include "clusters.sh"
+
+BUFFER_RW(s_cluster_counters, uint, 0);
+BUFFER_WO(s_cluster_dispatch_args, uvec4, 1);
+
+NUM_THREADS(1, 1, 1)
+void main()
+{
+	uint clusters = s_cluster_counters[CLUSTER_COUNTER_CLUSTERS];
+#if CLUSTER_ROOM
+	vec2 room = u_cluster_pass[1].xy * u_cluster_pass[1].z;
+	bool has_room = float(s_cluster_counters[CLUSTER_COUNTER_SHOWN]) <= room.x && float(clusters) <= room.y;
+	uint chunks = has_room ? 0u : uint(u_cluster_pass[0].w);
+	uint one = has_room ? 0u : 1u;
+	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_AGAIN), chunks);
+	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_COARSEN), one);
+	s_cluster_counters[CLUSTER_COUNTER_PICKED_AGAIN] = one;
+#else
+	// Those past the room there is were not written.
+	clusters = min(clusters, uint(u_cluster_pass[1].y));
+	s_cluster_counters[CLUSTER_COUNTER_CLUSTERS] = clusters;
+	if(ClusterIsRevealedPass())
+	{
+		uint revealed = clusters - s_cluster_counters[CLUSTER_COUNTER_FIRST_REVEALED];
+		ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_REVEALED_PICKED), revealed);
+		return;
+	}
+	uint picked_again = s_cluster_counters[CLUSTER_COUNTER_PICKED_AGAIN] > 0u ? clusters : 0u;
+	uint hidden_chunks = s_cluster_counters[CLUSTER_COUNTER_HIDDEN];
+	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_PICKED), clusters);
+	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_PICKED_AGAIN), picked_again);
+	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_REVEALED), hidden_chunks);
+	s_cluster_counters[CLUSTER_COUNTER_FIRST_REVEALED] = clusters;
+#endif
+}

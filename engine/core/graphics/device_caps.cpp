@@ -433,6 +433,9 @@ auto make_device_caps(const bgfx::Caps& caps) -> device_caps
     result.has_primitive_id = 0 != (caps.supported & BGFX_CAPS_PRIMITIVE_ID);
     result.has_depth_blit = caps.rendererType != bgfx::RendererType::OpenGLES;
     result.renders_in_tiles = UNRAVEL_PLATFORM_ANDROID != 0;
+    const bool may_have_coarse_grid = UNRAVEL_PLATFORM_ANDROID != 0 || UNRAVEL_PLATFORM_IOS != 0 || UNRAVEL_PLATFORM_OSX != 0 ||
+                                      UNRAVEL_PLATFORM_EMSCRIPTEN != 0;
+    result.max_corner_move = may_have_coarse_grid ? 1.0f / 16.0f : 1.0f / 256.0f;
     result.max_compute_bindings =
         static_cast<std::uint8_t>(std::min<std::uint32_t>(caps.limits.maxComputeBindings, UINT8_MAX));
     result.max_storage_buffer_size = caps.limits.maxStorageBufferSize;

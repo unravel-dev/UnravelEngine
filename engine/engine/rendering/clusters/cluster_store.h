@@ -91,9 +91,10 @@ public:
     /// @param with_triangles The run uses cluster_draw_buffers::triangles.
     auto get_draw_buffers(size_t phase, bool with_triangles) -> cluster_draw_buffers&;
 
-    /// Bind a buffer at @p stage for a compute shader to read: the cluster_record of every mesh, and their words
-    /// (cluster_mesh::words).
+    /// Bind a buffer at @p stage for a compute shader to read: the cluster_record of every mesh, their groups
+    /// (cluster_mesh::groups) and their words (cluster_mesh::words).
     void bind_clusters(uint8_t stage) const;
+    void bind_groups(uint8_t stage) const;
     void bind_words(uint8_t stage) const;
 
 private:
@@ -117,6 +118,7 @@ private:
     /// Whether the buffers are to be made anew now: they are outdated, and no mesh is being opened or they waited long enough.
     auto is_upload_due() const -> bool;
     void upload_meshes();
+    void destroy_buffers();
 
     std::unordered_map<const mesh*, mesh_entry> meshes_;
     /// What find_or_open() was asked for last.
@@ -136,6 +138,7 @@ private:
     /// Set when this goes: the jobs that have not begun give nothing then.
     std::shared_ptr<std::atomic<bool>> is_cancelled_ = std::make_shared<std::atomic<bool>>(false);
     bgfx::VertexBufferHandle clusters_{bgfx::kInvalidHandle};
+    bgfx::VertexBufferHandle groups_{bgfx::kInvalidHandle};
     bgfx::IndexBufferHandle words_{bgfx::kInvalidHandle};
     /// By phase.
     std::vector<std::unique_ptr<cluster_draw_buffers>> draw_buffers_;

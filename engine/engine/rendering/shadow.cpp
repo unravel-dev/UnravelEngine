@@ -777,6 +777,33 @@ auto shadowmap_generator::get_projection(uint8_t view) const -> ProjType::Enum
     return uses_stencil_mask() && view >= TetrahedronFaces::Blue ? ProjType::Vertical : ProjType::Horizontal;
 }
 
+auto shadowmap_generator::get_view_transform(uint8_t view) const -> view_transform
+{
+    if(has_cascades())
+    {
+        return {light_view_[0], light_proj_[view]};
+    }
+    return {light_view_[view], light_proj_[get_projection(view)]};
+}
+
+auto shadowmap_generator::get_view_rect(uint8_t view) const -> view_rect
+{
+    const uint16_t full = current_shadow_map_size_;
+    const uint16_t half = current_shadow_map_size_ / 2;
+    if(settings_.type != light_type::point)
+    {
+        return {0, 0, full, full};
+    }
+    const auto column = uint16_t((view % 2) * half);
+    const auto row = uint16_t((view / 2) * half);
+    if(!settings_.is_stencil_packed)
+    {
+        return {column, row, half, half};
+    }
+    // The first two faces lie across the map, one above the other, the others along it, side by side.
+    return view < TetrahedronFaces::Blue ? view_rect{0, column, full, half} : view_rect{column, 0, half, full};
+}
+
 void shadowmap_generator::fit_spot_map(const light& l)
 {
     const light_projection projection = make_light_projection(l.spot_data.get_outer_angle(),
@@ -1144,8 +1171,10 @@ void shadowmap_generator::begin_cascades(const map_views& views, uint8_t render_
             continue;
         }
         const bgfx::ViewId view = views.maps[ii];
-        bgfx::setViewRect(view, 0, 0, current_shadow_map_size_, current_shadow_map_size_);
-        bgfx::setViewTransform(view, light_view_[0], light_proj_[ii]);
+        const view_rect rect = get_view_rect(ii);
+        bgfx::setViewRect(view, rect.x, rect.y, rect.width, rect.height);
+        const view_transform transform = get_view_transform(ii);
+        bgfx::setViewTransform(view, transform.view, transform.projection);
         // The cascades' views take offsets from origin_ (gfx::set_view_origin).
         gfx::set_view_origin(view, math::value_ptr(origin_));
         // Their casters' dither counts from where the world's texel grid starts in each map.
@@ -1694,16 +1723,14 @@ auto shadowmap_generator::compute_view_settings_key(uint8_t view) const -> uint6
         key = mix_floats(mix_key(key, 1), values_.filter_offset, 2);
     }
     // The matrices the view renders with.
-    const bool is_directional = has_cascades();
-    const float* view_matrix = light_view_[is_directional ? 0 : view];
-    const float* proj_matrix = light_proj_[is_directional ? view : uint8_t(get_projection(view))];
-    key = mix_floats(key, view_matrix, 16);
-    key = mix_floats(key, proj_matrix, 16);
+    const view_transform transform = get_view_transform(view);
+    key = mix_floats(key, transform.view, 16);
+    key = mix_floats(key, transform.projection, 16);
     // The matrices take offsets from origin_: a light that moves keeps its view and changes its origin.
     const float origin[3] = {origin_.x, origin_.y, origin_.z};
     key = mix_floats(key, origin, 3);
     // It turns submeshes down that the view alone would draw. Its center follows from the origin and the matrices.
-    if(!is_directional)
+    if(!has_cascades())
     {
         key = mix_floats(key, &light_bounds_.radius, 1);
     }
@@ -1775,11 +1802,9 @@ void shadowmap_generator::set_local_light_views(const map_views& views, bgfx::Fr
 {
     const uint16_t map_x = uses_atlas_ ? atlas_tile_->x : uint16_t(0);
     const uint16_t map_y = uses_atlas_ ? atlas_tile_->y : uint16_t(0);
-    const uint16_t f = current_shadow_map_size_;     // full size
-    const uint16_t h = current_shadow_map_size_ / 2; // half size
     if(views.ahead)
     {
-        set_quad_view(*views.ahead, map_x, map_y, f, target);
+        set_quad_view(*views.ahead, map_x, map_y, current_shadow_map_size_, target);
     }
     const auto& maps = views.maps;
     for(uint8_t ii = 0; ii < get_view_count(); ++ii)
@@ -1787,30 +1812,10 @@ void shadowmap_generator::set_local_light_views(const map_views& views, bgfx::Fr
         // The light's views take offsets from the light (origin_, gfx::set_view_origin).
         gfx::set_view_origin(maps[ii], math::value_ptr(origin_));
         bgfx::setViewFrameBuffer(maps[ii], target);
-    }
-    if(settings_.type == light_type::spot)
-    {
-        bgfx::setViewRect(maps[0], map_x, map_y, f, f);
-        bgfx::setViewTransform(maps[0], light_view_[0], light_proj_[ProjType::Horizontal]);
-        return;
-    }
-    if(settings_.is_stencil_packed)
-    {
-        bgfx::setViewRect(maps[0], map_x, map_y, f, h);
-        bgfx::setViewRect(maps[1], map_x, uint16_t(map_y + h), f, h);
-        bgfx::setViewRect(maps[2], map_x, map_y, h, f);
-        bgfx::setViewRect(maps[3], uint16_t(map_x + h), map_y, h, f);
-    }
-    else
-    {
-        bgfx::setViewRect(maps[0], map_x, map_y, h, h);
-        bgfx::setViewRect(maps[1], uint16_t(map_x + h), map_y, h, h);
-        bgfx::setViewRect(maps[2], map_x, uint16_t(map_y + h), h, h);
-        bgfx::setViewRect(maps[3], uint16_t(map_x + h), uint16_t(map_y + h), h, h);
-    }
-    for(uint8_t face = 0; face < TetrahedronFaces::Count; ++face)
-    {
-        bgfx::setViewTransform(maps[face], light_view_[face], light_proj_[get_projection(face)]);
+        const view_rect rect = get_view_rect(ii);
+        bgfx::setViewRect(maps[ii], uint16_t(map_x + rect.x), uint16_t(map_y + rect.y), rect.width, rect.height);
+        const view_transform transform = get_view_transform(ii);
+        bgfx::setViewTransform(maps[ii], transform.view, transform.projection);
     }
 }
 
@@ -2143,7 +2148,7 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
     const cluster_draw_buffers* cluster_buffers = nullptr;
     if(clusters != nullptr)
     {
-        cluster_buffers = resources_->get_cluster_draws()->dispatch(view_id, *clusters, origin_, collector);
+        cluster_buffers = resources_->get_cluster_draws()->dispatch(view_id, *clusters, collector);
         if(cluster_buffers == nullptr)
         {
             collector.clear();
@@ -2260,11 +2265,15 @@ auto shadowmap_generator::make_cluster_view(uint8_t view) const -> cluster_view
     // Of a perspective map, a texel's size is that at a distance of one.
     const float texel = has_cascades() ? values_.csm_texel_world[view] : values_.persp_texel_params[0];
     const math::vec4 viewpoint = has_cascades() ? math::vec4(-direction_, 0.0f) : math::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+    const view_transform transform = get_view_transform(view);
+    const math::mat4 view_proj = math::make_mat4(transform.projection) * math::make_mat4(transform.view);
+    const view_rect rect = get_view_rect(view);
     return cluster_view::make(light_frustums_[view],
                               origin_,
                               viewpoint,
-                              1.0f / (SHADOW_CLUSTER_ALLOWED_TEXELS * texel),
-                              has_cascades() ? 0.0f : settings_.near_plane);
+                              1.0f / (texel * SHADOW_CLUSTER_ALLOWED_TEXELS),
+                              has_cascades() ? 0.0f : settings_.near_plane,
+                              cluster_raster::make(view_proj, math::vec2(float(rect.width), float(rect.height))));
 }
 
 void shadowmap_generator::submit_shadow_runs(instanced_run_list& runs,

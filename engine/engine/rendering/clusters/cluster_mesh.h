@@ -1,6 +1,7 @@
 #pragma once
 #include <engine/engine_export.h>
 
+#include "cluster_packing.h"
 #include "cluster_view.h"
 
 #include <filesystem/filesystem.h>
@@ -34,30 +35,42 @@ constexpr float cluster_endless_error = 1.0e30f;
 using cluster_row = std::array<uint32_t, 4>;
 
 /**
- * @brief A cluster of a mesh as the shaders read it, cluster_record_rows rows.
+ * @brief Clusters that were simplified as one, as the shaders read them, cluster_group_rows rows.
  *
- * Clusters are simplified in groups: a group's triangles become fewer ones, with an error, which are cut into the
- * clusters of the next coarser level. All clusters of a group switch together, so what a view draws has no cracks: a
- * cluster is drawn where the error of its own triangles does not show and that of the group it was simplified in does.
+ * A group's triangles become fewer ones, with an error, which are cut into the clusters of the next coarser level. All clusters
+ * of a group switch together, so what a view draws has no cracks: a cluster is drawn where the error of the group it came from
+ * does not show and that of the group it was simplified in does.
  */
+struct cluster_group_record
+{
+    /// Where the error is measured.
+    cluster_sphere bounds;
+    /// Of its simplified triangles. 0 for the group that the clusters at full detail come from, cluster_endless_error for one that
+    /// nothing coarser replaces.
+    float error = 0.0f;
+    uint32_t unused[3] = {};
+};
+constexpr uint32_t cluster_group_rows = sizeof(cluster_group_record) / sizeof(cluster_row);
+static_assert(sizeof(cluster_group_record) == cluster_group_rows * sizeof(cluster_row), "A group takes whole rows.");
+
+/// A cluster of a mesh as the shaders read it, cluster_record_rows rows.
 struct cluster_record
 {
     /// Holds its triangles.
     cluster_sphere bounds;
-    /// The finer group it was simplified from: where @ref own_error is measured. Its own bounds at full detail.
-    cluster_sphere own_group;
-    /// The group it was simplified in: where @ref coarser_error is measured.
-    cluster_sphere coarser_group;
-    /// 0 at full detail.
-    float own_error = 0.0f;
-    /// cluster_endless_error for one that nothing coarser replaces.
-    float coarser_error = cluster_endless_error;
-    /// In cluster_mesh::words: its vertices, a word each, then its triangles, a word each (a byte a corner).
-    uint32_t first_word = 0;
-    /// Its triangles in the low byte, its vertices in the next, its level in the next.
-    uint32_t counts = 0;
+    /// In cluster_mesh::groups: the one it came from, and the one it was simplified in.
+    uint32_t own_group = 0;
+    uint32_t coarser_group = 0;
     /// What its triangles face.
     cluster_cone cone;
+    /// Its triangles in the low byte, its vertices in the next, its level in the next.
+    uint32_t counts = 0;
+    /// Where its words start in cluster_mesh::words, and what it takes to read them (pack_cluster): the first vertex of the mesh
+    /// that it uses, the size of a step of its positions, and cluster_widths.
+    uint32_t first_word = 0;
+    uint32_t first_vertex = 0;
+    float position_step = 0.0f;
+    uint32_t widths = 0;
 
     auto get_triangle_count() const -> uint32_t
     {
@@ -86,7 +99,7 @@ struct cluster_chunk
     uint32_t triangle_count = 0;
     /// Holds the bounds of its clusters.
     cluster_sphere bounds;
-    /// Holds both groups of each of its clusters.
+    /// Holds the groups of its clusters.
     cluster_sphere groups;
     float least_own_error = 0.0f;
     float most_coarser_error = 0.0f;
@@ -105,9 +118,10 @@ struct cluster_mesh
     /// Every submesh, in the mesh's order.
     std::vector<clustered_submesh> submeshes;
     std::vector<cluster_chunk> chunks;
+    std::vector<cluster_group_record> groups;
     std::vector<cluster_record> clusters;
-    /// What cluster_record::first_word counts in. A vertex is its index in the mesh's own vertex buffer: every level of
-    /// detail uses the vertices of the full one.
+    /// What pack_cluster() made of each cluster. A vertex is its index in the mesh's own vertex buffer: every level of detail
+    /// uses the vertices of the full one. A word follows the last cluster's.
     std::vector<uint32_t> words;
 
     auto get_chunks(uint32_t submesh) const -> hpp::span<const cluster_chunk>
@@ -117,9 +131,15 @@ struct cluster_mesh
     }
 };
 
-/// Whether @p view draws @p cluster of a mesh that stands at @p placement, whichever way it faces (cluster_facing).
-ENGINE_EXPORT auto is_cluster_drawn(const cluster_view& view, const cluster_placement& placement, const cluster_record& cluster)
-    -> bool;
+/// Moves what @p cluster names of the groups and the words of its mesh by where those come to lie in larger arrays.
+void move_cluster(cluster_record& cluster, uint32_t first_group, uint32_t first_word);
+
+/// Whether @p view draws @p cluster, one of @p clusters, of a mesh that stands at @p placement, whichever way it faces
+/// (cluster_facing).
+ENGINE_EXPORT auto is_cluster_drawn(const cluster_view& view,
+                                    const cluster_placement& placement,
+                                    const cluster_mesh& clusters,
+                                    const cluster_record& cluster) -> bool;
 
 /// Whether @p view may draw a cluster of @p chunk: true whenever is_cluster_drawn is for one of them, also when the view allows
 /// errors up to @p most_coarsening times as large.

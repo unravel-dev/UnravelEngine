@@ -2,10 +2,10 @@
 // default: the first pass, as cs_cluster_cull's default, except that a cluster hidden behind the farthest-depth pyramid of the
 // view's last frame is put aside instead of drawn.
 default
-// count: as cs_cluster_cull's, without the triangles of the clusters that are hidden.
+// count: as cs_cluster_cull's, without the clusters that are hidden.
 count                     CLUSTER_COUNT
-// revealed: the second pass, a thread a cluster the first put aside, tested again against the pyramid of this frame's depth:
-// those it does not hide are drawn by the second half of the draws.
+// revealed: the second pass, a group a chunk that the first put clusters of aside: they are tested again, against the pyramid of
+// this frame's depth, and those it does not hide are drawn by the second half of the draws.
 revealed                  CLUSTER_REVEALED
 
 [code]

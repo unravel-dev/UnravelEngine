@@ -170,34 +170,10 @@ Pipeline, targets and draws:
 - Foliage (`engine/engine/foliage/`, `pipeline_foliage.cpp`): plants drawn from a store's records, their wind and
   bends, impostors, GPU cull and occlusion, GI canopy and far canopy. Their contracts (the record layout, the C++
   and shader mirrors that change together, the A/B switches) are in [foliage.md](foliage.md).
-
 - Clusters (`engine/engine/rendering/clusters/`, `cluster_pass`; `graphics.cluster_rendering`, off by default) draw large
-  static submeshes in the G-buffer and the velocity pass of a camera run, and in the shadow maps of every run
-  (`shadow_cluster_draws`). Compute writes an index buffer over the mesh's own
-  vertices, and the batches' own programs draw it indirectly, so a material needs nothing for it. What
-  `draws_from_clusters` refuses, and the mask pass, the G-buffer of probe captures and thumbnails, draw LODs. Both paths
-  keep their error under a third of a pixel of a view 1080 high (`lod_screen_sizes.h`); a project may allow
-  clusters more, up to a pixel (`graphics.cluster_pixel_error`).
-- The index buffer the clusters are written to has a largest size. A view that may need more first counts what each of
-  `cluster_coarsening_steps` error allowances would draw and takes the least that fits (`cluster_draw_list::fill`,
-  `cs_cluster_coarsen.eshader`), so it gets coarser and no mesh goes missing; the stats show how far the error was raised.
-- A cluster's error covers what its triangles move, not what they cover: loose pieces, as leaves, would vanish one by one within
-  it. `raise_thinned_errors` (`cluster_mesh.cpp`) raises the error of a group that lost too much of its area at full detail.
-- What `build_cluster_mesh` builds is kept beside the compiled mesh (`get_cluster_mesh_file`): a change of the builder
-  raises `cluster_file_version`. The editor writes the file when a view first asks for the clusters; a deploy of a profile
-  with clusters on brings it in step (`editor/core/deploy/mesh_clusters.h`) and ships it. A game builds clusters only for a
-  mesh made at run time: a model shipped without its file keeps its levels of detail, with a warning.
-- A shadow map picks its clusters by its own texels (`SHADOW_CLUSTER_ALLOWED_TEXELS`), never by the camera: a map kept by
-  the caching would otherwise hold what another camera position asked for.
-- The buffers compute writes for clusters (`cluster_draw_buffers`) belong to the `cluster_store` and every view writes them
-  again, a shadow map too: nothing reads them after its draws, or a camera's after its run. `cluster_draw_writer` fills
-  them, `gpu_frame_counts` adds up their counters while someone asks. Triangles past their room (`cluster_most_triangles`) are
-  missing from the image and counted as lost.
-- A cluster is drawn where its own group's error does not show and its coarser group's does: every cluster of a group
-  has to come to the same answer, so both tests are one expression over the same numbers, in `cluster_view` and in
-  `clusters.sh` alike. Any other test ([occlusion](occlusion-culling.md)) applies to a cluster's own bounds only after that choice, never to one of
-  the two tests. So does the one for clusters whose triangles the material's culling would all drop (`cluster_facing`), made
-  in the mesh's space, where a mirrored or skewed draw needs nothing for it.
+  static submeshes in the G-buffer, the velocity pass and the shadow maps with the batches' own programs, from an index
+  buffer that compute writes; everything else draws LODs. The rules that keep them free of cracks, holes and flicker, their
+  file and the buffers' sizes: [clusters.md](clusters.md).
 
 Shaders (procedure and per-language traps: [shader-change.md](shader-change.md)):
 
@@ -297,7 +273,8 @@ the G-buffer never hold screen AO, and direct light takes none. Read
 - Device capabilities, `--gfx-disable`, WebGL 2 and WebGPU, shader buffers: [gpu-features.md](gpu-features.md).
 - Render change tracking, the records models are culled and drawn from, shadow map caching: [change-tracking.md](change-tracking.md).
 - Foliage changes: [foliage.md](foliage.md).
-- Skipping what is hidden, of plants and clusters: [occlusion-culling.md](occlusion-culling.md).
+- Cluster changes: [clusters.md](clusters.md). Skipping what is hidden, of plants and clusters:
+  [occlusion-culling.md](occlusion-culling.md).
 - GI changes: [gi.md](gi.md). Tracing rays, for GI or anything else: [ray-tracing.md](ray-tracing.md).
 - Skinned draws and palettes: [skinned-draws.md](skinned-draws.md). GPU memory paging: [gpu-paging.md](gpu-paging.md).
 - Update bgfx, its patches or the shader binary version: [dependencies.md](../unravel-build-verify/dependencies.md).

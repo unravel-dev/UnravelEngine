@@ -27,6 +27,7 @@ namespace
 constexpr uint8_t cluster_debug_counters_stage = 0;
 constexpr uint8_t cluster_debug_triangles_stage = 1;
 constexpr uint8_t cluster_debug_drawn_stage = 2;
+constexpr uint8_t cluster_debug_records_stage = 3;
 
 } // namespace
 
@@ -73,9 +74,7 @@ void cluster_pass::begin_run(cluster_store& store,
     {
         return;
     }
-    // The origin camera::set_pass_view_proj draws around.
-    origin_ = cam.get_position();
-    view_ = cluster_view::make(culling.cam, origin_, float(size.height), allowed_pixels);
+    view_ = cluster_view::make(culling.cam, cam, size, allowed_pixels);
     store.update();
     store_ = &store;
 }
@@ -128,8 +127,7 @@ auto cluster_pass::list_draws(phase_draws& phase) const -> bool
                        });
     }
     phase.list.fill(view_,
-                    origin_,
-                    cluster_draw_buffers::get_most_room(),
+                    cluster_draw_buffers::get_room(view_),
                     [&]()
                     {
                         for(auto* batch : phase.batches.get_prepared_batches())
@@ -200,7 +198,6 @@ auto cluster_pass::count_run() -> const cluster_stats&
     {
         stats_.submeshes += uint32_t(phases_[i]->list.get_draws().size());
         stats_.tested_clusters += phases_[i]->list.get_cluster_count();
-        stats_.is_over_room |= phases_[i]->list.get_most_coarsening() > 1.0f;
     }
     stats_.opening_meshes = store_->get_opening_meshes();
     return stats_;
@@ -245,6 +242,7 @@ void cluster_pass::draw_debug_batch(bgfx::ViewId view, const phase_draws& phase,
     bgfx::setBuffer(cluster_debug_counters_stage, phase.buffers->counters, bgfx::Access::Read);
     bgfx::setBuffer(cluster_debug_triangles_stage, phase.buffers->triangles, bgfx::Access::Read);
     bgfx::setBuffer(cluster_debug_drawn_stage, phase.buffers->drawn, bgfx::Access::Read);
+    store_->bind_clusters(cluster_debug_records_stage);
     gfx::set_uniform(programs_.u_cluster_debug, math::vec4(float(shows), 0.0f, 0.0f, 0.0f));
     bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | gfx::depth_test_nearer |
                    batch.key.material_ptr->get_cull_state(batch.key.is_mirrored));

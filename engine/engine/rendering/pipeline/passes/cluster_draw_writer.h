@@ -55,8 +55,9 @@ public:
      * @brief Dispatches in view @p view what draws the clusters of @p list, which is not empty, that its view sees and picks.
      *        Call begin() before.
      *
-     * Where they may find no room (cluster_draw_list::get_most_coarsening) it first counts what each error allowance would draw, and
-     * takes the least that fits.
+     * Only the triangles that a pixel may show are drawn (cs_cluster_triangles.eshader). Where they may find no room
+     * (cluster_draw_list::get_most_coarsening) and do not, it counts what each error allowance would draw, takes the least that fits
+     * and picks the clusters again with it.
      *
      * The draws may follow in the same view, whose dispatches run first, or in a later one.
      * @param store Holds the clusters and the buffers.
@@ -98,11 +99,14 @@ private:
         void cache_uniforms();
 
         gfx::program::uniform_ptr u_cluster_view;
-        gfx::program::uniform_ptr u_cluster_args;
         gfx::program::uniform_ptr u_cluster_pass;
+        gfx::program::uniform_ptr u_cluster_raster;
         occlusion_uniforms occlusion;
         std::unique_ptr<gpu_program> cull;
         std::unique_ptr<gpu_program> count;
+        std::unique_ptr<gpu_program> picked;
+        std::unique_ptr<gpu_program> triangles;
+        std::unique_ptr<gpu_program> room;
         std::unique_ptr<gpu_program> coarsen;
         /// cs_cluster_occlusion.eshader, null where it is not wanted or the device cannot run it.
         std::unique_ptr<gpu_program> cull_occlusion;
@@ -136,14 +140,42 @@ private:
         uint32_t frame = 0;
     };
 
-    /// Binds what every program that cluster_cull.sh makes reads and writes, to pick of @p list what goes into @p buffers.
-    void bind_cull(const cluster_draw_list& list, const cluster_draw_buffers& buffers, const cluster_store& store) const;
-    /// Binds what those that test occlusion do besides.
-    void bind_occlusion(const cluster_draw_list& list, const cluster_draw_buffers& buffers, const occlusion_pyramid* pyramid, bool is_revealed) const;
-    /// Tells a program which of the two passes it works for.
-    void set_pass(const cluster_draw_buffers& buffers, bool is_revealed) const;
+    /// What the dispatches of a pass share.
+    struct pass_context
+    {
+        bgfx::ViewId view = 0;
+        const cluster_draw_list& list;
+        const cluster_store& store;
+        const cluster_draw_buffers& buffers;
+        /// Null where nothing is hidden.
+        const occlusion_pyramid* pyramid = nullptr;
+        /// Whether it is the second one.
+        bool is_revealed = false;
+
+        /// The second one always does: it goes through what the first put aside.
+        auto tests_occlusion() const -> bool
+        {
+            return is_revealed || pyramid != nullptr;
+        }
+    };
+
+    /// Tells a program what it works for: u_cluster_pass of clusters/clusters.sh.
+    void set_pass(const pass_context& pass) const;
+    /// Binds what every program that cluster_cull.sh makes reads and writes, to pick of the first @p chunk_count chunks, or to pick
+    /// again after those found no room.
+    void bind_cull(const pass_context& pass, uint32_t chunk_count, bool picks_again) const;
+    /// The program that picks the clusters of a pass.
+    auto get_cull(const pass_context& pass) const -> const gpu_program&;
+    /// The dispatch in cluster_draw_buffers::dispatch_args with a group for each cluster that a pass picked.
+    static auto get_picked_dispatch(const pass_context& pass) -> uint32_t;
+    /// Dispatches what writes it.
+    void dispatch_picked(const pass_context& pass) const;
+    /// Dispatches what finds the triangles that show of them.
+    void dispatch_triangles(const pass_context& pass, uint32_t picked_dispatch) const;
+    /// Dispatches what picks the clusters of the first pass again, with a larger error allowance, where they have no room.
+    void dispatch_again(const pass_context& pass) const;
     /// Dispatches what writes the draws and the indices of the clusters that a pass picked.
-    void dispatch_draws(bgfx::ViewId view, const cluster_draw_buffers& buffers, const cluster_store& store, bool is_revealed) const;
+    void dispatch_draws(const pass_context& pass) const;
 
     cluster_programs programs_;
     buffer_clear counter_clear_;

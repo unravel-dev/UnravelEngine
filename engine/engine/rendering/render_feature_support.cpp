@@ -322,7 +322,7 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .needs_draw_indirect = true,
      .needs_indirect_first_instance = true,
      .needs_dispatch_indirect = true,
-     .compute_bindings = 5,
+     .compute_bindings = 6,
      .shader_prefixes = CLUSTER_RENDERING_SHADERS},
     {.name = "Cluster occlusion culling",
      .key = "cluster_occlusion",

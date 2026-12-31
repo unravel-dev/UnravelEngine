@@ -162,7 +162,6 @@ private:
     /// Null between the runs.
     cluster_store* store_ = nullptr;
     cluster_view view_;
-    math::vec3 origin_{0.0f};
     /// Kept across runs with what they allocated; the first phase_count_ are the run's.
     std::vector<std::unique_ptr<phase_draws>> phases_;
     size_t phase_count_ = 0;

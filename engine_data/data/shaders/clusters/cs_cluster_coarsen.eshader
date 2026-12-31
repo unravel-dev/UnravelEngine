@@ -1,7 +1,10 @@
 [code]
 /*
  * Picks the least error allowance with which the clusters a view draws find room (cluster_draw_writer), from what the
- * counting variant of the cull counted: one thread. The last step is taken when none has.
+ * counting variant of the cull counted: one thread. The last step is taken when none has. What was picked before is let go of.
+ *
+ * What shows of the triangles is known for the view's own allowance alone. Larger ones draw larger triangles, more of which cover
+ * the center of a pixel: of triangles that lie anywhere, 1 - exp(-area) do, with their mean area in pixels.
  */
 
 #include "../bgfx_compute.sh"
@@ -9,27 +12,39 @@
 
 BUFFER_RW(s_cluster_counters, uint, 0);
 
-/// x = the draws, y = the triangles the index buffer holds, z = the rows of the drawn clusters, w = the largest
-/// allowance, in times the view's.
-uniform vec4 u_cluster_args;
+/// The share of the room that is filled: what shows is estimated.
+#define CLUSTER_FILLED_ROOM 0.85
 
 NUM_THREADS(1, 1, 1)
 void main()
 {
-	// A little room stays free: the two variants may round an error that is just as large as allowed differently.
-	uint most_clusters = uint(u_cluster_args.z * 0.99);
-	uint most_triangles = uint(u_cluster_args.y * 0.99);
-	uint clusters = 0u;
-	uint triangles = 0u;
+	float most_triangles = u_cluster_pass[1].x * u_cluster_pass[1].z * CLUSTER_FILLED_ROOM;
+	float most_clusters = u_cluster_pass[1].y * u_cluster_pass[1].z * CLUSTER_FILLED_ROOM;
+	uint clusters = s_cluster_counters[CLUSTER_COUNTER_STEPS];
+	uint triangles = s_cluster_counters[CLUSTER_COUNTER_STEPS + 1];
+	// Those that found no room among the clusters picked were not tested.
+	float tested = float(triangles) * min(u_cluster_pass[1].y / float(max(clusters, 1u)), 1.0);
+	float shown_share = clamp(float(s_cluster_counters[CLUSTER_COUNTER_SHOWN]) / max(tested, 1.0), 0.0001, 0.9999);
+	// The pixels the triangles cover, one behind the other.
+	float covered = -log(1.0 - shown_share) * float(triangles);
 	uint picked = uint(CLUSTER_COARSENING_STEPS) - 1u;
-	for(uint tried = 0u; tried < uint(CLUSTER_COARSENING_STEPS); ++tried)
+	for(uint tried = 1u; tried < uint(CLUSTER_COARSENING_STEPS); ++tried)
 	{
 		uint word = uint(CLUSTER_COUNTER_STEPS) + tried * 2u;
 		clusters += s_cluster_counters[word];
 		triangles += s_cluster_counters[word + 1u];
+		float shown = float(triangles) * (1.0 - exp(-covered / float(max(triangles, 1u))));
 		// A larger allowance may draw a little more: its clusters are larger, so fewer of them lie out of view.
-		bool has_room = clusters <= most_clusters && triangles <= most_triangles;
+		bool has_room = float(clusters) <= most_clusters && shown <= most_triangles;
 		picked = has_room ? min(picked, tried) : picked;
 	}
-	s_cluster_counters[CLUSTER_COUNTER_COARSENING] = floatBitsToUint(ClusterCoarsening(u_cluster_args.w, picked));
+	s_cluster_counters[CLUSTER_COUNTER_COARSENING] = floatBitsToUint(ClusterCoarsening(picked));
+	s_cluster_counters[CLUSTER_COUNTER_CLUSTERS] = 0u;
+	s_cluster_counters[CLUSTER_COUNTER_HIDDEN] = 0u;
+	s_cluster_counters[CLUSTER_COUNTER_SHOWN] = 0u;
+	uint draws = uint(u_cluster_pass[0].z);
+	for(uint draw = 0u; draw < draws; ++draw)
+	{
+		s_cluster_counters[uint(CLUSTER_COUNTER_DRAWS) + draw] = 0u;
+	}
 }

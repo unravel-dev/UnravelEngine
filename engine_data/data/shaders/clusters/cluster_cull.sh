@@ -2,7 +2,8 @@
  * Picks the clusters a view draws: a group tests the clusters of one chunk. A cluster is drawn where the view sees it, the
  * error of its own triangles does not show and that of the group it was simplified in does. Every cluster of a group reads the
  * same spheres and errors, so they switch together and what is drawn has no cracks. One whose triangles would all be culled for
- * facing away is left out. The error allowed is the view's times what cs_cluster_coarsen.eshader decided.
+ * facing away is left out. The error allowed is the view's; when what that draws finds no room, all of it is picked again, with
+ * the view's times what cs_cluster_coarsen.eshader decided.
  *
  * Read by cs_cluster_cull.eshader and, with CLUSTER_OCCLUSION, cs_cluster_occlusion.eshader. CLUSTER_COUNT counts what each
  * error allowance would draw, for cs_cluster_coarsen.eshader, and picks nothing.
@@ -20,18 +21,18 @@ BUFFER_RO(s_cluster_instances, uvec4, 1);
 BUFFER_RO(s_cluster_chunks, uvec4, 2);
 BUFFER_RW(s_cluster_counters, uint, 3);
 #if !CLUSTER_COUNT
-/// A row a drawn cluster: its first word, its counts, its draw and how many triangles of the draw lie before its own.
-BUFFER_WO(s_cluster_drawn, uvec4, 4);
+/// CLUSTER_DRAWN_WORDS words for each cluster picked.
+BUFFER_WO(s_cluster_drawn, uint, 4);
 #endif
+/// cluster_group_record, CLUSTER_GROUP_ROWS rows each.
+BUFFER_RO(s_cluster_groups, uvec4, 5);
 #if CLUSTER_OCCLUSION && !CLUSTER_COUNT
-/// The clusters the first pass put aside, two words each: the first row of its record, and its draw.
-BUFFER_RW(s_cluster_hidden, uint, 5);
-/// x = the first draw of the pass, y = how many clusters s_cluster_hidden holds, 0 to let go of the hidden ones.
-uniform vec4 u_cluster_pass;
+/// CLUSTER_HIDDEN_WORDS words for each chunk with a cluster put aside.
+BUFFER_RW(s_cluster_hidden, uint, 6);
 #endif
 
-/// 0 - 5 = the planes, 6 = the eye and the error scale, 7 = the near distance, the chunks, the rows of s_cluster_drawn, and how
-/// many times larger the error allowance may get (1 where all have room).
+/// 0 - 5 = the planes, 6 = the eye and the error scale, 7 = the near distance, the chunks to test, and whether their clusters are
+/// picked again, as those picked before found no room.
 uniform vec4 u_cluster_view[8];
 
 #if CLUSTER_OCCLUSION
@@ -41,6 +42,9 @@ uniform vec4 u_cluster_view[8];
 #if CLUSTER_COUNT
 /// What the clusters of the chunk add to the words of CLUSTER_COUNTER_STEPS.
 SHARED uint g_steps[CLUSTER_COARSENING_STEPS * 2];
+#elif CLUSTER_OCCLUSION && !CLUSTER_REVEALED
+/// A bit for each cluster of the chunk that is hidden.
+SHARED uint g_hidden[2];
 #endif
 
 /// How a draw places its mesh in the view: the rows of the matrix, and the largest scale.
@@ -86,10 +90,10 @@ uint count_showing_steps(vec3 _center, float _radius, float _error)
 	vec4 eye = u_cluster_view[6];
 #if CLUSTER_COUNT
 	float times_allowed = _error * eye.w / ClusterReach(eye, u_cluster_view[7].x, _center, _radius);
-	float steps_a_doubling = float(CLUSTER_COARSENING_STEPS - 1) / log2(u_cluster_view[7].w);
+	float steps_a_doubling = float(CLUSTER_COARSENING_STEPS - 1) / log2(u_cluster_pass[1].w);
 	return uint(clamp(ceil(log2(clamp(times_allowed, 1.0e-30, 1.0e30)) * steps_a_doubling), 0.0, float(CLUSTER_COARSENING_STEPS)));
 #else
-	if(u_cluster_view[7].w > 1.0)
+	if(u_cluster_view[7].z > 0.0)
 	{
 		eye.w /= uintBitsToFloat(s_cluster_counters[CLUSTER_COUNTER_COARSENING]);
 	}
@@ -98,157 +102,154 @@ uint count_showing_steps(vec3 _center, float _radius, float _error)
 }
 
 #if !CLUSTER_COUNT
-/// Draws the cluster at @p _record as a part of draw @p _draw.
-void draw_cluster(uint _record, uint _draw)
+/// Draws cluster @p _cluster as a part of draw @p _draw of the pass.
+void draw_cluster(uint _cluster, uint _draw)
 {
 	uint slot;
 	atomicFetchAndAdd(s_cluster_counters[CLUSTER_COUNTER_CLUSTERS], 1u, slot);
-	if(slot < uint(u_cluster_view[7].z))
+	if(slot >= uint(u_cluster_pass[1].y))
 	{
-		uvec4 counts = s_cluster_records[_record + 3u];
-		uint first_triangle;
-		atomicFetchAndAdd(s_cluster_counters[uint(CLUSTER_COUNTER_DRAWS) + _draw], ClusterTriangleCount(counts.w), first_triangle);
-		s_cluster_drawn[slot] = uvec4(counts.z, counts.w, _draw, first_triangle);
+		return;
 	}
+	// The rest of its words is for cs_cluster_triangles.eshader.
+	uint word = slot * uint(CLUSTER_DRAWN_WORDS);
+	s_cluster_drawn[word] = _cluster;
+	s_cluster_drawn[word + 1u] = uint(u_cluster_pass[0].x) + _draw;
 }
 #endif
 
 #if CLUSTER_OCCLUSION
-/// Whether the cluster at @p _record is hidden as a part of draw @p _draw.
-bool is_hidden(uint _record, uint _draw)
+/// Whether cluster @p _cluster is hidden as a part of draw @p _draw.
+bool is_hidden(uint _cluster, uint _draw)
 {
-	vec4 bounds = place_sphere(get_placement(_draw), uintBitsToFloat(s_cluster_records[_record]));
+	vec4 bounds = place_sphere(get_placement(_draw), uintBitsToFloat(s_cluster_records[_cluster * uint(CLUSTER_RECORD_ROWS)]));
 	return is_occluded(bounds.xyz, bounds.w);
 }
 #endif
 
-#if CLUSTER_OCCLUSION && !CLUSTER_COUNT && !CLUSTER_REVEALED
-/// Puts the cluster at @p _record of draw @p _draw aside for the second pass. False when there is no place left: it is drawn
-/// then.
-bool put_aside(uint _record, uint _draw)
-{
-	uint most = uint(u_cluster_pass.y);
-	if(most == 0u)
-	{
-		return true;
-	}
-	uint slot;
-	atomicFetchAndAdd(s_cluster_counters[CLUSTER_COUNTER_HIDDEN], 1u, slot);
-	if(slot < most)
-	{
-		s_cluster_hidden[slot * 2u] = _record;
-		s_cluster_hidden[slot * 2u + 1u] = _draw;
-	}
-	return slot < most;
-}
-#endif
-
-/// The error allowances with which the view draws the cluster at @p _record as a part of draw @p _draw: those from x
-/// on to before y, so none unless x is less.
-uvec2 get_drawn_steps(uint _record, uint _draw)
+/// The error allowances with which the view draws cluster @p _cluster as a part of draw @p _draw: those from x on to before y, so
+/// none unless x is less.
+uvec2 get_drawn_steps(uint _cluster, uint _draw)
 {
 	ClusterPlacement placement = get_placement(_draw);
-	vec2 errors = uintBitsToFloat(s_cluster_records[_record + 3u].xy);
+	uint record = _cluster * uint(CLUSTER_RECORD_ROWS);
+	uvec4 about = s_cluster_records[record + 1u];
 
-	// One expression decides both: a cluster and those that replace it have to agree to the last bit. It is drawn once its own
-	// error does not show, x, for as long as that of its group does, y.
+	// One expression decides both: a cluster and those that replace it have to agree to the last bit. It is drawn once the error of
+	// the group it came from does not show, x, for as long as that of the group it was simplified in does, y.
 	uvec2 steps = uvec2(0u, 0u);
 	for(uint i = 0u; i < 2u; ++i)
 	{
-		vec4 group = place_sphere(placement, uintBitsToFloat(s_cluster_records[_record + 1u + i]));
-		float error = i == 0u ? errors.x : errors.y;
-		steps = uvec2(steps.y, count_showing_steps(group.xyz, group.w, error * placement.scale));
+		uint group_row = (i == 0u ? about.x : about.y) * uint(CLUSTER_GROUP_ROWS);
+		vec4 bounds = place_sphere(placement, uintBitsToFloat(s_cluster_groups[group_row]));
+		float error = uintBitsToFloat(s_cluster_groups[group_row + 1u].x);
+		steps = uvec2(steps.y, count_showing_steps(bounds.xyz, bounds.w, error * placement.scale));
 	}
-	vec4 bounds = uintBitsToFloat(s_cluster_records[_record]);
+	vec4 bounds = uintBitsToFloat(s_cluster_records[record]);
 	vec4 placed_bounds = place_sphere(placement, bounds);
 	vec4 viewpoint = uintBitsToFloat(s_cluster_instances[_draw * uint(CLUSTER_INSTANCE_ROWS) + 4u]);
-	if(steps.x < steps.y && (!is_seen(placed_bounds.xyz, placed_bounds.w) ||
-	                         ClusterFacesAway(viewpoint, bounds, uintBitsToFloat(s_cluster_records[_record + 4u]))))
+	if(steps.x < steps.y && (!is_seen(placed_bounds.xyz, placed_bounds.w) || ClusterFacesAway(viewpoint, bounds, about.z)))
 	{
 		steps = uvec2(0u, 0u);
 	}
 	return steps;
 }
 
-#if CLUSTER_REVEALED
 NUM_THREADS(CLUSTER_CHUNK_SIZE, 1, 1)
 void main()
 {
-	// A thread a cluster put aside.
-	uint slot = ClusterGroupIndex(gl_WorkGroupID) * uint(CLUSTER_CHUNK_SIZE) + gl_LocalInvocationID.x;
-	if(slot >= min(s_cluster_counters[CLUSTER_COUNTER_HIDDEN], uint(u_cluster_pass.y)))
+	uint local_index = gl_LocalInvocationID.x;
+	uint group_index = ClusterGroupIndex(gl_WorkGroupID);
+#if CLUSTER_REVEALED
+	// A group for each chunk that the first pass put clusters of aside.
+	bool is_there = group_index < s_cluster_counters[CLUSTER_COUNTER_HIDDEN];
+	uint word = is_there ? group_index * uint(CLUSTER_HIDDEN_WORDS) : 0u;
+	uvec4 chunk = s_cluster_chunks[is_there ? s_cluster_hidden[word + 2u] : 0u];
+	uint hidden = s_cluster_hidden[word + local_index / 32u];
+	if(!is_there || ((hidden >> (local_index % 32u)) & 1u) == 0u)
 	{
 		return;
 	}
-	uint record = s_cluster_hidden[slot * 2u];
-	uint draw = s_cluster_hidden[slot * 2u + 1u];
-	if(!is_hidden(record, draw))
+	if(!is_hidden(chunk.y + local_index, chunk.x))
 	{
-		draw_cluster(record, uint(u_cluster_pass.x) + draw);
+		draw_cluster(chunk.y + local_index, chunk.x);
 	}
-}
 #else
-NUM_THREADS(CLUSTER_CHUNK_SIZE, 1, 1)
-void main()
-{
-	uint chunk_index = ClusterGroupIndex(gl_WorkGroupID);
-	uvec4 chunk = s_cluster_chunks[min(chunk_index, uint(u_cluster_view[7].y) - 1u)];
-	bool has_cluster = chunk_index < uint(u_cluster_view[7].y) && gl_LocalInvocationID.x < chunk.z;
-	uint record = (chunk.y + gl_LocalInvocationID.x) * uint(CLUSTER_RECORD_ROWS);
+	uvec4 chunk = s_cluster_chunks[min(group_index, uint(u_cluster_view[7].y) - 1u)];
+	bool has_cluster = group_index < uint(u_cluster_view[7].y) && local_index < chunk.z;
+	uint cluster = chunk.y + local_index;
 	uvec2 steps = uvec2(0u, 0u);
 	if(has_cluster)
 	{
-		steps = get_drawn_steps(record, chunk.x);
+		steps = get_drawn_steps(cluster, chunk.x);
 	}
 #if CLUSTER_COUNT
-	uint word = gl_LocalInvocationID.x;
-	if(word < uint(CLUSTER_COARSENING_STEPS * 2))
+	if(local_index < uint(CLUSTER_COARSENING_STEPS * 2))
 	{
-		g_steps[word] = 0u;
+		g_steps[local_index] = 0u;
 	}
 	barrier();
-	if(steps.x < steps.y)
+	bool is_counted = steps.x < steps.y;
+#if CLUSTER_OCCLUSION
+	if(is_counted)
+	{
+		// The second pass has room of its own for those it brings back.
+		is_counted = !is_hidden(cluster, chunk.x);
+	}
+#endif
+	if(is_counted)
 	{
 		// It adds to the first of its steps and takes away after the last, so the sum up to a step is what that one draws.
-		// One that is hidden is counted too, as the second pass may draw it, but its triangles are not.
-		uint triangles = ClusterTriangleCount(s_cluster_records[record + 3u].w);
-#if CLUSTER_OCCLUSION
-		triangles = is_hidden(record, chunk.x) ? 0u : triangles;
-#endif
+		uint triangles = ClusterTriangleCount(s_cluster_records[cluster * uint(CLUSTER_RECORD_ROWS) + 1u].w);
 		atomicAdd(g_steps[steps.x * 2u], 1u);
 		atomicAdd(g_steps[steps.x * 2u + 1u], triangles);
 		if(steps.y < uint(CLUSTER_COARSENING_STEPS))
 		{
-			atomicAdd(g_steps[steps.y * 2u], 4294967295u);
+			atomicAdd(g_steps[steps.y * 2u], 0u - 1u);
 			atomicAdd(g_steps[steps.y * 2u + 1u], 0u - triangles);
 		}
 	}
 	barrier();
 	// The clusters of a chunk are of one level, so most of the words stay 0.
-	if(word < uint(CLUSTER_COARSENING_STEPS * 2))
+	if(local_index < uint(CLUSTER_COARSENING_STEPS * 2))
 	{
-		uint added = g_steps[word];
+		uint added = g_steps[local_index];
 		if(added != 0u)
 		{
-			atomicAdd(s_cluster_counters[uint(CLUSTER_COUNTER_STEPS) + word], added);
+			atomicAdd(s_cluster_counters[uint(CLUSTER_COUNTER_STEPS) + local_index], added);
 		}
 	}
 #else
-	if(steps.x >= steps.y)
-	{
-		return;
-	}
+	bool is_drawn = steps.x < steps.y;
 #if CLUSTER_OCCLUSION
-	// Not one condition: a language may evaluate both of its sides.
-	if(is_hidden(record, chunk.x))
+	if(local_index < 2u)
 	{
-		if(put_aside(record, chunk.x))
+		g_hidden[local_index] = 0u;
+	}
+	barrier();
+	if(is_drawn)
+	{
+		if(is_hidden(cluster, chunk.x))
 		{
-			return;
+			is_drawn = false;
+			atomicOr(g_hidden[local_index / 32u], 1u << (local_index % 32u));
 		}
 	}
+	barrier();
+	if(local_index == 0u && u_cluster_pass[0].y > 0.0 && (g_hidden[0] | g_hidden[1]) != 0u)
+	{
+		uint place;
+		atomicFetchAndAdd(s_cluster_counters[CLUSTER_COUNTER_HIDDEN], 1u, place);
+		uint word = place * uint(CLUSTER_HIDDEN_WORDS);
+		s_cluster_hidden[word] = g_hidden[0];
+		s_cluster_hidden[word + 1u] = g_hidden[1];
+		s_cluster_hidden[word + 2u] = group_index;
+	}
 #endif
-	draw_cluster(record, chunk.x);
+	if(is_drawn)
+	{
+		draw_cluster(cluster, chunk.x);
+	}
+#endif
 #endif
 }
-#endif
