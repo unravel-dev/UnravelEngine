@@ -14,14 +14,19 @@
  *     others of each draw, and nothing for a batch whose mesh the store does not hold;
  *   - a cluster counts as facing away only when no triangle of it shows the side that is drawn, for skewed, mirrored and scaled
  *     placements, with and without perspective, and never when both sides are drawn;
- *   - a skinned submesh has no clusters, and the submeshes of a mesh keep theirs apart;
+ *   - a skinned submesh and one with few triangles have no clusters, and the submeshes of a mesh keep theirs apart;
+ *   - the clusters of a mesh with hard edges hold more vertices than triangles, so they are not left half empty;
  *   - a mesh's file gives back what was written, and nothing for another mesh's, a damaged or a missing file;
+ *   - a deploy builds the files of the models that draw from clusters, once, however many there are, and a pack gives them back;
  *   - the counts and sizes in clusters/clusters.sh are those of cluster_mesh.h and cluster_draw_list.h.
  */
 
 #include "../tests.h"
 #include "shader_constants.h"
 
+#include <deploy/mesh_clusters.h>
+#include <engine/assets/impl/asset_extensions.h>
+#include <engine/meta/rendering/mesh.hpp>
 #include <engine/rendering/camera.h>
 #include <engine/rendering/clusters/cluster_draw_buffers.h>
 #include <engine/rendering/clusters/cluster_draw_list.h>
@@ -32,6 +37,7 @@
 #include <engine/rendering/pipeline/passes/gpu_frame_counts.h>
 #include <engine/rendering/pipeline/passes/pass_helpers.h>
 
+#include <filesystem/pack.h>
 #include <math/matrix_scale.hpp>
 
 #include <algorithm>
@@ -45,6 +51,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -750,16 +757,18 @@ void test_clusters_that_face_away()
 void test_submeshes_stay_apart()
 {
     std::printf("test_submeshes_stay_apart\n");
-    mesh::load_data data = make_rock_data(60, 90);
+    mesh::load_data data = make_rock_data(80, 120);
+    const uint32_t few = 100;
     const uint32_t part = data.triangle_count / 3;
-    const uint32_t rest = data.triangle_count - 2 * part;
-    add_submeshes(data, {part, part, rest});
+    const uint32_t rest = data.triangle_count - 2 * part - few;
+    add_submeshes(data, {part, part, rest, few});
     data.submeshes[1].skinned = true;
     mesh source;
-    require(source.load_mesh(std::move(data), false), "the rock of three submeshes loads");
+    require(source.load_mesh(std::move(data), false), "the rock of four submeshes loads");
     const cluster_mesh clusters = build_cluster_mesh(source);
-    require(clusters.submeshes.size() == 3, "every submesh keeps its place");
+    require(clusters.submeshes.size() == 4, "every submesh keeps its place");
     check(clusters.get_chunks(1).empty(), "a skinned submesh has no clusters");
+    check(clusters.get_chunks(3).empty(), "nor has one with few triangles, which never draws from them");
     uint32_t next_cluster = 0;
     bool are_in_order = true;
     for(const auto& [submesh, triangles] : {std::pair<uint32_t, uint32_t>{0u, part}, std::pair<uint32_t, uint32_t>{2u, rest}})
@@ -830,6 +839,170 @@ void test_cluster_files()
     check(fs::last_write_time(file, ec) == written_time, "a file that holds the mesh is not written again");
 }
 
+void test_a_faceted_mesh_fills_its_clusters()
+{
+    std::printf("test_a_faceted_mesh_fills_its_clusters\n");
+    // Every triangle has a normal of its own, so no two of them share a vertex.
+    mesh::load_data smooth = make_rock_data(40, 60);
+    const uint32_t triangle_count = smooth.triangle_count;
+    mesh::load_data data = make_mesh_data(triangle_count * 3);
+    const uint32_t stride = data.vertex_format.getStride();
+    for(uint32_t face = 0; face < triangle_count; ++face)
+    {
+        mesh::triangle& triangle = smooth.triangle_data[face];
+        for(uint32_t corner = 0; corner < 3; ++corner)
+        {
+            const uint32_t vertex = face * 3 + corner;
+            std::memcpy(data.vertex_data.data() + size_t(vertex) * stride,
+                        smooth.vertex_data.data() + size_t(triangle.indices[corner]) * stride,
+                        stride);
+            triangle.indices[corner] = vertex;
+        }
+    }
+    data.triangle_data = smooth.triangle_data;
+    data.triangle_count = triangle_count;
+    add_submeshes(data, {triangle_count});
+    mesh source;
+    require(source.load_mesh(std::move(data), false), "the faceted rock loads");
+    const cluster_mesh clusters = build_cluster_mesh(source);
+    uint32_t finest = 0;
+    uint32_t most_vertices = 0;
+    for(const cluster_record& cluster : clusters.clusters)
+    {
+        finest += cluster.get_level() == 0 ? 1u : 0u;
+        most_vertices = std::max(most_vertices, cluster.get_vertex_count());
+    }
+    check(most_vertices > cluster_max_triangles && most_vertices <= cluster_max_vertices, "a cluster takes more vertices than triangles");
+    check(finest * cluster_max_vertices / 3 <= triangle_count + triangle_count / 4, "the clusters at full detail are nearly full");
+}
+
+void test_a_game_reads_its_pack()
+{
+    std::printf("test_a_game_reads_its_pack\n");
+    const fs::path folder = temp_path("cluster_meshes_pack");
+    fs::error_code ec;
+    fs::remove_all(folder, ec);
+    fs::create_directories(folder / "game", ec);
+    const fs::path file = folder / "rock.fbx.asset.clusters";
+    mesh source;
+    load_rock(60, 90, source);
+    const cluster_mesh built = build_cluster_mesh(source);
+    const std::string fingerprint = get_mesh_triangles_fingerprint(source);
+    require(write_cluster_mesh_file(file, fingerprint, built), "the clusters are written");
+    std::string error;
+    require(fs::write_pack(folder / "app.pack", {{"compiled/rock.fbx.asset.clusters", file}}, {}, error), "the pack is written: " + error);
+    fs::add_path_protocol("cluster-tests", folder / "game");
+    require(fs::mount_pack("cluster-tests", folder / "app.pack", error), "the pack mounts: " + error);
+    const auto packed = read_cluster_mesh_file(folder / "game/compiled/rock.fbx.asset.clusters", fingerprint);
+    check(packed && are_same_clusters(*packed, built), "a file in a pack gives back what was written");
+    fs::unmount_packs();
+    fs::remove_all(folder, ec);
+}
+
+/// The project's compiled folder with models of a test in it, and their asset index.
+struct compiled_models
+{
+    compiled_models()
+    {
+        clear();
+        fs::error_code ec;
+        fs::create_directories(folder, ec);
+    }
+
+    ~compiled_models()
+    {
+        clear();
+    }
+
+    void clear()
+    {
+        fs::error_code ec;
+        fs::remove_all(folder, ec);
+    }
+
+    /// Adds or replaces the model @p name, whose rock has two submeshes of as many triangles.
+    void write(const std::string& name, uint32_t rings, uint32_t segments)
+    {
+        mesh::load_data data = make_rock_data(rings, segments);
+        const uint32_t half = data.triangle_count / 2;
+        add_submeshes(data, {half, data.triangle_count - half});
+        save_to_file_bin((folder / (name + ".fbx.asset")).string(), data);
+        asset_database::meta entry;
+        entry.location = get_key(name);
+        entry.meta.uid = generate_uuid(entry.location);
+        database[entry.meta.uid] = entry;
+    }
+
+    auto has_clusters(const std::string& name) const -> bool
+    {
+        fs::error_code ec;
+        return fs::exists(folder / (name + ".fbx.asset.clusters"), ec);
+    }
+
+    static auto get_key(const std::string& name) -> std::string
+    {
+        return "app:/data/cluster_cook_test/" + name + ".fbx";
+    }
+
+    fs::path folder = fs::resolve_protocol(ex::get_compiled_directory("app")) / "cluster_cook_test";
+    asset_database::database_t database;
+};
+
+void test_a_deploy_builds_the_files()
+{
+    std::printf("test_a_deploy_builds_the_files\n");
+    compiled_models models;
+    models.write("rock", 80, 120);
+    models.write("pebble", 10, 12);
+    models.write("left_out", 80, 120);
+    settings runtime;
+    deploy_settings params;
+    params.profile = "Desktop";
+    const auto make_plan = [&]()
+    {
+        return deployment::make_cluster_cook_plan(params, runtime, {}, models.database, {compiled_models::get_key("left_out")});
+    };
+    check(!make_plan().has_work(), "a profile without clusters cooks none");
+    runtime.graphics.cluster_rendering = true;
+    check(make_plan().meshes.size() == 2, "one that draws from them takes the models it ships");
+    check(deployment::make_cluster_cook_plan(params, runtime, models.database, {}, {}).meshes.size() == 3, "those of the engine too");
+    deploy_settings web;
+    web.deploy_target = deploy_platform::web;
+    web.web.graphics = web_graphics::webgl2;
+    check(!deployment::make_cluster_cook_plan(web, runtime, {}, models.database, {}).has_work(), "a build for WebGL 2 alone cannot draw them");
+    web.web.graphics = web_graphics::webgpu_then_webgl2;
+    check(deployment::make_cluster_cook_plan(web, runtime, {}, models.database, {}).has_work(), "one that also runs with WebGPU can");
+    auto report = deployment::cook_mesh_clusters(make_plan());
+    check(report.failed.empty() && report.variants == 1 && report.compiled == 1, "the large one is cooked, the small one needs none");
+    check(models.has_clusters("rock") && !models.has_clusters("pebble") && !models.has_clusters("left_out"),
+          "the file lies beside the model it was made for");
+    report = deployment::cook_mesh_clusters(make_plan());
+    check(report.variants == 1 && report.compiled == 0, "the next deploy takes it as it is");
+    models.write("rock", 80, 100);
+    report = deployment::cook_mesh_clusters(make_plan());
+    check(report.variants == 1 && report.compiled == 1, "a model with other triangles gets it anew");
+    models.write("rock", 10, 12);
+    report = deployment::cook_mesh_clusters(make_plan());
+    check(report.failed.empty() && report.variants == 0 && !models.has_clusters("rock"), "one that got small loses it");
+}
+
+/// A build that waited for threads its own cook holds would never end.
+void test_a_deploy_of_more_models_than_threads_ends()
+{
+    std::printf("test_a_deploy_of_more_models_than_threads_ends\n");
+    compiled_models models;
+    const uint32_t count = std::max(1u, std::thread::hardware_concurrency()) + 2;
+    for(uint32_t i = 0; i < count; ++i)
+    {
+        models.write("rock" + std::to_string(i), 80, 120);
+    }
+    settings runtime;
+    runtime.graphics.cluster_rendering = true;
+    const deploy_settings params;
+    const auto report = deployment::cook_mesh_clusters(deployment::make_cluster_cook_plan(params, runtime, {}, models.database, {}));
+    check(report.failed.empty() && report.compiled == count, "every model gets its clusters");
+}
+
 void test_shader_constants_match()
 {
     std::printf("test_shader_constants_match\n");
@@ -881,7 +1054,11 @@ void run_cluster_meshes_suite(rtti::context& ctx)
     RUN_CASE(test_a_mesh_loaded_again_is_left_out());
     RUN_CASE(test_clusters_that_face_away());
     RUN_CASE(test_submeshes_stay_apart());
+    RUN_CASE(test_a_faceted_mesh_fills_its_clusters());
     RUN_CASE(test_cluster_files());
+    RUN_CASE(test_a_game_reads_its_pack());
+    RUN_CASE(test_a_deploy_builds_the_files());
+    RUN_CASE(test_a_deploy_of_more_models_than_threads_ends());
     RUN_CASE(test_shader_constants_match());
 }
 

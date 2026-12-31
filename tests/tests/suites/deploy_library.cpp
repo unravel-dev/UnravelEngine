@@ -853,10 +853,9 @@ void test_file_classification(const fs::path& root)
               deployment::is_shipped_compiled_file(root / "libs/game.pdb", true),
           "symbols ship only when asked for");
     check(!deployment::is_shipped_compiled_file(root / "rock.fbx.asset.path_trace", true) &&
-              !deployment::is_shipped_compiled_file(root / "rock.fbx.asset.clusters", true) &&
               !deployment::is_shipped_compiled_file(root / "rock.mat.asset.path_hit.dxil", true) &&
               deployment::is_shipped_compiled_file(root / "rock.mat.asset.dxil", false),
-          "the files the editor's path tracer and cluster views keep never ship, the materials' shaders do");
+          "the files the editor's path tracer keeps never ship, the materials' shaders do");
 }
 
 void test_editor_script_libraries()
@@ -2827,6 +2826,45 @@ void test_video_data_files(const fs::path& root)
     }
 }
 
+/// The clusters of a shipped model are packed with it for a profile that draws from them, and for no other; those of a left
+/// out model never.
+void test_cluster_files_of_a_build(const fs::path& root)
+{
+    std::printf("test_cluster_files_of_a_build\n");
+    auto job = make_protocol_job(root);
+    add_asset(job.database, make_uid("30000000-0000-4000-8000-000000000007"), "app:/data/models/rock.fbx");
+    add_asset(job.database, make_uid("30000000-0000-4000-8000-000000000008"), "app:/data/models/tree.fbx");
+    job.left_out.insert("app:/data/models/tree.fbx");
+    for(const auto* name : {"models/rock.fbx.asset", "models/rock.fbx.asset.clusters", "models/rock.fbx.asset.path_trace",
+                            "models/tree.fbx.asset", "models/tree.fbx.asset.clusters"})
+    {
+        write_text(job.compiled_root / name, name);
+    }
+    fs::add_path_protocol(TEST_PROTOCOL, job.protocol_root);
+    for(const bool ships_clusters : {false, true})
+    {
+        job.ships_clusters = ships_clusters;
+        deployment::deploy_protocol_data(job);
+        if(mount_deployed(job.protocol_root, false))
+        {
+            check(is_packed("compiled/models/rock.fbx.asset") && !is_packed("compiled/models/rock.fbx.asset.path_trace"),
+                  "a model is packed without what the editor's path tracer keeps");
+            check(is_packed("compiled/models/rock.fbx.asset.clusters") == ships_clusters,
+                  "its clusters are packed for a profile that draws from them alone");
+            check(!is_packed("compiled/models/tree.fbx.asset.clusters"), "a left out model's clusters are not packed");
+            fs::unmount_packs();
+        }
+    }
+    job.is_packed = false;
+    deployment::deploy_protocol_data(job);
+    const auto loose = job.protocol_root / "compiled/models";
+    check(is_present(loose / "rock.fbx.asset.clusters"), "a loose build has them as files");
+    job.ships_clusters = false;
+    deployment::deploy_protocol_data(job);
+    check(is_present(loose / "rock.fbx.asset") && !is_present(loose / "rock.fbx.asset.clusters"),
+          "which the next build of a profile without clusters removes");
+}
+
 /// A profile cache keeps a kept file's manifest from the sweep, and a Video Clip's data file; nothing else the kept
 /// file's name starts.
 void test_cache_keeps_clip_data(const fs::path& root)
@@ -3402,6 +3440,7 @@ void run_deploy_library_suite(rtti::context&)
         RUN_CASE(test_texture_set_packs(temp / "texture_sets"));
         RUN_CASE(test_shader_set_packs(temp / "shader_sets"));
         RUN_CASE(test_video_data_files(temp / "video_data"));
+        RUN_CASE(test_cluster_files_of_a_build(temp / "cluster_files"));
         RUN_CASE(test_cache_keeps_clip_data(temp / "cache_sweep"));
         RUN_CASE(test_release_names());
         RUN_CASE(test_keep_and_remove_release(temp / "releases"));

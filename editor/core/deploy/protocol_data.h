@@ -54,6 +54,8 @@ struct protocol_job
     /// browser's file for the video element, outside the player's memory.
     bool keeps_video_data_loose{};
     bool with_debug_symbols{};
+    /// Ships the clusters of the models too (mesh_clusters.h).
+    bool ships_clusters{};
     /// The renderer extensions of the compiled shaders to ship (".spirv" for Android); empty ships every
     /// variant.
     std::set<std::string> shader_variants;

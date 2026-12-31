@@ -30,7 +30,7 @@ namespace
 
 /// The version of what a mesh's file of clusters holds: a new one whenever build_cluster_mesh builds something else from the
 /// same mesh, so files written before read as missing.
-constexpr uint64_t cluster_file_version = 5;
+constexpr uint64_t cluster_file_version = 6;
 
 /// How much a normal that turns by one unit counts as an error, beside a position that moves.
 constexpr float cluster_normal_weight = 0.5f;
@@ -275,6 +275,12 @@ auto get_cluster_config() -> clodConfig
 auto build_submesh_clusters(mesh& source, uint32_t submesh) -> cluster_mesh
 {
     cluster_mesh out;
+    const mesh::submesh* info = source.get_submesh(submesh, 0);
+    // One with few triangles draws its levels of detail (takes_clusters).
+    if(info == nullptr || info->dense_lods == 0)
+    {
+        return out;
+    }
     const cluster_source triangles = read_cluster_source(source, submesh);
     if(triangles.indices.empty())
     {
@@ -396,7 +402,7 @@ auto get_cluster_mesh_file(const std::string& compiled_mesh_path) -> std::string
     return compiled_mesh_path + cluster_mesh_extension;
 }
 
-auto build_cluster_mesh(mesh& source) -> cluster_mesh
+auto build_cluster_mesh(mesh& source, bool is_parallel) -> cluster_mesh
 {
     const auto submesh_count = uint32_t(source.get_submeshes_count(0));
     cluster_mesh out;
@@ -413,7 +419,7 @@ auto build_cluster_mesh(mesh& source) -> cluster_mesh
     }
     std::vector<cluster_mesh> built(submesh_count);
     const poolstl::background_scope background;
-    poolstl::for_each_costliest_first_par_if(true,
+    poolstl::for_each_costliest_first_par_if(is_parallel,
                                              costs,
                                              [&](std::size_t submesh)
                                              {

@@ -31,9 +31,11 @@ struct stored_clusters
  * @brief The clusters of the meshes that views draw from clusters, in buffers on the GPU, and the buffers they are drawn
  *        with. Every view shares both.
  *
- * The thread pool opens a mesh's clusters the first time a view asks for them (load_or_build_cluster_mesh). The buffers of
- * all meshes are made anew when the last one that is being opened is there, or after a while with those that are; until then
- * they hold the ones before.
+ * The thread pool opens a mesh's clusters the first time a view asks for them (load_or_build_cluster_mesh). A game builds none
+ * for a mesh it ships, only for one made while it runs: without the file of its deploy the mesh keeps its levels of detail.
+ *
+ * The buffers of all meshes are made anew when the last one that is being opened is there, or after a while with those that
+ * are; until then they hold the ones before.
  */
 class ENGINE_EXPORT cluster_store
 {

@@ -93,20 +93,26 @@ auto cook_variant(const std::string& key, const fs::path& compiled, const fs::pa
     }
 }
 
+auto cook_shipped(const std::vector<std::string>& keys, const asset_cook& cook, std::unordered_set<std::string>& kept) -> cook_report
+{
+    const auto outcomes = cook_all(keys,
+                                   [&](std::size_t index)
+                                   {
+                                       return cook(keys[index]);
+                                   });
+    cook_report report;
+    for(std::size_t i = 0; i < outcomes.size(); ++i)
+    {
+        add_outcome(keys[i], outcomes[i], kept, report);
+    }
+    return report;
+}
+
 auto cook_variants(const asset_split& assets, const fs::path& variants, const asset_cook& cook, const variant_need& needs_variant)
     -> cook_report
 {
-    const auto outcomes = cook_all(assets.shipped,
-                                   [&](std::size_t index)
-                                   {
-                                       return cook(assets.shipped[index]);
-                                   });
-    cook_report report;
     std::unordered_set<std::string> kept;
-    for(std::size_t i = 0; i < outcomes.size(); ++i)
-    {
-        add_outcome(assets.shipped[i], outcomes[i], kept, report);
-    }
+    cook_report report = cook_shipped(assets.shipped, cook, kept);
     for(const auto& key : assets.left_out)
     {
         const auto relative = get_compiled_relative_path(key);

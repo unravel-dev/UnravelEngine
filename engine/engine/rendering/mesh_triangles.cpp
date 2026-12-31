@@ -4,6 +4,7 @@
 #include <engine/rendering/mesh.h>
 
 #include <filesystem/file_fingerprint.h>
+#include <filesystem/pack.h>
 
 #include <algorithm>
 #include <array>
@@ -111,8 +112,7 @@ auto get_compiled_mesh_file(const asset_handle<mesh>& handle) -> fs::path
         return {};
     }
     fs::path compiled = asset_reader::resolve_compiled_path(key);
-    fs::error_code ec;
-    if(!fs::exists(fs::make_extended_length_path_if_long(compiled), ec))
+    if(!fs::is_readable_file(compiled))
     {
         return {};
     }

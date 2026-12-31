@@ -183,6 +183,10 @@ Pipeline, targets and draws:
   `cs_cluster_coarsen.eshader`), so it gets coarser and no mesh goes missing; the stats show how far the error was raised.
 - A cluster's error covers what its triangles move, not what they cover: loose pieces, as leaves, would vanish one by one within
   it. `raise_thinned_errors` (`cluster_mesh.cpp`) raises the error of a group that lost too much of its area at full detail.
+- What `build_cluster_mesh` builds is kept beside the compiled mesh (`get_cluster_mesh_file`): a change of the builder
+  raises `cluster_file_version`. The editor writes the file when a view first asks for the clusters; a deploy of a profile
+  with clusters on brings it in step (`editor/core/deploy/mesh_clusters.h`) and ships it. A game builds clusters only for a
+  mesh made at run time: a model shipped without its file keeps its levels of detail, with a warning.
 - A shadow map picks its clusters by its own texels (`SHADOW_CLUSTER_ALLOWED_TEXELS`), never by the camera: a map kept by
   the caching would otherwise hold what another camera position asked for.
 - The buffers compute writes for clusters (`cluster_draw_buffers`) belong to the `cluster_store` and every view writes them

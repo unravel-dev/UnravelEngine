@@ -73,7 +73,8 @@ auto get_graph_material_path_hit_shader_file(const std::string& compiled_materia
 auto get_mesh_companion_files(const std::string& compiled_mesh_path) -> std::vector<fs::path>;
 
 /// Whether @p file is one the editor alone reads beside a compiled asset: the path tracer's shader of a material
-/// (get_graph_material_path_hit_shader_file) or a model's (get_mesh_companion_files). A deploy ships none of them.
+/// (get_graph_material_path_hit_shader_file) or a model's (get_mesh_companion_files) except its clusters, which a game reads
+/// too. A deploy ships none of them.
 auto is_editor_only_compiled_file(const fs::path& file) -> bool;
 
 /// The file beside the compiled model at @p compiled_mesh_path that lists the textures its compile did not find.

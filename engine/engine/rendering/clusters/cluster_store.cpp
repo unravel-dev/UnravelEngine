@@ -1,6 +1,7 @@
 #include "cluster_store.h"
 
 #include <engine/engine.h>
+#include <engine/events.h>
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/gpu_resource_utils.h>
 #include <engine/rendering/mesh.h>
@@ -30,6 +31,19 @@ constexpr uint32_t most_upload_wait_frames = 300;
 auto get_stored_bytes(const cluster_mesh& clusters) -> uint64_t
 {
     return clusters.clusters.size() * sizeof(cluster_record) + clusters.words.size() * sizeof(uint32_t);
+}
+
+/// The clusters of @p source, which a game shipped in @p file; none without them.
+auto read_shipped_clusters(mesh& source, const fs::path& file) -> cluster_mesh
+{
+    if(auto shipped = read_cluster_mesh_file(file, get_mesh_triangles_fingerprint(source)))
+    {
+        return std::move(*shipped);
+    }
+    APPLOG_WARNING("The game was deployed without the clusters in {0}, so that model draws its levels of detail. Deploy a "
+                   "profile that has Clusters turned on.",
+                   file.generic_string());
+    return {};
 }
 
 } // namespace
@@ -183,14 +197,19 @@ auto cluster_store::add_mesh(const mesh& shape, const asset_handle<mesh>& handle
     }
     const fs::path compiled_file = get_compiled_mesh_file(handle);
     const fs::path file = compiled_file.empty() ? fs::path() : fs::path(get_cluster_mesh_file(compiled_file.string()));
+    const bool is_shipped = !file.empty() && engine::context().has<deploy>();
     mesh_entry& entry = meshes_[&shape];
     entry.source = source;
     entry.job = open_beside_mesh(*engine::context().get_cached<threader>().pool,
                                  "Mesh Clusters",
                                  source,
-                                 [file, is_cancelled = is_cancelled_](mesh& opened)
+                                 [file, is_shipped, is_cancelled = is_cancelled_](mesh& opened)
                                  {
-                                     return *is_cancelled ? cluster_mesh() : load_or_build_cluster_mesh(opened, file);
+                                     if(*is_cancelled)
+                                     {
+                                         return cluster_mesh();
+                                     }
+                                     return is_shipped ? read_shipped_clusters(opened, file) : load_or_build_cluster_mesh(opened, file);
                                  });
     return &entry;
 }

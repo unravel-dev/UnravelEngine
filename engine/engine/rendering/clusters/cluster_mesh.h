@@ -20,10 +20,11 @@ class mesh;
 /// The extension of the file that keeps the clusters of a mesh (get_cluster_mesh_file).
 constexpr const char* cluster_mesh_extension = ".clusters";
 
-/// The most triangles and vertices of a cluster: a triangle names its corners by a byte each. MIRRORED, with the other
-/// constants here, by clusters/clusters.sh.
+/// The most triangles and vertices of a cluster: a triangle names its corners by a byte each. The triangles of a mesh with
+/// hard edges share few vertices, so more vertices than triangles fill its clusters. MIRRORED, with the other constants here,
+/// by clusters/clusters.sh.
 constexpr uint32_t cluster_max_triangles = 128;
-constexpr uint32_t cluster_max_vertices = 128;
+constexpr uint32_t cluster_max_vertices = 192;
 /// The most clusters of a chunk: a thread group tests one.
 constexpr uint32_t cluster_chunk_size = 64;
 /// The error of what nothing coarser replaces: it shows from everywhere.
@@ -91,7 +92,7 @@ struct cluster_chunk
     float most_coarser_error = 0.0f;
 };
 
-/// The chunks of a submesh; none for a skinned one, whose triangles move every frame.
+/// The chunks of a submesh; none for one that never draws from clusters (build_cluster_mesh).
 struct clustered_submesh
 {
     uint32_t first_chunk = 0;
@@ -131,13 +132,16 @@ ENGINE_EXPORT auto may_draw_chunk(const cluster_view& view,
 ENGINE_EXPORT auto get_cluster_mesh_file(const std::string& compiled_mesh_path) -> std::string;
 
 /**
- * @brief Cuts the full detail of every submesh of @p source that is not skinned into clusters, and simplifies them level by
- *        level until nothing gets simpler.
+ * @brief Cuts the full detail of the submeshes of @p source that draw from clusters (takes_clusters), those with many
+ *        triangles that no bone moves, into clusters, and simplifies them level by level until nothing gets simpler.
  *
  * Slow: run it off the main thread, on a mesh no one changes or releases meanwhile (the caller holds it on the main
- * thread, which also releases it: a mesh frees GPU buffers). It spreads over the background pool.
+ * thread, which also releases it: a mesh frees GPU buffers).
+ *
+ * @param is_parallel Spreads the submeshes over the background pool. Not for a caller that runs on that pool itself, as a
+ *        loop over meshes does: its threads would wait for one another.
  */
-ENGINE_EXPORT auto build_cluster_mesh(mesh& source) -> cluster_mesh;
+ENGINE_EXPORT auto build_cluster_mesh(mesh& source, bool is_parallel = true) -> cluster_mesh;
 
 /// The clusters of @p source: from @p file when it holds them for the mesh's data as it is now, else built and written
 /// there. An empty @p file keeps nothing. Runs as build_cluster_mesh does.

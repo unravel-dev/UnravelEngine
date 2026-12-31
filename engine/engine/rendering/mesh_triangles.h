@@ -80,7 +80,8 @@ auto open_beside_mesh(tpp::thread_pool& pool, const char* job_name, const std::s
         .share();
 }
 
-/// The compiled file of the mesh @p handle names, which files made from the mesh lie beside; empty for a mesh without one.
+/// The compiled file of the mesh @p handle names, on disk or in a mounted pack, which files made from the mesh lie beside;
+/// empty for a mesh without one.
 auto get_compiled_mesh_file(const asset_handle<mesh>& handle) -> fs::path;
 
 /// The positions of @p vertices in @p vertex_data, which @p format lays out; zero where it has none.

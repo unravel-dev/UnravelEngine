@@ -95,6 +95,10 @@ auto cook_variant(const std::string& key, const fs::path& compiled, const fs::pa
 
 /// Cooks the shipped asset at `key` (cook_variant).
 using asset_cook = std::function<cook_outcome(const std::string& key)>;
+
+/// Cooks the shipped assets at `keys` (cook_all) and reports what that did; adds the files they ship to `kept`.
+auto cook_shipped(const std::vector<std::string>& keys, const asset_cook& cook, std::unordered_set<std::string>& kept) -> cook_report;
+
 /// Whether the profile compiles the asset at `key` differently from the editor.
 using variant_need = std::function<bool(const std::string& key)>;
 

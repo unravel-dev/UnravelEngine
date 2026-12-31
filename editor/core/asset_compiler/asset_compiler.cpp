@@ -2071,6 +2071,10 @@ auto get_mesh_companion_files(const std::string& compiled_mesh_path) -> std::vec
 auto is_editor_only_compiled_file(const fs::path& file) -> bool
 {
     const fs::path extension = file.extension();
+    if(extension == cluster_mesh_extension)
+    {
+        return false;
+    }
     return file.stem().extension() == ".path_hit" || std::any_of(MESH_COMPANION_EXTENSIONS.begin(),
                                                                  MESH_COMPANION_EXTENSIONS.end(),
                                                                  [&](const char* companion)

@@ -5,6 +5,7 @@
 
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/meta/video/video_clip.hpp>
+#include <engine/rendering/clusters/cluster_mesh.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 
 #include <algorithm>
@@ -102,6 +103,12 @@ auto is_nav_bake_file(const fs::path& relative) -> bool
     return relative.extension() == ".nav" && !relative.empty() && relative.begin()->generic_string() == ".navmesh";
 }
 
+/// Whether @p file holds the clusters of a model.
+auto is_clusters_file(const fs::path& file) -> bool
+{
+    return file.extension() == cluster_mesh_extension;
+}
+
 /// The file a mirror of @p job's compiled folder copies for each compiled file: its cooked variant where one ships, so
 /// an unchanged file is not written twice, the compiled file and then its variant over it.
 auto make_shipped_source(const protocol_job& job) -> fs::mirror_source
@@ -157,6 +164,10 @@ auto make_shipped_filter(const protocol_job& job) -> compiled_file_filter
         if(is_nav_bake_file(relative))
         {
             return job.nav_files.count(relative.generic_string()) != 0;
+        }
+        if(!job.ships_clusters && is_clusters_file(file))
+        {
+            return false;
         }
         return is_shipped_loose_file(job, file, relative) &&
                !is_other_shader_variant(file, job.shader_variants) && !job.left_out.contains(get_source_key(job.protocol, relative));
