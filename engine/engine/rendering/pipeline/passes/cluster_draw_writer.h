@@ -5,6 +5,7 @@
 #include <engine/rendering/gpu_program.h>
 #include <engine/rendering/occlusion_pyramid.h>
 #include <engine/rendering/pipeline/passes/buffer_clear.h>
+#include <engine/rendering/pipeline/passes/gpu_frame_counts.h>
 
 #include <context/context.hpp>
 #include <graphics/shader.h>
@@ -20,6 +21,14 @@ namespace unravel
 
 /// The shader @p name of those that draw clusters.
 auto get_cluster_shader(const char* name) -> asset_handle<gfx::shader>;
+
+/// Adds what the draws of @p buffers drew of the clusters of @p list to @p counts, in view @p view, before anything writes the
+/// buffers again.
+void add_cluster_counts(gpu_frame_counts& counts,
+                        bgfx::ViewId view,
+                        gpu_count_source source,
+                        const cluster_draw_buffers& buffers,
+                        const cluster_draw_list& list);
 
 /**
  * @brief Lets the graphics card pick the clusters that a view draws of a cluster_draw_list, and write the index buffer and

@@ -790,6 +790,11 @@ void gi_visualize_pass::draw_overlays(const overlay_params& params)
         return;
     }
     const auto& settings = params.settings;
+    const bool has_text = settings.reflection_traces || settings.screen_probe_gather_debug || settings.radiance_cache_stats;
+    if(params.print != nullptr && has_text)
+    {
+        params.print->begin_frame(params.scene_depth->get_size());
+    }
     if(settings.screen_probe_traces)
     {
         draw_screen_probe_traces(params);
@@ -825,7 +830,7 @@ void gi_visualize_pass::print_radiance_cache_stats(const overlay_params& params,
     }
     gfx::render_pass pass("GI/Visualize Radiance Cache Stats");
     radiance_cache->bind_counters(rc_stats_counters_stage);
-    params.print->bind(rc_stats_print_stage, params.scene_depth->get_size());
+    params.print->bind(rc_stats_print_stage);
     gfx::set_uniform(program.u_gi_rc_stats,
                      math::vec4(radiance_cache->get_trace_cost_budget(), 0.0f, float(first_line), 0.0f));
     gfx::dispatch(pass.id, program.program->native_handle(), 1, 1, 1);
@@ -842,7 +847,7 @@ void gi_visualize_pass::print_probe_counts(const overlay_params& params)
     }
     gfx::render_pass pass("GI/Visualize Probe Counts");
     params.gather->bind_adaptive_state(counts_adaptive_stage);
-    params.print->bind(counts_print_stage, params.scene_depth->get_size());
+    params.print->bind(counts_print_stage);
     const float lattice_probes = placement.probes[0] * placement.probes[1];
     gfx::set_uniform(program.u_gi_visualize_counts,
                      math::vec4(lattice_probes, float(placement.adaptive_capacity), 0.0f, 0.0f));
@@ -900,7 +905,7 @@ void gi_visualize_pass::draw_reflection_trace(const overlay_params& params, uint
     gfx::set_texture(program.s_gi_reflection_tiles, 8, tiles);
     if(params.print != nullptr)
     {
-        params.print->bind(reflection_trace_print_stage, size);
+        params.print->bind(reflection_trace_print_stage);
     }
     gfx::set_uniform(program.u_gi_visualize_reflection, math::vec4(cursor.x, cursor.y, float(first_line), 0.0f));
     // The reflection pass's values this frame: the traced pixel of a downsampled trace rotates with the frame.

@@ -454,6 +454,16 @@ void deferred::capture_reflection_probes(const run_context& run)
 
 void deferred::prepare_passes(const run_context& run)
 {
+    if(run.is_camera_run())
+    {
+        if(is_cluster_debug_pass(debug_pass_))
+        {
+            // Those views show how much is drawn beside what it is cut into.
+            gpu_counts_.request_print(0);
+        }
+        // Ahead of the shadow maps, which count first.
+        gpu_counts_.begin_run();
+    }
     if(run.runs_shadow_step())
     {
         build_shadows(run);
@@ -505,15 +515,14 @@ void deferred::render_geometry(const run_context& run)
         }
     }
     drop_stale_occlusion(run);
-    if(run.is_camera_run())
-    {
-        // The camera's views alone count what they drew: a reflection probe's capture is no view of the statistics.
-        count_gpu_foliage();
-    }
     run_velocity_pass(run);
     run_screen_ao_pass(run.render_cam, run.rview, run.dt, run.params);
     run_post_process_mask_pass(run, visible);
-    count_clusters();
+    if(run.is_camera_run())
+    {
+        // A probe capture is no view of the statistics.
+        count_gpu_draws();
+    }
 }
 
 void deferred::update_cluster_pass(const run_context& run)
@@ -544,15 +553,25 @@ auto deferred::find_cluster_store(const run_context& run) const -> cluster_store
     return draws_clusters ? &engine::context().get_cached<rendering_system>().get_cluster_store() : nullptr;
 }
 
-void deferred::count_clusters()
+void deferred::count_gpu_draws()
 {
-    if(!cluster_pass_ || !cluster_pass_->is_running())
+    const bool draws_clusters = cluster_pass_ && cluster_pass_->is_running();
+    if(draws_clusters)
     {
-        return;
+        stats_.clusters.add(cluster_pass_->count_run());
     }
-    const cluster_stats& counts = cluster_pass_->count_run(pipeline_stats::are_view_counts_requested());
-    stats_.clusters.add(counts);
-    add_gpu_counted_triangles(counts.drawn_triangles);
+    stats_.has_gpu_foliage = has_culled_foliage();
+    if(gpu_counts_.is_counting())
+    {
+        const gfx::render_pass pass("GPU Counts/Add");
+        if(draws_clusters)
+        {
+            cluster_pass_->add_counts(gpu_counts_, pass.id);
+        }
+        add_foliage_counts(pass.id);
+        gpu_counts_.read_back();
+    }
+    stats_.gpu_counts = gpu_counts_.get_last();
 }
 
 void deferred::run_post_process_mask_pass(const run_context& run, hpp::span<const visibility_data> visible)
@@ -855,12 +874,12 @@ void deferred::render_overlays(const run_context& run,
 {
     run_ui_pass(run.scn, run.render_cam, run.culling, run.rview, color_depth);
     run_debug_passes(run.render_cam, run.rview, color, run.params);
-    // Whatever shaders printed this frame (nothing to draw unless one did).
-    shader_print_.draw(color);
     // The temporal-stability instrument measures the finished image (the lit frame or the active
     // debug view, before a host draws its overlays) and must read LAST frame's depth, so it
-    // runs before the depth snapshot.
+    // runs before the depth snapshot. The text comes after it, as digits that change would count as flicker.
     run_temporal_probe_pass(run.render_cam, run.rview, color);
+    // Whatever shaders printed this frame (nothing to draw unless one did).
+    shader_print_.draw(color);
 }
 
 void deferred::finish_run_batches()

@@ -3091,9 +3091,11 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
         draw_drag_selection_rect(drag_start_pos_, drag_current_pos_);
     }
 
-    camera_comp.get_pipeline_data().get_pipeline()->set_debug_pass(visualize_passes_);
-    camera_comp.get_pipeline_data().get_pipeline()->set_debug_view_scale(visualize_scale_);
-    camera_comp.get_pipeline_data().get_pipeline()->set_gi_visualize_settings(gi_visualize);
+    const auto& pipeline = camera_comp.get_pipeline_data().get_pipeline();
+    pipeline->set_debug_pass(visualize_passes_);
+    pipeline->set_debug_view_scale(visualize_scale_);
+    pipeline->set_gi_visualize_settings(gi_visualize);
+    viewport_stats_overlay::update_gpu_counts(stats_overlay_state_, *pipeline);
 
     auto window = ImGui::GetCurrentWindow();
     auto draw_list = window->DrawList;

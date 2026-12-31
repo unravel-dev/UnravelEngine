@@ -94,8 +94,9 @@ void deferred::build_shadows(const run_context& run)
     APP_SCOPE_PERF("Rendering/Shadow Generation Pass");
 
     skipped_shadow_lights_ = 0;
-    const bool counts_clusters = run.is_camera_run() && pipeline_stats::are_view_counts_requested();
-    shadow_resources_->begin_run(run.params.limits, gather_shadow_lights(run), find_cluster_store(run), counts_clusters);
+    // A probe capture is no view of the statistics.
+    gpu_frame_counts* counts = run.is_camera_run() && gpu_counts_.is_counting() ? &gpu_counts_ : nullptr;
+    shadow_resources_->begin_run(run.params.limits, gather_shadow_lights(run), find_cluster_store(run), counts);
     // Before any light renders: reserving can grow the atlas or step lights down, which moves tiles.
     reserve_shadow_atlas_tiles(run.render_cam);
 
@@ -123,9 +124,7 @@ void deferred::build_shadows(const run_context& run)
     warn_of_skipped_shadows();
     if(auto* cluster_draws = shadow_resources_->get_cluster_draws(); cluster_draws != nullptr && run.is_camera_run())
     {
-        const cluster_stats& counts = cluster_draws->count_run();
-        stats_.shadow_clusters.add(counts);
-        add_gpu_counted_triangles(counts.drawn_triangles);
+        stats_.shadow_clusters.add(cluster_draws->get_stats());
     }
 }
 

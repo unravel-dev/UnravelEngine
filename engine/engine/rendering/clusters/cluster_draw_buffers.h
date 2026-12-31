@@ -11,12 +11,15 @@ struct cluster_room;
 struct occlusion_input;
 
 /// The words of cluster_draw_buffers::counters, CLUSTER_COUNTER_* of clusters/clusters.sh: the clusters drawn, their triangles,
-/// how many times larger than the view's the error allowance is (a float, written where it may be), two words for each allowance
-/// the graphics card tries, the clusters the first of two passes put aside, those it drew, then a word a draw of each pass.
+/// those of them whose draws found no room, how many times larger than the view's the error allowance is (a float, 0 where it
+/// can not be larger), two words for each allowance the graphics card tries, the clusters the first of two passes put aside,
+/// those it drew, then a word a draw of each pass.
 constexpr uint32_t cluster_coarsening_steps = 16;
 constexpr uint32_t cluster_counter_clusters = 0;
-constexpr uint32_t cluster_counter_coarsening = 2;
-constexpr uint32_t cluster_counter_steps = 3;
+constexpr uint32_t cluster_counter_triangles = 1;
+constexpr uint32_t cluster_counter_lost = 2;
+constexpr uint32_t cluster_counter_coarsening = 3;
+constexpr uint32_t cluster_counter_steps = 4;
 constexpr uint32_t cluster_counter_hidden = cluster_counter_steps + 2 * cluster_coarsening_steps;
 constexpr uint32_t cluster_counter_first_revealed = cluster_counter_hidden + 1;
 constexpr uint32_t cluster_counter_draws = cluster_counter_first_revealed + 1;

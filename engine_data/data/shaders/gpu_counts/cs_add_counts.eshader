@@ -1,0 +1,32 @@
+[code]
+/*
+ * Adds what the counters of one GPU cull say its draws drew to the counts of the frame (gpu_frame_counts), a dispatch a cull,
+ * after the last pass that writes those counters.
+ */
+
+#include "../bgfx_compute.sh"
+#include "gpu_counts.sh"
+
+/// The counters of the cull. From u_add_counts.x on they hold GPU_COUNT_*, all of them or the first two.
+BUFFER_RO(b_add_counters, uint, 0);
+BUFFER_RW(b_add_counts, uint, 1);
+
+/// x = the first of those counters, y = the first word of the source it adds to, z = 1 when all of GPU_COUNT_* are there.
+uniform vec4 u_add_counts;
+
+NUM_THREADS(1, 1, 1)
+void main()
+{
+	uint counter = uint(u_add_counts.x);
+	uint word = uint(u_add_counts.y);
+	uint lost = 0u;
+	if(u_add_counts.z > 0.5)
+	{
+		lost = b_add_counters[counter + uint(GPU_COUNT_LOST)];
+		atomicAdd(b_add_counts[word + uint(GPU_COUNT_LOST)], lost);
+		// Positive floats keep their order as words.
+		atomicMax(b_add_counts[word + uint(GPU_COUNT_ERROR)], b_add_counters[counter + uint(GPU_COUNT_ERROR)]);
+	}
+	atomicAdd(b_add_counts[word + uint(GPU_COUNT_DRAWN)], b_add_counters[counter + uint(GPU_COUNT_DRAWN)]);
+	atomicAdd(b_add_counts[word + uint(GPU_COUNT_TRIANGLES)], b_add_counters[counter + uint(GPU_COUNT_TRIANGLES)] - lost);
+}

@@ -1071,9 +1071,8 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   Convert to Foliage does.
 - stats_get counts each view's foliage {drawn, draws, cells, gpu_triangles}:
   plants drawn (once a submesh), draws, cells that passed the cell tests, and
-  the triangles of the plants culled on the GPU, which draw.triangles includes
-  (read back: call twice a few frames apart). A forest's cost follows the
-  plants in view, not the plants placed.
+  the triangles of the plants culled on the GPU, which draw.triangles includes.
+  A forest's cost follows the plants in view, not the plants placed.
 
 ## Do
 

@@ -22,6 +22,8 @@ struct state
 {
     bool is_visible = false;
     bool open_profiler_requested = false;
+    /// The "GPU Counts" switch: while the overlay shows, the view prints what the GPU counts of its own draws.
+    bool prints_gpu_counts = false;
     /// Frame times in milliseconds, a ring written at frame_cursor.
     std::array<float, FRAME_HISTORY_SIZE> frame_times_ms{};
     std::size_t frame_cursor{};
@@ -37,9 +39,14 @@ struct scene_draw_counts
     std::uint32_t draw_calls{};
 };
 
-/// The last frame's draws without the editor's UI, the triangles with those the GPU counts of the plants and the clusters
-/// it culls (get_gpu_counted_triangles), which the device's statistics leave out.
+/// The last frame's draws without the editor's UI. The device counts no triangles for indirect draws, so those of the plants
+/// and the clusters that the GPU culls are left out (gpu_draw_counts::get_triangles).
 auto get_scene_draw_counts() -> scene_draw_counts;
+
+/// Asks @p pipeline to print the GPU's counts over its next image while @p overlay_state says so. A host calls it every frame for
+/// the view of each camera it shows: the device's triangles are those of all cameras, so the sum is printed only while one
+/// renders.
+void update_gpu_counts(const state& overlay_state, rendering::pipeline& pipeline);
 
 //-----------------------------------------------------------------------------
 /// <summary>

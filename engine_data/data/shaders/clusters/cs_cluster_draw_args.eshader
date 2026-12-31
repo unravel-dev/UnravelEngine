@@ -32,8 +32,9 @@ void main()
 	uint draw = gl_GlobalInvocationID.x;
 	if(draw == 0u)
 	{
-		// A group a cluster of this pass.
+		// Those past the rows there are were not drawn, so they do not count. A group a cluster of this pass.
 		uint clusters = min(s_cluster_counters[CLUSTER_COUNTER_CLUSTERS], uint(u_cluster_args.z));
+		s_cluster_counters[CLUSTER_COUNTER_CLUSTERS] = clusters;
 		bool is_first_pass = u_cluster_pass.x < 0.5;
 		write_dispatch(is_first_pass ? uint(CLUSTER_DISPATCH_INDICES) : uint(CLUSTER_DISPATCH_REVEALED_INDICES),
 		               clusters - s_cluster_counters[CLUSTER_COUNTER_FIRST_REVEALED]);
@@ -55,6 +56,10 @@ void main()
 	atomicFetchAndAdd(s_cluster_counters[CLUSTER_COUNTER_TRIANGLES], triangles, first_triangle);
 	bool has_room = first_triangle + triangles <= uint(u_cluster_args.y);
 	s_cluster_counters[counter] = has_room ? first_triangle : CLUSTER_NO_ROOM;
+	if(!has_room)
+	{
+		atomicAdd(s_cluster_counters[CLUSTER_COUNTER_LOST], triangles);
+	}
 	uint first_instance = s_cluster_instances[draw * uint(CLUSTER_INSTANCE_ROWS) + 3u].y;
 	// drawIndexedIndirect's layout (bgfx_compute.sh) without its argument base: a buffer that compute shaders write is one
 	// of its own, so the first index is absolute.

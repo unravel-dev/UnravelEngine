@@ -29,7 +29,9 @@
 #include <simulation/simulation.h>
 
 #include <algorithm>
+#include <chrono>
 #include <limits>
+#include <mutex>
 #include <array>
 #include <utility>
 #include <logging/logging.h>
@@ -47,6 +49,9 @@ constexpr int64_t k_max_emit_count = 100000;
 constexpr double k_milliseconds_per_second = 1000.0;
 /// Frames an answered dialog gets to close and run its answer before the result is read.
 constexpr int k_answer_frames = 2;
+/// Frames the counts that stats_get asks the GPU for take to reach the statistics: drawn, read back, then taken by the next run.
+constexpr uint32_t k_stats_wait_frames = 6;
+constexpr auto k_stats_timeout = std::chrono::milliseconds(15000);
 /// Fastest game time play_set_time_scale sets, as a multiple of real time.
 constexpr double k_max_time_scale = 10.0;
 /// Highest frame cap editor_set_frame_pacing sets; 0 is uncapped.
@@ -149,15 +154,60 @@ auto request_modal_answer(const std::string& label, std::string& title, std::str
     return false;
 }
 
+/// What a view drew of @p source: empty while the GPU, which alone knows it, was not heard of (pipeline::request_gpu_counts).
+auto get_gpu_counts(const rendering::pipeline_stats& stats, gpu_count_source source) -> hpp::optional<gpu_source_counts>
+{
+    if(!stats.has_gpu_draws(source))
+    {
+        return gpu_source_counts{};
+    }
+    return stats.gpu_counts ? hpp::optional<gpu_source_counts>(stats.gpu_counts->get(source)) : hpp::nullopt;
+}
+
+/// A field of @p counts, or null.
+template<typename T>
+auto gpu_count_json(const hpp::optional<gpu_source_counts>& counts, T gpu_source_counts::*field) -> std::string
+{
+    return counts ? fmt::format("{}", (*counts).*field) : std::string("null");
+}
+
+/// What a view drew from clusters, as JSON fields without the braces.
+auto cluster_stats_fields(const cluster_stats& stats, const hpp::optional<gpu_source_counts>& counts) -> std::string
+{
+    return fmt::format(R"("submeshes":{},"tested":{},"drawn":{},"triangles":{},"lost_triangles":{},"error_raised":{})",
+                       stats.submeshes,
+                       stats.tested_clusters,
+                       gpu_count_json(counts, &gpu_source_counts::drawn),
+                       gpu_count_json(counts, &gpu_source_counts::triangles),
+                       gpu_count_json(counts, &gpu_source_counts::lost_triangles),
+                       gpu_count_json(counts, &gpu_source_counts::error_raised));
+}
+
+/// What a view drew of foliage.
+auto foliage_stats_json(const rendering::pipeline_stats& stats) -> std::string
+{
+    auto counts = get_gpu_counts(stats, gpu_count_source::plants);
+    if(counts)
+    {
+        // Those the CPU culled are drawn too.
+        counts->drawn += stats.drawn_foliage_instances;
+    }
+    return fmt::format(R"({{"drawn":{},"draws":{},"cells":{},"gpu_triangles":{}}})",
+                       gpu_count_json(counts, &gpu_source_counts::drawn),
+                       stats.foliage_draws,
+                       stats.visible_foliage_cells,
+                       gpu_count_json(counts, &gpu_source_counts::triangles));
+}
+
 /// What one camera's pipeline drew last frame.
 auto pipeline_stats_json(const rendering::pipeline_stats& stats) -> std::string
 {
+    const auto clusters = get_gpu_counts(stats, gpu_count_source::clusters);
+    const auto shadow_clusters = get_gpu_counts(stats, gpu_count_source::shadow_clusters);
     return fmt::format(
         R"({{"models":{},"submeshes":{},"skinned_models":{},"skinned_submeshes":{},"translucent_models":{},)"
         R"("translucent_submeshes":{},"lines_trails":{{"drawn":{},"draws":{}}},)"
-        R"("foliage":{{"drawn":{},"draws":{},"cells":{},"gpu_triangles":{}}},)"
-        R"("clusters":{{"submeshes":{},"tested":{},"drawn":{},"triangles":{},"lost_triangles":{},"error_raised":{:.2f},"opening_meshes":{}}},)"
-        R"("shadow_clusters":{{"submeshes":{},"tested":{},"drawn":{},"triangles":{},"lost_triangles":{},"error_raised":{:.2f}}},"shadow_models":{},)"
+        R"("foliage":{},"clusters":{{{},"opening_meshes":{}}},"shadow_clusters":{{{}}},"shadow_models":{},)"
         R"("shadow_submeshes":{},"lights":{},"culling":{{"models":{{"drawn":{},"culled":{}}},"submeshes":{{"drawn":{},"culled":{}}},)"
         R"("shadow_casters":{{"drawn":{},"culled":{}}},"lights":{{"drawn":{},"culled":{}}}}},"shadow_lights":{},"shadow_maps":{{"rendered":{},"reused":{},"restored":{}}},)"
         R"("gi":{{"cards":{},"captures":{},"material_changes":{},"direct_dirty_pages":{},"pages_used":{},)"
@@ -174,23 +224,10 @@ auto pipeline_stats_json(const rendering::pipeline_stats& stats) -> std::string
         stats.drawn_translucent_submeshes,
         stats.drawn_dynamic_renderers,
         stats.drawn_dynamic_batches,
-        stats.drawn_foliage_instances,
-        stats.foliage_draws,
-        stats.visible_foliage_cells,
-        stats.drawn_foliage_gpu_triangles,
-        stats.clusters.submeshes,
-        stats.clusters.tested_clusters,
-        stats.clusters.drawn_clusters,
-        stats.clusters.drawn_triangles,
-        stats.clusters.lost_triangles,
-        stats.clusters.coarsening,
+        foliage_stats_json(stats),
+        cluster_stats_fields(stats.clusters, clusters),
         stats.clusters.opening_meshes,
-        stats.shadow_clusters.submeshes,
-        stats.shadow_clusters.tested_clusters,
-        stats.shadow_clusters.drawn_clusters,
-        stats.shadow_clusters.drawn_triangles,
-        stats.shadow_clusters.lost_triangles,
-        stats.shadow_clusters.coarsening,
+        cluster_stats_fields(stats.shadow_clusters, shadow_clusters),
         stats.drawn_shadow_casters,
         stats.drawn_submeshes_for_shadows + stats.drawn_skinned_submeshes_for_shadows,
         stats.drawn_lights,
@@ -293,6 +330,23 @@ auto gpu_memory_by_type_json(const bgfx::Stats& stats) -> std::string
     return "{" + json + "}";
 }
 
+/// Has the views make the counts that they only make when asked, for the frame_stats_json() of k_stats_wait_frames later.
+void request_frame_stats(rtti::context& ctx)
+{
+    using rendering::pipeline_stats;
+    pipeline_stats::request_view_counts(k_stats_wait_frames + pipeline_stats::view_count_frames);
+    std::string error;
+    if(const auto scene_camera = resolve_scene_camera(ctx, error))
+    {
+        scene_camera.get<camera_component>().get_pipeline_data().get_pipeline()->request_gpu_counts();
+    }
+    game_panel::for_each_rendered_pipeline(ctx,
+                                           [](rendering::pipeline& pipeline)
+                                           {
+                                               pipeline.request_gpu_counts();
+                                           });
+}
+
 auto frame_stats_json(rtti::context& ctx) -> std::string
 {
     const auto* stats = bgfx::getStats();
@@ -303,10 +357,15 @@ auto frame_stats_json(rtti::context& ctx) -> std::string
     std::string error;
     const auto scene_camera = resolve_scene_camera(ctx, error);
     const auto counts = viewport_stats_overlay::get_scene_draw_counts();
-    const auto scene_view_json =
-        scene_camera ? pipeline_stats_json(
-                           scene_camera.get<camera_component>().get_pipeline_data().get_pipeline()->get_stats())
-                     : std::string("null");
+    const auto game_stats = game_panel::get_rendered_pipeline_stats(ctx);
+    uint32_t gpu_triangles = game_stats.gpu_counts ? game_stats.gpu_counts->get_triangles() : 0;
+    std::string scene_view_json = "null";
+    if(scene_camera)
+    {
+        const auto& scene_stats = scene_camera.get<camera_component>().get_pipeline_data().get_pipeline()->get_stats();
+        scene_view_json = pipeline_stats_json(scene_stats);
+        gpu_triangles += scene_stats.gpu_counts ? scene_stats.gpu_counts->get_triangles() : 0;
+    }
     auto* scn = ctx.get_cached<editing_manager>().get_active_scene(ctx);
     const particle_collision_stats particle_collision = ctx.get_cached<particle_system>().get_collision_stats();
     return fmt::format(
@@ -322,7 +381,7 @@ auto frame_stats_json(rtti::context& ctx) -> std::string
         cpu_ms,
         gpu_ms,
         stats->maxGpuLatency,
-        counts.triangles,
+        counts.triangles + gpu_triangles,
         counts.draw_calls,
         stats->numCompute,
         stats->numBlit,
@@ -346,7 +405,7 @@ auto frame_stats_json(rtti::context& ctx) -> std::string
         scn != nullptr && scn->registry ? count_live_entities(*scn->registry) : 0,
         make_json_string(play_phase_from_ctx(ctx)),
         scene_view_json,
-        pipeline_stats_json(game_panel::get_rendered_pipeline_stats(ctx)));
+        pipeline_stats_json(game_stats));
 }
 
 /// The tool surface this editor serves, so a client can tell which profile it has
@@ -1333,19 +1392,43 @@ void register_editor_tools(mcp_tool_registry& registry)
              "they took) drawn and the post-process material passes run, and culling: what the view's culling kept "
              "(drawn) and turned down (culled) of the models, their submeshes, the shadow casters (once for each light; "
              "a reused shadow map draws none, so the ones it shows are in neither number) and the lights. Last "
-             "frame's values; with vsync on, times include waiting for the display. The culling of models, submeshes and "
-             "shadow casters and the plants culled on the GPU are counted only while asked for, so a second call a few "
-             "frames later reads them (with the plants' triangles, foliage gpu_triangles, part of the triangles: the "
-             "device counts none for those indirect draws).",
+             "frame's values; with vsync on, times include waiting for the display. What the GPU alone counts, the plants "
+             "it culls and their triangles (foliage gpu_triangles) and the clusters drawn, is read back for this call, "
+             "which takes a few frames and holds one of them up. Those triangles are part of draw.triangles, although the "
+             "device counts none for indirect draws. They are null for a view that rendered none of the last frames.",
          .input_schema_json = empty_object_schema(),
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object&) -> tool_result
          {
-             // Some counts are made only while asked: a call after a few frames reads them.
-             rendering::pipeline_stats::request_view_counts();
-             return {.text = frame_stats_json(ctx), .is_error = false};
+             // Calls come in on several threads, and a request drops the answer that the one before still waits for.
+             static std::mutex calls;
+             const std::lock_guard<std::mutex> one_at_a_time(calls);
+             auto& mcp = ctx.get_cached<mcp_manager>();
+             std::string failure;
+             const auto requested = mcp.invoke_on_main(
+                 [&ctx]()
+                 {
+                     request_frame_stats(ctx);
+                     return true;
+                 },
+                 k_stats_timeout,
+                 &failure);
+             if(!requested)
+             {
+                 return {.text = failure, .is_error = true};
+             }
+             wait_input_frames(ctx, k_stats_wait_frames);
+             const auto stats = mcp.invoke_on_main(
+                 [&ctx]()
+                 {
+                     return frame_stats_json(ctx);
+                 },
+                 k_stats_timeout,
+                 &failure);
+             return {.text = stats ? *stats : failure, .is_error = !stats};
          },
          .mutates_scene = false,
+         .requires_main_thread = false,
          .effect = tool_effect::read_only});
 
     registry.add(

@@ -7,6 +7,8 @@
 #include <graphics/graphics.h>
 #include <graphics/render_pass.h>
 
+#include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace unravel
@@ -80,41 +82,44 @@ auto shader_print::init(rtti::context& ctx) -> bool
     return draw_program_.program->is_valid() && has_clear;
 }
 
-void shader_print::ensure_buffer()
+void shader_print::set_text_uniform()
 {
+    const math::vec4 print(float(view_size_.width), float(view_size_.height), float(max_symbols), 0.0f);
+    gfx::set_uniform(draw_program_.u_shader_print, print);
+}
+
+void shader_print::begin_frame(const usize32_t& view_size)
+{
+    const uint32_t frame = gfx::get_render_frame();
+    if(is_open_ && open_frame_ == frame)
+    {
+        return;
+    }
     if(!bgfx::isValid(buffer_))
     {
         buffer_ = bgfx::createDynamicIndexBuffer(header_words + max_symbols * symbol_words,
                                                  BGFX_BUFFER_COMPUTE_READ_WRITE | BGFX_BUFFER_INDEX32);
     }
-}
-
-void shader_print::begin_frame()
-{
-    ensure_buffer();
     // Its own view, ahead of the printers' views: every print of the frame lands in the emptied buffer.
     gfx::render_pass pass("Shader Print Clear");
     header_clear_.dispatch(pass.id, buffer_, 0, header_words);
-    cleared_frame_ = gfx::get_render_frame();
-    has_cleared_ = header_clear_.is_ready();
+    is_open_ = header_clear_.is_ready();
+    open_frame_ = frame;
+    view_size_ = view_size;
+    most_symbols_ = 0;
 }
 
-void shader_print::bind(uint8_t stage, const usize32_t& view_size)
+void shader_print::bind(uint8_t stage, uint32_t most_symbols)
 {
-    ensure_buffer();
-    bound_frame_ = gfx::get_render_frame();
-    has_bound_ = true;
-    view_size_ = view_size;
+    most_symbols_ = (std::min)(most_symbols_ + most_symbols, max_symbols);
     bgfx::setBuffer(stage, buffer_, bgfx::Access::ReadWrite);
-    const math::vec4 print(float(view_size.width), float(view_size.height), float(max_symbols), 0.0f);
-    gfx::set_uniform(draw_program_.u_shader_print, print);
+    set_text_uniform();
 }
 
 void shader_print::draw(const gfx::frame_buffer::ptr& output)
 {
     auto& program = draw_program_;
-    const uint32_t frame = gfx::get_render_frame();
-    const bool has_prints = has_bound_ && bound_frame_ == frame && has_cleared_ && cleared_frame_ == frame;
+    const bool has_prints = std::exchange(is_open_, false) && open_frame_ == gfx::get_render_frame() && most_symbols_ > 0;
     if(!has_prints || !output || !begin_program(program.program))
     {
         return;
@@ -127,9 +132,8 @@ void shader_print::draw(const gfx::frame_buffer::ptr& output)
     pass.bind(output.get());
     bgfx::setBuffer(draw_buffer_stage, buffer_, bgfx::Access::Read);
     gfx::set_texture(program.s_shader_print_font, draw_font_stage, font_);
-    const math::vec4 print(float(view_size_.width), float(view_size_.height), float(max_symbols), 0.0f);
-    gfx::set_uniform(program.u_shader_print, print);
-    bgfx::setVertexCount(max_symbols * vertices_per_symbol);
+    set_text_uniform();
+    bgfx::setVertexCount(most_symbols_ * vertices_per_symbol);
     // Premultiplied composition over the image; only RGB is written, so the image's alpha stays.
     bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
     bgfx::submit(pass.id, program.program->native_handle());

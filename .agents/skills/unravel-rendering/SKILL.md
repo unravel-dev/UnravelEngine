@@ -66,7 +66,8 @@ Backends (OpenGL breaks first; the other backends hide these):
   unbound sampler's descriptor unwritten, and NVIDIA loses the device on it.
 - A new load site of a GPU resource asks `gfx::eviction::admit_allocation` first ([gpu-paging.md](gpu-paging.md)).
 - A readback is `bgfx::blit` into a `BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK` texture in a later view, then
-  `bgfx::read`; every read drains the GPU on desktop backends, so none runs every frame.
+  `bgfx::read`; every read drains the GPU on desktop backends, a buffer's (`gfx::readBuffer`) too, so none runs every
+  frame. What the GPU counts is shown by printing it on the GPU (`shader_print`, `gpu_frame_counts`), never by reading it.
 - D3D12 creates a resource per texture update (batch into boxed region updates) and compiles pipelines at first
   use (cache dir: `gfx::set_cache_directory`, set in `renderer.cpp`). Vulkan stages uploads in 32 MB a frame.
 - bgfx has no frame buffer without attachments (asserts), pixel-shader UAVs only from D3D11 feature level 11.1,
@@ -186,8 +187,8 @@ Pipeline, targets and draws:
   the caching would otherwise hold what another camera position asked for.
 - The buffers compute writes for clusters (`cluster_draw_buffers`) belong to the `cluster_store` and every view writes them
   again, a shadow map too: nothing reads them after its draws, or a camera's after its run. `cluster_draw_writer` fills
-  them, `cluster_counts` reads their counters back for the statistics. Triangles past their room (`cluster_most_triangles`) are missing from the image;
-  the statistics count them as lost.
+  them, `gpu_frame_counts` adds up their counters while someone asks. Triangles past their room (`cluster_most_triangles`) are
+  missing from the image and counted as lost.
 - A cluster is drawn where its own group's error does not show and its coarser group's does: every cluster of a group
   has to come to the same answer, so both tests are one expression over the same numbers, in `cluster_view` and in
   `clusters.sh` alike. Any other test ([occlusion](occlusion-culling.md)) applies to a cluster's own bounds only after that choice, never to one of

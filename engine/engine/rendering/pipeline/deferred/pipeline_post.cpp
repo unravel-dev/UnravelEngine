@@ -91,6 +91,7 @@ void deferred::run_debug_passes(const camera& camera,
     {
         run_gi_visualize_overlays(camera, rview, output, rparams);
     }
+    gpu_counts_.print(shader_print_, render_size_);
 }
 
 void deferred::snapshot_prev_scene_color(gfx::render_view& rview,

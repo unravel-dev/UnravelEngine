@@ -46,8 +46,9 @@ order: 70
   from clusters over the darkened image, while graphics.cluster_rendering is
   on; "scale" multiplies the error left in them. A mesh is drawn from its
   levels of detail until its clusters are built (stats_get, scene_view.clusters,
-  opening_meshes). scene_view.shadow_clusters counts those the shadow maps
-  rendered that frame drew.
+  opening_meshes). These views also print the counts of that frame at the
+  bottom left. scene_view.shadow_clusters counts the clusters that the shadow
+  maps rendered that frame drew.
 - viewport_set_path_tracer {"enabled":true} shows a path traced reference of
   the Scene view in place of the rendered image, to compare lighting against.
   It gains samples every frame while the camera and the scene hold still and
@@ -203,8 +204,9 @@ silently reads zero.
   tested against its scene surfaces), lines_trails (the ones in view and
   the draws they took) and culling: drawn and culled models, submeshes,
   shadow casters (once for each light; a reused map draws none) and
-  lights. Culling is counted while asked for: read a second call made a few
-  frames later.
+  lights. One call returns all of it, and waits a few frames for the counts
+  that only the GPU knows (clusters and the plants it culls). That wait holds
+  up one frame, so do not call it in a loop while measuring frame times.
   The first check for
   "is this scene too heavy"; with vsync on the times include waiting for the
   display.

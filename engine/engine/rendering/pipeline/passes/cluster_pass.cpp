@@ -1,4 +1,5 @@
 #include "cluster_pass.h"
+#include "gpu_frame_counts.h"
 #include "pass_helpers.h"
 
 #include <engine/assets/asset_manager.h>
@@ -42,7 +43,6 @@ void cluster_pass::init(rtti::context& ctx)
     // Uniforms before programs: the OpenGL renderer wires a program's uniforms at link time.
     programs_.cache_uniforms();
     writer_.init(ctx, true);
-    counts_.init(ctx);
 }
 
 void cluster_pass::set_debug_view_wanted(bool is_wanted)
@@ -193,40 +193,28 @@ void cluster_pass::submit(bgfx::ViewId view,
     cluster_draw_writer::submit(view, revealed_view, program, *batch.key.mesh_ptr, *phases_[phase]->buffers, batch.first_draw, count);
 }
 
-auto cluster_pass::count_run(bool counts_drawn) -> const cluster_stats&
+auto cluster_pass::count_run() -> const cluster_stats&
 {
     stats_ = {};
-    if(counts_drawn || is_debug_view_wanted_)
-    {
-        read_back_counts();
-    }
     for(size_t i = 0; i < phase_count_; ++i)
     {
         stats_.submeshes += uint32_t(phases_[i]->list.get_draws().size());
         stats_.tested_clusters += phases_[i]->list.get_cluster_count();
-    }
-    if(stats_.submeshes > 0)
-    {
-        stats_.add(counts_.get_last());
+        stats_.is_over_room |= phases_[i]->list.get_most_coarsening() > 1.0f;
     }
     stats_.opening_meshes = store_->get_opening_meshes();
     return stats_;
 }
 
-void cluster_pass::read_back_counts()
+void cluster_pass::add_counts(gpu_frame_counts& counts, bgfx::ViewId view) const
 {
-    // Every frame makes them, or the passes after them would change their places in the frame.
-    const gfx::render_pass copy_pass("Clusters/Counts");
-    const gfx::render_pass read_pass("Clusters/Count Readback");
-    counts_.begin_run(true);
     for(size_t i = 0; i < phase_count_; ++i)
     {
         if(phases_[i]->buffers != nullptr)
         {
-            counts_.copy(copy_pass.id, *phases_[i]->buffers);
+            add_cluster_counts(counts, view, gpu_count_source::clusters, *phases_[i]->buffers, phases_[i]->list);
         }
     }
-    counts_.read(read_pass.id);
 }
 
 void cluster_pass::draw_debug_batch(bgfx::ViewId view, const phase_draws& phase, const batch_group& batch, uint32_t pass_draw, debug_view shows) const
@@ -317,12 +305,9 @@ auto cluster_pass::draw_debug(gfx::render_view& rview,
     }
     if(stats_.submeshes == 0)
     {
-        return message + "No mesh in view is drawn from clusters.";
+        message += "No mesh in view is drawn from clusters.";
     }
-    return message + fmt::format("{} of the {} clusters tested are drawn, {} triangles.",
-                                 stats_.drawn_clusters,
-                                 stats_.tested_clusters,
-                                 stats_.drawn_triangles);
+    return message;
 }
 
 } // namespace unravel

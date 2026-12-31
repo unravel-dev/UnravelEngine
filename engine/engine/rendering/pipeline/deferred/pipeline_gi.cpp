@@ -756,8 +756,6 @@ void deferred::run_gi_visualize_overlays(const camera& camera,
     params.print = &shader_print_;
     params.settings = gi_visualize_settings_;
     params.tonemapping = get_debug_tonemapping(rparams);
-    // The overlays are the frame's printers: the buffer empties in a view ahead of theirs.
-    shader_print_.begin_frame();
     gi_visualize_pass_.draw_overlays(params);
 }
 

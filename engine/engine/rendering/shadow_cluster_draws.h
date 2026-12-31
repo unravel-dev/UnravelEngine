@@ -2,7 +2,6 @@
 
 #include <engine/rendering/batch_collector.h>
 #include <engine/rendering/clusters/cluster_stats.h>
-#include <engine/rendering/pipeline/passes/cluster_counts.h>
 #include <engine/rendering/pipeline/passes/cluster_draw_writer.h>
 
 #include <context/context.hpp>
@@ -37,9 +36,9 @@ public:
     /**
      * @brief Starts the maps of a pipeline run, drawn from the clusters in @p store. Null draws none from clusters, as while
      *        the programs are loading: the rest is for a run that is_running() alone.
-     * @param counts_drawn Reads the graphics card's counts of what it draws back (count_run).
+     * @param counts Takes what the graphics card counts of its draws, for as long as the run lasts; null for none.
      */
-    void begin_run(cluster_store* store, bool counts_drawn);
+    void begin_run(cluster_store* store, gpu_frame_counts* counts);
     auto is_running() const -> bool
     {
         return store_ != nullptr;
@@ -63,8 +62,11 @@ public:
     auto dispatch(bgfx::ViewId view, const cluster_view& seen, const math::vec3& origin, const shadow_batch_collector& casters)
         -> const cluster_draw_buffers*;
 
-    /// What the run drew, after its last map.
-    auto count_run() -> const cluster_stats&;
+    /// What the run let the graphics card draw, after its last map.
+    auto get_stats() const -> const cluster_stats&
+    {
+        return stats_;
+    }
 
 private:
     cluster_draw_writer writer_;
@@ -72,8 +74,8 @@ private:
     cluster_store* store_ = nullptr;
     cluster_draw_list list_;
     cluster_stats stats_;
-    cluster_counts counts_;
-    bool counts_drawn_ = false;
+    /// Null while the run counts nothing.
+    gpu_frame_counts* counts_ = nullptr;
 };
 
 } // namespace shadow

@@ -10,7 +10,6 @@
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/rendering/material_graph/graph_material.h>
 
-#include <hpp/optional.hpp>
 #include <math/matrix_scale.hpp>
 
 #include <algorithm>
@@ -276,7 +275,7 @@ void deferred::foliage_shadow_caster::select_faces(const shadow_own_draw& own, u
         }
         // Into this face's view, before its draws: the light's other faces draw in views after it.
         APP_SCOPE_PERF("Rendering/Foliage/Shadow Plan/Dispatch");
-        cull.buffers = owner->foliage_culler_.dispatch(own.view, *draw, cull.plan, cull.table, {camera, faces, true, false});
+        cull.buffers = owner->foliage_culler_.dispatch(own.view, *draw, cull.plan, cull.table, {camera, faces, true});
         // Kernels that could not run leave the light to the CPU.
         cull.is_used = cull.buffers != nullptr || cull.draws.empty();
     }
@@ -425,11 +424,10 @@ auto has_second_pass(const foliage_view_draw& draw) -> bool
 }
 
 /// What the GPU cull for @p culling_cam tests against: its frustum, the eye that picks the levels, and @p occlusion.
-auto make_foliage_camera_cull(const camera& culling_cam, bool counts_drawn, const occlusion_input& occlusion)
-    -> foliage_gpu_culler::cull_view
+auto make_foliage_camera_cull(const camera& culling_cam, const occlusion_input& occlusion) -> foliage_gpu_culler::cull_view
 {
     const foliage_shadow_faces faces{&culling_cam.get_frustum(), 1, nullptr, nullptr, 0};
-    return {make_foliage_select_view(culling_cam, nullptr), faces, false, counts_drawn, occlusion};
+    return {make_foliage_select_view(culling_cam, nullptr), faces, false, occlusion};
 }
 } // namespace
 
@@ -466,7 +464,6 @@ void deferred::select_foliage_draw(foliage_view_draw& draw, const foliage_select
 void deferred::collect_foliage(const run_context& run)
 {
     foliage_draw_count_ = 0;
-    foliage_counts_drawn_ = false;
     foliage_gi_canopy_sources_.clear();
     foliage_far_canopy_sources_.clear();
     // What no view drew for a while goes, also once no Foliage component is left to draw.
@@ -560,12 +557,10 @@ void deferred::submit_foliage(gfx::render_pass& pass, const run_context& run, co
     {
         return submit_foliage_impostor(pass, type, is_far, call);
     };
-    foliage_counts_drawn_ =
-        run.is_camera_run() && pipeline_stats::are_view_counts_requested() && !foliage_gpu_counts_.is_reading();
     gfx::set_uniform(program.u_camera_wpos, run.render_cam.get_position());
     gfx::set_uniform(program.u_camera_clip_planes, pipeline::get_material_clip_planes(run.render_cam));
     const camera& culling_cam = run.culling.cam;
-    const auto cull = make_foliage_camera_cull(culling_cam, foliage_counts_drawn_, occlusion.input);
+    const auto cull = make_foliage_camera_cull(culling_cam, occlusion.input);
     for(size_t index = 0; index < foliage_draw_count_; ++index)
     {
         auto& draw = *foliage_draws_[index];
@@ -704,7 +699,7 @@ auto deferred::has_culled_foliage() const -> bool
 void deferred::dispatch_foliage_second_pass(const run_context& run, bgfx::ViewId view, const occlusion_pyramid* pyramid)
 {
     // The twins the first pass submitted draw what this leaves them, in the view after it.
-    const auto cull = make_foliage_camera_cull(run.culling.cam, foliage_counts_drawn_, {});
+    const auto cull = make_foliage_camera_cull(run.culling.cam, {});
     for(size_t index = 0; index < foliage_draw_count_; ++index)
     {
         const auto& draw = *foliage_draws_[index];
@@ -715,19 +710,18 @@ void deferred::dispatch_foliage_second_pass(const run_context& run, bgfx::ViewId
     }
 }
 
-void deferred::count_gpu_foliage()
+void deferred::add_foliage_counts(bgfx::ViewId view)
 {
-    if(!any_foliage_draw(&has_gpu_cull_dispatch))
+    for(size_t index = 0; index < foliage_draw_count_; ++index)
     {
-        return;
-    }
-    // What the GPU drew comes back a few frames later, and only while the statistics are shown.
-    stats_.drawn_foliage_instances += foliage_gpu_counts_.get_last().plants;
-    stats_.drawn_foliage_gpu_triangles += foliage_gpu_counts_.get_last().triangles;
-    add_gpu_counted_triangles(foliage_gpu_counts_.get_last().triangles);
-    if(foliage_counts_drawn_)
-    {
-        read_back_gpu_foliage_counts();
+        const auto& draw = *foliage_draws_[index];
+        if(has_gpu_cull_dispatch(draw))
+        {
+            const auto& buffers = *draw.gpu_cull.buffers;
+            gpu_counts_.add(view,
+                            gpu_count_source::plants,
+                            {.counters = buffers.counters, .first = buffers.layout.get_drawn_counter()});
+        }
     }
 }
 
@@ -868,32 +862,6 @@ void deferred::submit_cpu_foliage(const foliage_view_draw& draw, const foliage_b
     uint32_t draws = 0;
     stats_.drawn_foliage_instances += submit_foliage_buckets(draw, foliage_uniforms_, instances, -1, how, &draws);
     stats_.foliage_draws += draws;
-}
-
-void deferred::read_back_gpu_foliage_counts()
-{
-    foliage_gpu_counts_.begin();
-    hpp::optional<gfx::render_pass> read_pass;
-    for(size_t index = 0; index < foliage_draw_count_; ++index)
-    {
-        const auto& cull = foliage_draws_[index]->gpu_cull;
-        if(!cull.is_used || cull.buffers == nullptr)
-        {
-            continue;
-        }
-        if(!read_pass)
-        {
-            // A view after the G-buffer's, where the counts are final.
-            read_pass.emplace("Foliage/Cull Readback");
-        }
-        foliage_gpu_counts_.read(read_pass->id,
-                                 cull.buffers->drawn,
-                                 [](foliage_gpu_drawn& total, uint32_t plants, uint32_t triangles)
-                                 {
-                                     total.plants += plants;
-                                     total.triangles += triangles;
-                                 });
-    }
 }
 
 auto deferred::uses_gpu_foliage_cull(const foliage_view_draw& draw) const -> bool

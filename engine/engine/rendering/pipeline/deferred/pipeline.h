@@ -349,7 +349,8 @@ public:
                                       const pre_exposure_state& pre_exposure);
     /// Frees what the card generation view holds while it is not the selected one.
     void release_gi_visualize_card_generation();
-    /// The selected debug view over the finished image, and the GI overlays on top of whichever one it is.
+    /// The selected debug view over the finished image, and the GI overlays and the GPU's counts on top of whichever one it
+    /// is.
     void run_debug_passes(const camera& camera,
                           gfx::render_view& rview,
                           const gfx::frame_buffer::ptr& output,
@@ -638,8 +639,9 @@ private:
     /// Starts drawing from clusters in a phase of the G-buffer, before the phase makes its view. Null when the run draws
     /// none.
     auto begin_cluster_phase(const run_context& run, g_buffer_phase phase) -> cluster_pass*;
-    /// Counts what the run drew from clusters into its statistics.
-    void count_clusters();
+    /// Takes what the camera's run let the GPU draw into its statistics, and what the GPU counted of that into gpu_counts_,
+    /// once every phase of the G-buffer has drawn.
+    void count_gpu_draws();
     /// Adds to the batches of the G-buffer what @p ways gives them of the visible model @p drawn, at each level of detail
     /// it shows: the submeshes @p culling_cam sees. Those that @p clusters takes (null: none) go to it instead, at no level.
     /// @return Whether anything was added.
@@ -1002,8 +1004,8 @@ private:
     /// Drops the pyramid of an earlier frame when @p run kept none. Its texture is left to release_unused, so one that is built
     /// again soon finds it.
     void drop_stale_occlusion(const run_context& run) const;
-    /// Adds the plants the GPU drew to the statistics and reads this run's count back while they ask.
-    void count_gpu_foliage();
+    /// Adds the plants the GPU drew to gpu_counts_, in view @p view.
+    void add_foliage_counts(bgfx::ViewId view);
     /// Whether any of this run's entries of foliage_draws_ answers @p predicate.
     auto any_foliage_draw(bool (*predicate)(const foliage_view_draw&)) const -> bool;
     /**
@@ -1877,12 +1879,6 @@ private:
     auto uses_gpu_foliage_cull(const foliage_view_draw& draw) const -> bool;
     /// Draws @p draw's CPU selection with @p how.
     void submit_cpu_foliage(const foliage_view_draw& draw, const foliage_bucket_submit& how);
-    /// Reads back what the GPU-culled entries of foliage_draws_ drew this frame, into foliage_gpu_counts_.
-    void read_back_gpu_foliage_counts();
-    /// What this pipeline's GPU-culled views drew.
-    gpu_count_sample<foliage_gpu_drawn> foliage_gpu_counts_;
-    /// Whether this run's GPU-culled views count the plants they draw (pipeline_stats::are_view_counts_requested).
-    bool foliage_counts_drawn_ = false;
     /// The impostor bake's second step (foliage/fs_foliage_impostor_bake.eshader) and the capture targets it reads.
     std::unique_ptr<gpu_program> impostor_bake_program_;
     gfx::program::uniform_ptr s_impostor_capture_color_;

@@ -1040,11 +1040,12 @@ void calcTangents(void* _vertices,
 
 namespace
 {
-/// A readTexture copy that has not landed yet. The render thread writes the pixels when it
+/// A readTexture or readBuffer copy that has not landed yet. The render thread writes the pixels when it
 /// executes the frame the read was issued in, so the readback texture and the pixel buffer must both
 /// outlive that copy.
 struct PendingReadback
 {
+    /// None for a buffer, which is read as it is.
     bgfx::TextureHandle readback = BGFX_INVALID_HANDLE;
     ReadbackImage image;
     uint32_t readyFrame = 0;
@@ -1116,6 +1117,23 @@ bool readTexture(bgfx::ViewId viewId,
     return true;
 }
 
+bool readBuffer(bgfx::BufferHandle _buffer, uint32_t _size, BufferReadbackFn _onLanded)
+{
+    if(!bgfx::isValid(_buffer) || 0 == _size)
+    {
+        return false;
+    }
+    auto pending = std::make_unique<PendingReadback>();
+    pending->image.pixels.resize(_size);
+    pending->onLanded = [onLanded = std::move(_onLanded)](ReadbackImage&& _image)
+    {
+        onLanded(std::move(_image.pixels));
+    };
+    pending->readyFrame = bgfx::read(bgfx::BufferRegion{.handle = _buffer, .size = _size}, pending->image.pixels.data());
+    getPendingReadbacks().push_back(std::move(pending));
+    return true;
+}
+
 bool saveToFile(bgfx::ViewId viewId, const bx::FilePath& _filePath, bgfx::FrameBufferHandle fbo, uint32_t width, uint32_t height)
 {
     return readTexture(viewId,
@@ -1147,7 +1165,10 @@ void deliverLandedReadbacks(uint32_t _renderFrame)
     readbacks.erase(landed, readbacks.end());
     for(const auto& pending : delivered)
     {
-        bgfx::destroy(pending->readback);
+        if(bgfx::isValid(pending->readback))
+        {
+            bgfx::destroy(pending->readback);
+        }
         if(pending->onLanded)
         {
             pending->onLanded(std::move(pending->image));

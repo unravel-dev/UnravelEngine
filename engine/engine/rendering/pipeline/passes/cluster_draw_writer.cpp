@@ -54,6 +54,25 @@ auto get_cluster_shader(const char* name) -> asset_handle<gfx::shader>
     return engine::context().get_cached<asset_manager>().get_asset<gfx::shader>(std::string("engine:/data/shaders/clusters/") + name + ".eshader");
 }
 
+static_assert(cluster_counter_triangles == cluster_counter_clusters + gpu_count_triangles &&
+                  cluster_counter_lost == cluster_counter_clusters + gpu_count_lost &&
+                  cluster_counter_coarsening == cluster_counter_clusters + gpu_count_error,
+              "The first counters of the clusters are in the order of gpu_count_*.");
+
+void add_cluster_counts(gpu_frame_counts& counts,
+                        bgfx::ViewId view,
+                        gpu_count_source source,
+                        const cluster_draw_buffers& buffers,
+                        const cluster_draw_list& list)
+{
+    counts.add(view,
+               source,
+               {.counters = buffers.counters,
+                .first = cluster_counter_clusters,
+                .has_all = true,
+                .tested = list.get_cluster_count()});
+}
+
 void cluster_draw_writer::cluster_programs::cache_uniforms()
 {
     cache_uniform(cull.get(), u_cluster_view, "u_cluster_view", bgfx::UniformType::Vec4, 8);

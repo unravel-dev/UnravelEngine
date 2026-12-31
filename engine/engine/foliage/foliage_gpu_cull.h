@@ -5,7 +5,6 @@
 #include <engine/rendering/gpu_program.h>
 #include <engine/rendering/occlusion_pyramid.h>
 #include <engine/rendering/pipeline/passes/buffer_clear.h>
-#include <engine/rendering/pipeline/passes/gpu_count_readback.h>
 
 #include <context/context.hpp>
 #include <graphics/texture.h>
@@ -21,14 +20,6 @@ namespace unravel
 {
 
 struct foliage_view_draw;
-
-/// What a GPU cull's draws drew (foliage_gpu_culler::buffers::drawn): the plants, counted once a draw as the CPU path counts
-/// them, and the triangles they make.
-struct foliage_gpu_drawn
-{
-    uint32_t plants = 0;
-    uint32_t triangles = 0;
-};
 
 /**
  * @brief Where a GPU cull's counters, records and draw arguments lie in its buffers: the first pass's, then the second
@@ -49,8 +40,8 @@ struct foliage_gpu_cull_layout
     /// Whether those wait for a second pass (foliage_gpu_culler::dispatch_revealed). Without it they stay hidden.
     bool has_second_pass = false;
 
-    /// The counter the plants drawn by both passes add up in; the triangles they make add up in the next
-    /// (cs_foliage_draw_args.eshader).
+    /// The counter the plants drawn by both passes add up in, counted once a draw as the CPU path counts them; the triangles
+    /// they make add up in the next (cs_foliage_draw_args.eshader).
     constexpr auto get_drawn_counter() const -> uint32_t
     {
         return key_count;
@@ -114,7 +105,7 @@ class ENGINE_EXPORT foliage_gpu_culler
 {
 public:
     /// The buffers of one use: the tables the CPU writes each frame, the counters and records the kernels write, the
-    /// draws' arguments, and the counts of what they drew.
+    /// draws' arguments.
     struct buffers
     {
         buffers() = default;
@@ -131,9 +122,6 @@ public:
         bgfx::IndirectBufferHandle args = BGFX_INVALID_HANDLE;
         /// The plants the first pass put aside, by index (occlusion).
         bgfx::DynamicIndexBufferHandle hidden = BGFX_INVALID_HANDLE;
-        /// What the draws drew, an image of gpu_count_readback: the plants, then the triangles. Written only where the use
-        /// counts them (cull_view::counts_drawn).
-        bgfx::TextureHandle drawn = BGFX_INVALID_HANDLE;
         /// Capacities in uints, records and draws.
         uint32_t chunk_capacity = 0;
         uint32_t type_capacity = 0;
@@ -154,8 +142,6 @@ public:
         foliage_select_view camera;
         foliage_shadow_faces faces;
         bool is_shadow = false;
-        /// Whether the use counts the plants it draws (rendering::pipeline_stats::request_view_counts).
-        bool counts_drawn = false;
         /// What a camera's first pass tests against, and whether dispatch_revealed follows.
         occlusion_input occlusion;
     };
@@ -244,12 +230,9 @@ private:
     /// @p draw_base, adding the plants drawn and their triangles into set's drawn counters; the first of two passes also
     /// writes the second's dispatch and empties the second's draws until it runs.
     void dispatch_draw_args(uint16_t view_id, const buffers& set, uint32_t counter_base, uint32_t draw_base);
-    /// Writes the counts of what the draws drew into set.drawn.
-    void dispatch_drawn_count(uint16_t view_id, const buffers& set);
 
     programs programs_;
     buffer_clear clear_;
-    gpu_count_readback count_readback_;
     bool is_supported_ = false;
     std::vector<std::unique_ptr<buffers>> pool_;
     /// Sets used this frame, the most a frame of the current window used, and the window's first frame.

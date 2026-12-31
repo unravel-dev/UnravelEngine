@@ -4,7 +4,6 @@
 #include <engine/rendering/clusters/cluster_draw_list.h>
 #include <engine/rendering/clusters/cluster_stats.h>
 #include <engine/rendering/gpu_program.h>
-#include <engine/rendering/pipeline/passes/cluster_counts.h>
 #include <engine/rendering/pipeline/passes/cluster_draw_writer.h>
 
 #include <context/context.hpp>
@@ -118,9 +117,10 @@ public:
                 const batch_group& batch,
                 uint32_t count) const;
 
-    /// What this run drew, after its last phase. Reads the graphics card's counts of it back when @p counts_drawn, and for
-    /// the debug views.
-    auto count_run(bool counts_drawn) -> const cluster_stats&;
+    /// What this run lets the graphics card draw, after its last phase.
+    auto count_run() -> const cluster_stats&;
+    /// Adds what the graphics card drew of it to @p counts, in view @p view, one after the last phase's.
+    void add_counts(gpu_frame_counts& counts, bgfx::ViewId view) const;
 
     /// Draws the clusters of this run again over @p output in the colors of @p view.
     /// @return What the view has to say about it, empty when that is nothing.
@@ -156,12 +156,9 @@ private:
     /// Draws @p batch into @p view in the colors of @p shows, by the draws that begin at @p pass_draw: 0 for those of the first
     /// pass, the count of a pass for those of the second.
     void draw_debug_batch(bgfx::ViewId view, const phase_draws& phase, const batch_group& batch, uint32_t pass_draw, debug_view shows) const;
-    /// Makes the views that read the counts back, and reads them.
-    void read_back_counts();
 
     cluster_programs programs_;
     cluster_draw_writer writer_;
-    cluster_counts counts_;
     /// Null between the runs.
     cluster_store* store_ = nullptr;
     cluster_view view_;

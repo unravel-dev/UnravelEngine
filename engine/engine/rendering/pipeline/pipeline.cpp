@@ -2532,18 +2532,25 @@ auto pipeline::begin_particle_material(const ps_soa::render_batch& batch, const 
     return program->native_handle();
 }
 
+void pipeline::request_gpu_counts()
+{
+    gpu_counts_.request_readback();
+    stats_.gpu_counts.reset();
+}
+
 // pipeline_stats implementation
 namespace
 {
 /// The last render frame pipeline_stats::request_view_counts asked counts for; 0 before the first call.
 std::atomic<uint32_t> view_counts_requested_until{0};
-/// Frames a request keeps the views counting: enough for a statistics view that asks once a frame to see a count.
-constexpr uint32_t VIEW_COUNT_REQUEST_FRAMES = 3;
 } // namespace
 
-void pipeline_stats::request_view_counts()
+void pipeline_stats::request_view_counts(uint32_t frames)
 {
-    view_counts_requested_until.store(gfx::get_render_frame() + VIEW_COUNT_REQUEST_FRAMES, std::memory_order_relaxed);
+    // A longer request made by someone else stays.
+    const uint32_t until = gfx::get_render_frame() + frames;
+    const uint32_t current = view_counts_requested_until.load(std::memory_order_relaxed);
+    view_counts_requested_until.store((std::max)(until, current), std::memory_order_relaxed);
 }
 
 auto pipeline_stats::are_view_counts_requested() -> bool
@@ -2564,6 +2571,33 @@ void pipeline_stats::add_batch_stats(const batch_stats& stats)
     
     // Recalculate derived stats
     batching_stats.calculate_derived_stats();
+}
+
+auto pipeline_stats::has_gpu_draws(gpu_count_source source) const -> bool
+{
+    switch(source)
+    {
+        case gpu_count_source::clusters:
+            return clusters.submeshes > 0;
+        case gpu_count_source::shadow_clusters:
+            return shadow_clusters.submeshes > 0;
+        case gpu_count_source::plants:
+            return has_gpu_foliage;
+        default:
+            return false;
+    }
+}
+
+auto pipeline_stats::has_gpu_draws() const -> bool
+{
+    for(size_t i = 0; i < size_t(gpu_count_source::count); ++i)
+    {
+        if(has_gpu_draws(gpu_count_source(i)))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void pipeline_stats::add_stats(const pipeline_stats& stats)
@@ -2618,9 +2652,14 @@ void pipeline_stats::add_stats(const pipeline_stats& stats)
     drawn_foliage_instances += stats.drawn_foliage_instances;
     foliage_draws += stats.foliage_draws;
     visible_foliage_cells += stats.visible_foliage_cells;
-    drawn_foliage_gpu_triangles += stats.drawn_foliage_gpu_triangles;
+    has_gpu_foliage |= stats.has_gpu_foliage;
     clusters.add(stats.clusters);
     shadow_clusters.add(stats.shadow_clusters);
+    if(stats.gpu_counts)
+    {
+        gpu_counts = gpu_counts.value_or(gpu_draw_counts{});
+        gpu_counts->add(*stats.gpu_counts);
+    }
 
     add_batch_stats(stats.batching_stats);
 }

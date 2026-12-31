@@ -44,6 +44,7 @@
 #include "passes/gi_reflection_pass.h"
 #include "passes/gi_surface_cache_pass.h"
 #include "passes/gi_visualize_pass.h"
+#include "passes/gpu_frame_counts.h"
 #include "passes/scene_history_pass.h"
 #include "passes/ssil_pass.h"
 #include "passes/bloom_pass.h"
@@ -103,10 +104,11 @@ using visibility_set_models_t = hpp::small_vector<visibility_data>;
 
 struct pipeline_stats
 {
-    /// Asks the views of the next frames for the counts that cost them time to make: the models and shadow casters their
-    /// culling kept and turned down, and the plants culled on the GPU, whose count comes back through a readback. What
-    /// shows statistics calls it every frame it shows them; the views make none otherwise.
-    static void request_view_counts();
+    /// Frames request_view_counts keeps the views counting for: enough for a statistics view that asks once a frame.
+    static constexpr uint32_t view_count_frames = 3;
+    /// Asks the views of the next @p frames for the counts that cost them time to make: the models and shadow casters their
+    /// culling kept and turned down. What shows statistics calls it every frame it shows them; the views make none otherwise.
+    static void request_view_counts(uint32_t frames = view_count_frames);
     /// Whether the views of this frame make those counts.
     static auto are_view_counts_requested() -> bool;
 
@@ -193,21 +195,28 @@ struct pipeline_stats
     /// holes).
     uint32_t drawn_terrain_patches = 0;
     uint32_t terrain_draws = 0;
-    /// Foliage: the plants the views drew (a plant dithering between two levels counts twice, once a submesh), their
-    /// draws, and the cells that passed the cell tests.
+    /// Foliage: the plants the views drew (a plant dithering between two levels counts twice, once a submesh) without those
+    /// culled on the GPU, which gpu_counts has, the draws of both, and the cells that passed the cell tests.
     uint32_t drawn_foliage_instances = 0;
     uint32_t foliage_draws = 0;
     uint32_t visible_foliage_cells = 0;
-    /// The triangles of the plants culled on the GPU that the camera views drew, read back a few frames late while the
-    /// statistics are shown (request_view_counts): the device's statistics count none for their indirect draws.
-    uint32_t drawn_foliage_gpu_triangles = 0;
-    /// What the camera views drew from clusters.
+    /// Whether plants of a camera's view were culled on the GPU.
+    bool has_gpu_foliage = false;
+    /// What the camera views let the GPU draw from clusters.
     cluster_stats clusters;
-    /// What the shadow maps rendered this frame drew from clusters.
+    /// What the shadow maps rendered this frame did.
     cluster_stats shadow_clusters;
+    /// What the GPU drew of the plants and the clusters it culls, for which the device's statistics count no triangles: empty
+    /// until pipeline::request_gpu_counts() is answered.
+    hpp::optional<gpu_draw_counts> gpu_counts;
 
     // Static mesh batching statistics
     batch_stats batching_stats;
+
+    /// Whether the GPU culled some of @p source, which it alone counts.
+    auto has_gpu_draws(gpu_count_source source) const -> bool;
+    /// Whether it culled some of any source.
+    auto has_gpu_draws() const -> bool;
 
     auto anything_drawn() const -> bool
     {
@@ -518,6 +527,16 @@ public:
 
     virtual void set_debug_pass(int pass) = 0;
 
+    /// Asks the next camera run to read back what the GPU counts of its own draws, into the statistics (gpu_counts) a few
+    /// frames later. A readback stalls the frame, so nothing asks every frame.
+    void request_gpu_counts();
+    /// Asks the next camera run to print over its view, in the numbers of that very frame, what the GPU counts of its own draws
+    /// (gpu_frame_counts::request_print): what shows them asks every frame.
+    void request_gpu_counts_print(uint32_t device_triangles)
+    {
+        gpu_counts_.request_print(device_triangles);
+    }
+
     /// The world-space GI visualizations to draw over the view, whatever the debug pass (the card placement).
     void set_gi_visualize_settings(const gi_visualize_pass::world_settings& settings)
     {
@@ -819,6 +838,7 @@ protected:
     gi_reflection_pass gi_reflection_pass_{}; ///< The GI reflections, with the screen probe gather
     gi_visualize_pass gi_visualize_pass_{}; ///< The GI debug views
     shader_print shader_print_{};                 ///< The view's shader print text
+    gpu_frame_counts gpu_counts_{}; ///< What the GPU counts of its own draws in the view
     scene_history_pass scene_history_pass_{}; ///< PREV_SCENE_HDR, view depth in alpha
     particle_half_res_pass particle_half_res_pass_{}; ///< Half-resolution particles and their composite
 

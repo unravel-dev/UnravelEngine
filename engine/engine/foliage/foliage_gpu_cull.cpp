@@ -109,7 +109,6 @@ foliage_gpu_culler::buffers::~buffers()
     destroy_handle(records);
     destroy_handle(args);
     destroy_handle(hidden);
-    destroy_handle(drawn);
 }
 
 void foliage_gpu_culler::programs::cache_uniforms()
@@ -166,7 +165,6 @@ auto foliage_gpu_culler::init(rtti::context& ctx) -> bool
         programs_.draw_args_reveal = std::make_unique<gpu_program>(draw_args, "reveal");
     }
     clear_.init(ctx);
-    count_readback_.init(ctx);
     if(!can_cull())
     {
         APPLOG_WARNING("The foliage culling compute programs failed to load, so foliage is culled on the CPU.");
@@ -186,7 +184,6 @@ void foliage_gpu_culler::release()
     programs_.draw_args.reset();
     programs_.draw_args_reveal.reset();
     clear_.release();
-    count_readback_.release();
     is_supported_ = false;
 }
 
@@ -361,14 +358,6 @@ void foliage_gpu_culler::dispatch_draw_args(uint16_t view_id, const buffers& set
     program->end();
 }
 
-void foliage_gpu_culler::dispatch_drawn_count(uint16_t view_id, const buffers& set)
-{
-    if(bgfx::isValid(set.drawn) && count_readback_.begin())
-    {
-        count_readback_.copy(view_id, set.counters, set.layout.get_drawn_counter(), set.drawn);
-    }
-}
-
 auto foliage_gpu_culler::dispatch(uint16_t view_id,
                                   const foliage_view_draw& draw,
                                   const foliage_gpu_cull_plan& plan,
@@ -389,15 +378,6 @@ auto foliage_gpu_culler::dispatch(uint16_t view_id,
     clear_.dispatch(view_id, set.counters, 0, set.layout.get_counter_count());
     dispatch_cull(view_id, set, draw, plan, view);
     dispatch_draw_args(view_id, set, 0, 0);
-    if(view.counts_drawn && !bgfx::isValid(set.drawn) && count_readback_.begin())
-    {
-        set.drawn = gpu_count_readback::make_image();
-    }
-    // A count of two passes is read after the second.
-    if(view.counts_drawn && !set.layout.has_second_pass)
-    {
-        dispatch_drawn_count(view_id, set);
-    }
     return &set;
 }
 
@@ -420,10 +400,6 @@ void foliage_gpu_culler::dispatch_revealed(uint16_t view_id,
     gfx::dispatch_indirect(view_id, programs_.cull_revealed->native_handle(), set.args, layout.get_reveal_dispatch(), 1);
     programs_.cull_revealed->end();
     dispatch_draw_args(view_id, set, layout.get_revealed_counter_base(), layout.get_revealed_draw_base());
-    if(view.counts_drawn)
-    {
-        dispatch_drawn_count(view_id, set);
-    }
 }
 
 } // namespace unravel

@@ -198,9 +198,9 @@ public:
      * lights cast no shadows never does. Wishes for the ones the run may use (shadow_programs::request), and releases
      * those no caster used for a while.
      * @param clusters What the run draws its large casters from; null for their levels of detail.
-     * @param counts_clusters shadow_cluster_draws::begin_run counts_drawn.
+     * @param counts Takes what the graphics card counts of those it draws (shadow_cluster_draws::begin_run).
      */
-    void begin_run(const feature_limits& limits, const casting_lights& lights, cluster_store* clusters, bool counts_clusters);
+    void begin_run(const feature_limits& limits, const casting_lights& lights, cluster_store* clusters, gpu_frame_counts* counts);
 
     /// What draws casters from clusters; null while the run draws none.
     auto get_cluster_draws() const -> shadow_cluster_draws*;

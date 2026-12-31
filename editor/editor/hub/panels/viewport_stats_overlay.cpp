@@ -12,9 +12,10 @@
 #include <imgui/imgui.h>
 #include <imgui/imgui_internal.h>
 
+#include <engine/ecs/ecs.h>
 #include <engine/engine.h>
+#include <engine/rendering/ecs/systems/camera_system.h>
 #include <engine/rendering/ecs/systems/particle_system.h>
-#include <engine/rendering/pipeline/passes/gpu_count_readback.h>
 #include <engine/rendering/render_feature_support.h>
 #include <engine/settings/settings.h>
 #include <graphics/eviction.h>
@@ -394,12 +395,17 @@ void draw_row(const stat_row& row)
     ImGui::PopFont();
 }
 
+/// After a count that leaves out what the GPU culls, which it alone counts.
+constexpr const char* GPU_SUFFIX = " + GPU";
+
 struct pair_row
 {
     const char* label{};
     std::uint64_t first{};
     std::uint64_t second{};
     const char* tooltip{};
+    /// Whether the GPU culls more of the first than the CPU counts.
+    bool has_more_on_gpu{};
 };
 
 /// The label and the two right aligned columns of a row width wide at min.
@@ -434,7 +440,7 @@ void draw_pair_row(const pair_row& row)
     draw_pair_cells(min,
                     width,
                     row.label,
-                    fmt::format("{}", row.first),
+                    fmt::format("{}{}", row.first, row.has_more_on_gpu ? GPU_SUFFIX : ""),
                     fmt::format("{}", row.second),
                     ImGui::GetColorU32(ImGuiCol_Text));
 }
@@ -607,6 +613,28 @@ auto draw_switch_row(const char* label, const char* id, bool is_on, const char* 
     return is_pressed;
 }
 
+/// The views of cameras that the panels showed in the last frame. Each one counts by its call in this frame.
+auto count_shown_views() -> int
+{
+    static int frame = -1;
+    static int views = 0;
+    static int last_views = 0;
+    if(frame != ImGui::GetFrameCount())
+    {
+        frame = ImGui::GetFrameCount();
+        last_views = views;
+        views = 0;
+    }
+    ++views;
+    return last_views;
+}
+
+/// Whether the panels show one view alone and no camera renders to a texture beside it.
+auto is_only_view_rendered(int shown_views) -> bool
+{
+    return shown_views <= 1 && collect_ordered_cameras(engine::context().get_cached<ecs>().get_scene(), camera_kind::target).empty();
+}
+
 } // namespace
 
 auto get_scene_draw_counts() -> scene_draw_counts
@@ -617,14 +645,22 @@ auto get_scene_draw_counts() -> scene_draw_counts
     const std::uint32_t ui_primitives = std::min(static_cast<std::uint32_t>(io.MetricsRenderIndices / 3), total_primitives);
     const std::uint32_t total_calls = stats->numDraw;
     const std::uint32_t editor_calls = std::min(static_cast<std::uint32_t>(ImGui::GetDrawCalls()), total_calls);
-    // The device counts no triangles for indirect draws: the GPU counts those of the plants and the clusters it culls.
-    return {total_primitives - ui_primitives + get_gpu_counted_triangles(), total_calls - editor_calls};
+    return {total_primitives - ui_primitives, total_calls - editor_calls};
+}
+
+void update_gpu_counts(const state& overlay_state, rendering::pipeline& pipeline)
+{
+    // Ahead of the test: every view counts, also one that prints nothing.
+    const int shown_views = count_shown_views();
+    if(overlay_state.is_visible && overlay_state.prints_gpu_counts)
+    {
+        pipeline.request_gpu_counts_print(is_only_view_rendered(shown_views) ? get_scene_draw_counts().triangles : 0);
+    }
 }
 
 namespace
 {
-
-void draw_scene_section()
+void draw_scene_section(const rendering::pipeline_stats& pstats, state& overlay_state)
 {
     if(!panel_section::draw_header("##scene", ICON_MDI_CUBE_OUTLINE, "Scene", true).is_open)
     {
@@ -634,10 +670,19 @@ void draw_scene_section()
     const auto counts = get_scene_draw_counts();
 
     draw_row({"Triangles",
-              format_count(counts.triangles),
-              "Triangles rendered for the scene, without the editor UI.\nLODs and culling bring it down. Plants culled on\n"
-              "the GPU count the triangles their cameras draw, which come back a few frames late,\n"
-              "and not those of their shadow maps or motion vectors. GPU particles are not counted."});
+              format_count(counts.triangles) + (pstats.has_gpu_draws() ? GPU_SUFFIX : ""),
+              "Triangles rendered for the scene, without the editor UI. LODs and culling bring it down.\n"
+              "\"+ GPU\" stands for the clusters and plants that the graphics card culls itself: it alone knows\n"
+              "how many triangles they draw, and GPU Counts shows them. GPU particles are not counted."});
+    if(draw_switch_row("GPU Counts",
+                       "##gpu_counts",
+                       overlay_state.prints_gpu_counts,
+                       "Prints over the view what the graphics card counted of the clusters and plants it culls: how many\n"
+                       "it drew in this frame, and their triangles. Plants count for the camera alone, without their\n"
+                       "shadow maps and motion vectors. Total Triangles shows while a single view renders."))
+    {
+        overlay_state.prints_gpu_counts = !overlay_state.prints_gpu_counts;
+    }
     draw_row({"Draw Calls",
               fmt::format("{}", counts.draw_calls),
               "Draw commands sent to the GPU for the scene, without the editor UI.\n"
@@ -799,6 +844,20 @@ void draw_culling_section(const rendering::pipeline_stats& pstats)
                       "nothing in view, or are past their Max Draw Distance. Each drawn light adds shading cost."});
 }
 
+/// What may need more clusters or triangles than there is room for; empty when nothing does.
+auto describe_over_room(const rendering::pipeline_stats& pstats) -> std::string
+{
+    if(pstats.clusters.is_over_room && pstats.shadow_clusters.is_over_room)
+    {
+        return "View, Shadow Maps";
+    }
+    if(pstats.clusters.is_over_room)
+    {
+        return "View";
+    }
+    return pstats.shadow_clusters.is_over_room ? "Shadow Maps" : "";
+}
+
 void draw_pipeline_section(const rendering::pipeline_stats& pstats)
 {
     if(!panel_section::draw_header("##pipeline", ICON_MDI_PIPE, "Pipeline", false).is_open)
@@ -835,9 +894,10 @@ void draw_pipeline_section(const rendering::pipeline_stats& pstats)
                    pstats.foliage_draws,
                    "Plants of Foliage components drawn, counted once for each submesh drawn and twice\n"
                    "while one dithers between two levels, and the draws they took, shadow maps included:\n"
-                   "one for each type, level and submesh in view. Culled on the GPU, the plants come\n"
-                   "back a few frames late, and a draw is made for every level a plant could reach, so\n"
-                   "some draw nothing."});
+                   "one for each type, level and submesh in view. \"+ GPU\" stands for the plants that the\n"
+                   "graphics card culls, which GPU Counts shows. A draw is then made for every level a\n"
+                   "plant could reach, so some draw nothing.",
+                   pstats.has_gpu_draws(gpu_count_source::plants)});
     draw_row({"Shadow Meshes",
               fmt::format("{}", pstats.drawn_submeshes_for_shadows + pstats.drawn_skinned_submeshes_for_shadows),
               "Submeshes drawn into shadow maps. Cascades and cube faces draw a mesh again, so this can\n"
@@ -1041,18 +1101,17 @@ void draw_clusters_section(rtti::context& ctx, const rendering::pipeline_stats& 
                   "Submeshes drawn from clusters. The others keep their levels of detail: those with few triangles,\n"
                   "skinned and morphed ones, those whose material is translucent or moves its vertices, and models\n"
                   "with a level of detail override, bias or screen sizes of their own."});
-        draw_row({"Clusters",
-                  fmt::format("{} / {}", pstats.clusters.drawn_clusters, pstats.clusters.tested_clusters),
-                  "Clusters drawn, of those the graphics card tested."});
-        draw_row({"Triangles", fmt::format("{}", pstats.clusters.drawn_triangles), "Triangles of the drawn clusters."});
-        if(pstats.shadow_clusters.submeshes > 0)
+        draw_row({"Tested",
+                  fmt::format("{}", pstats.clusters.tested_clusters),
+                  "Clusters the graphics card tested for the view. It draws those that are in view, not hidden and of the\n"
+                  "level of detail their distance needs."});
+        const std::string over_room = describe_over_room(pstats);
+        if(!over_room.empty())
         {
-            draw_row({"Shadow Clusters",
-                      fmt::format("{} / {}", pstats.shadow_clusters.drawn_clusters, pstats.shadow_clusters.tested_clusters),
-                      "Clusters drawn into the shadow maps rendered this frame, of those the graphics card tested."});
-            draw_row({"Shadow Triangles",
-                      fmt::format("{}", pstats.shadow_clusters.drawn_triangles),
-                      "Triangles of the clusters drawn into the shadow maps rendered this frame."});
+            draw_row({"Over Room",
+                      over_room,
+                      "What may need more clusters or triangles than there is room for. The graphics card then draws it\n"
+                      "from coarser clusters where it has to. GPU Counts shows by how much the error was raised."});
         }
         if(pstats.clusters.opening_meshes > 0)
         {
@@ -1060,19 +1119,6 @@ void draw_clusters_section(rtti::context& ctx, const rendering::pipeline_stats& 
                       fmt::format("{}", pstats.clusters.opening_meshes),
                       "Meshes whose clusters are being read or built. They keep their levels of detail until\n"
                       "they are there."});
-        }
-        if(const float coarsening = (std::max)(pstats.clusters.coarsening, pstats.shadow_clusters.coarsening); coarsening > 1.0f)
-        {
-            draw_row({"Error Raised",
-                      fmt::format("{:.1f}x", coarsening),
-                      "How many times larger than usual the allowed error of the clusters is, in the view or a shadow map.\n"
-                      "It rises when a picture needs more triangles than there is room for."});
-        }
-        if(const uint32_t lost_triangles = pstats.clusters.lost_triangles + pstats.shadow_clusters.lost_triangles; lost_triangles > 0)
-        {
-            draw_row({"Lost Triangles",
-                      fmt::format("{}", lost_triangles),
-                      "Triangles the view or a shadow map had no room for: the meshes they belong to are missing from it."});
         }
     }
 }
@@ -1094,7 +1140,7 @@ void draw_content(rtti::context& ctx, const rendering::pipeline_stats& pstats, s
     draw_frame_rate();
     draw_frame_graph(overlay_state);
     draw_timing_tiles();
-    draw_scene_section();
+    draw_scene_section(pstats, overlay_state);
     draw_culling_section(pstats);
     draw_memory_section();
     draw_pipeline_section(pstats);

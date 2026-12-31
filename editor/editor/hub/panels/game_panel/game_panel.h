@@ -12,6 +12,8 @@
 #include "../view_render_scale.h"
 #include "../visualization_menu.h"
 
+#include <functional>
+
 namespace unravel
 {
 class imgui_panels;
@@ -46,6 +48,8 @@ public:
      * @return The screen, null while no camera draws to it.
      */
     auto get_output() const -> gfx::frame_buffer::ptr;
+    /// Calls @p visitor with the pipeline of every game camera that renders: also those the panel does not show.
+    static void for_each_rendered_pipeline(rtti::context& ctx, const std::function<void(rendering::pipeline&)>& visitor);
     /// What every game camera that rendered this frame drew, together: also those the panel does not show,
     /// since each costs frame time.
     static auto get_rendered_pipeline_stats(rtti::context& ctx) -> rendering::pipeline_stats;

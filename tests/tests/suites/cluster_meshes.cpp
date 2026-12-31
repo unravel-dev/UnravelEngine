@@ -29,6 +29,7 @@
 #include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/mesh_triangles.h>
+#include <engine/rendering/pipeline/passes/gpu_frame_counts.h>
 #include <engine/rendering/pipeline/passes/pass_helpers.h>
 
 #include <math/matrix_scale.hpp>
@@ -839,18 +840,30 @@ void test_shader_constants_match()
                             {"CLUSTER_RECORD_ROWS", cluster_record_rows},
                             {"CLUSTER_INSTANCE_ROWS", cluster_instance_rows},
                             {"CLUSTER_COUNTER_CLUSTERS", cluster_counter_clusters},
-                            {"CLUSTER_COUNTER_TRIANGLES", 1u},
+                            {"CLUSTER_COUNTER_TRIANGLES", cluster_counter_triangles},
                             {"CLUSTER_COARSENING_STEPS", cluster_coarsening_steps},
                             {"CLUSTER_COUNTER_COARSENING", cluster_counter_coarsening},
                             {"CLUSTER_COUNTER_STEPS", cluster_counter_steps},
                             {"CLUSTER_COUNTER_HIDDEN", cluster_counter_hidden},
                             {"CLUSTER_COUNTER_FIRST_REVEALED", cluster_counter_first_revealed},
+                            {"CLUSTER_COUNTER_LOST", cluster_counter_lost},
                             {"CLUSTER_COUNTER_DRAWS", cluster_counter_draws},
                             {"CLUSTER_NO_ROOM", UINT32_MAX},
                             {"CLUSTER_DISPATCH_INDICES", cluster_dispatch_indices},
                             {"CLUSTER_DISPATCH_REVEALED", cluster_dispatch_revealed},
                             {"CLUSTER_DISPATCH_REVEALED_INDICES", cluster_dispatch_revealed_indices},
                             {"CLUSTER_ROW_GROUPS", MAX_DISPATCH_GROUPS_PER_AXIS}});
+    check_shader_constants(std::string(GI_TESTS_SHADER_DIR) + "/gpu_counts/gpu_counts.sh",
+                           "GPU_COUNT",
+                           {{"GPU_COUNT_SOURCE_CLUSTERS", uint32_t(gpu_count_source::clusters)},
+                            {"GPU_COUNT_SOURCE_SHADOW_CLUSTERS", uint32_t(gpu_count_source::shadow_clusters)},
+                            {"GPU_COUNT_SOURCE_PLANTS", uint32_t(gpu_count_source::plants)},
+                            {"GPU_COUNT_SOURCES", uint32_t(gpu_count_source::count)},
+                            {"GPU_COUNT_DRAWN", gpu_count_drawn},
+                            {"GPU_COUNT_TRIANGLES", gpu_count_triangles},
+                            {"GPU_COUNT_LOST", gpu_count_lost},
+                            {"GPU_COUNT_ERROR", gpu_count_error},
+                            {"GPU_COUNT_WORDS", gpu_count_words}});
 }
 
 void run_cluster_meshes_suite(rtti::context& ctx)

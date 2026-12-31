@@ -192,7 +192,7 @@ auto shadow_resources::get_casters() -> gathered_casters&
     return casters_;
 }
 
-void shadow_resources::begin_run(const feature_limits& limits, const casting_lights& lights, cluster_store* clusters, bool counts_clusters)
+void shadow_resources::begin_run(const feature_limits& limits, const casting_lights& lights, cluster_store* clusters, gpu_frame_counts* counts)
 {
     // What the last light left holds on to its meshes.
     casters_.clear();
@@ -202,7 +202,7 @@ void shadow_resources::begin_run(const feature_limits& limits, const casting_lig
     }
     if(cluster_draws_)
     {
-        cluster_draws_->begin_run(clusters, counts_clusters);
+        cluster_draws_->begin_run(clusters, counts);
     }
     if(!programs_ && !lights.has_any)
     {

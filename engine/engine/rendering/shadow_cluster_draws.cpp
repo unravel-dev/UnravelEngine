@@ -3,8 +3,6 @@
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/model_render_records.h>
 
-#include <graphics/render_pass.h>
-
 namespace unravel
 {
 namespace shadow
@@ -13,11 +11,11 @@ namespace shadow
 shadow_cluster_draws::shadow_cluster_draws(rtti::context& ctx)
 {
     writer_.init(ctx, false);
-    counts_.init(ctx);
 }
 
-void shadow_cluster_draws::begin_run(cluster_store* store, bool counts_drawn)
+void shadow_cluster_draws::begin_run(cluster_store* store, gpu_frame_counts* counts)
 {
+    counts_ = counts;
     store_ = store != nullptr && writer_.begin() ? store : nullptr;
     if(store_ == nullptr)
     {
@@ -25,8 +23,6 @@ void shadow_cluster_draws::begin_run(cluster_store* store, bool counts_drawn)
     }
     store_->update();
     stats_ = {};
-    counts_drawn_ = counts_drawn;
-    counts_.begin_run(counts_drawn);
 }
 
 auto shadow_cluster_draws::get_content_key() const -> uint64_t
@@ -65,29 +61,18 @@ auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
                });
     stats_.submeshes += uint32_t(list_.get_draws().size());
     stats_.tested_clusters += list_.get_cluster_count();
+    stats_.is_over_room |= list_.get_most_coarsening() > 1.0f;
     if(list_.get_chunks().empty())
     {
         return nullptr;
     }
     // The maps draw one after another, so all of them share the buffers of the first phase, which the G-buffer writes later.
     const auto& buffers = writer_.dispatch(view, list_, *store_, 0);
-    counts_.copy(view, buffers);
+    if(counts_ != nullptr)
+    {
+        add_cluster_counts(*counts_, view, gpu_count_source::shadow_clusters, buffers, list_);
+    }
     return &buffers;
-}
-
-auto shadow_cluster_draws::count_run() -> const cluster_stats&
-{
-    if(counts_drawn_)
-    {
-        // Every run makes it while the counts show, so the passes after it keep their places in the frame.
-        const gfx::render_pass read_pass("Shadowmap Cluster Counts");
-        counts_.read(read_pass.id);
-    }
-    if(stats_.submeshes > 0)
-    {
-        stats_.add(counts_.get_last());
-    }
-    return stats_;
 }
 
 } // namespace shadow

@@ -49,6 +49,14 @@ bool readTexture(bgfx::ViewId viewId,
                  ReadbackFn _onLanded,
                  bgfx::TextureFormat::Enum _format = bgfx::TextureFormat::RGBA8);
 
+/// Receives the bytes of a buffer read back, as ReadbackFn does pixels.
+using BufferReadbackFn = std::function<void(std::vector<uint8_t>&& _bytes)>;
+
+/// Reads the first @p _size bytes of @p _buffer, one made with a BGFX_BUFFER_COMPUTE_* flag, back to the CPU as they are once
+/// every view of the frame has run; gfx::frame() hands them to @p _onLanded once they are there. Returns false when nothing
+/// could be read.
+bool readBuffer(bgfx::BufferHandle _buffer, uint32_t _size, BufferReadbackFn _onLanded);
+
 /// Saves the first color attachment of @p fbo (non-MSAA RGBA8, @p width x @p height) as a PNG at
 /// @p _filePath through readTexture: gfx::frame() writes the file once the readback has landed.
 /// Returns false when the copy could not be issued. Window framebuffers have no attachment; use

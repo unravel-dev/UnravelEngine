@@ -61,8 +61,8 @@ GPU cull (`foliage_gpu_cull.h`, `foliage/foliage_cull.sh`; `render_feature::gpu_
 - A dispatch that cannot run leaves that view to the CPU path, which devices without indirect draws always take.
   `--gfx-disable draw_indirect` forces it for A/B checks: with occlusion off too, both draw the same plants up to float
   rounding at a boundary.
-- The drawn count is read back only while a statistics view asks (`pipeline_stats::request_view_counts`): a readback
-  makes the GPU wait.
+- The CPU never learns how many plants were drawn: `gpu_frame_counts` takes the cull's counters on the GPU while the view
+  prints them, or while MCP `stats_get` asks for them (`pipeline::request_gpu_counts`).
 
 Occlusion (`foliage/cs_foliage_occlusion.eshader`; `render_feature::foliage_occlusion`), in a camera run's GPU cull, is the
 one clusters use too: two passes against the farthest-depth pyramid, [occlusion-culling.md](occlusion-culling.md). Of the plants

@@ -70,6 +70,12 @@ constexpr auto compute_group_count(std::uint32_t items, std::uint32_t group_size
     return (items + group_size - 1u) / group_size;
 }
 
+/// The low and the high 16 bits of @p value, for a uniform: a float holds each half exactly, but not every whole number.
+inline auto split_halves(std::uint32_t value) -> math::vec2
+{
+    return {float(value & 0xFFFFu), float(value >> 16u)};
+}
+
 /// The most groups one axis of a dispatch holds (the D3D11 and GL minimum): more fold into rows.
 constexpr std::uint32_t MAX_DISPATCH_GROUPS_PER_AXIS = 65535;
 

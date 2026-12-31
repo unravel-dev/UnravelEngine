@@ -77,7 +77,7 @@ void buffer_clear::dispatch(uint16_t view_id, bgfx::DynamicIndexBufferHandle buf
     bgfx::setBuffer(CLEAR_BUFFER_STAGE, buffer, bgfx::Access::Write);
     // u_clear_uints: the range's first uint and its length, each in 16-bit halves a float holds exactly; the shader
     // skips the threads past the range's end.
-    const math::vec4 range(float(first & 0xFFFFu), float(first >> 16u), float(count & 0xFFFFu), float(count >> 16u));
+    const math::vec4 range(split_halves(first), split_halves(count));
     gfx::set_uniform(program_.u_clear_uints, range);
     // Folded into rows past one axis's groups: a large range (the far canopy's sums) needs more than 65535.
     dispatch_folded_groups(view_id, program_.program->native_handle(), compute_group_count(count, CLEAR_GROUP_SIZE));

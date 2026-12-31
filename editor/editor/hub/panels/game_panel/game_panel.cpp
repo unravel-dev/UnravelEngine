@@ -171,9 +171,8 @@ auto has_output_image(const camera_component& camera_comp) -> bool
 }
 } // namespace
 
-auto game_panel::get_rendered_pipeline_stats(rtti::context& ctx) -> rendering::pipeline_stats
+void game_panel::for_each_rendered_pipeline(rtti::context& ctx, const std::function<void(rendering::pipeline&)>& visitor)
 {
-    rendering::pipeline_stats pstats;
     // The cameras the game renders: those with a Target, then those that draw to the screen. A screen camera that a
     // camera drawn after it hides renders nothing and keeps the stats of its last render.
     auto& scn = ctx.get_cached<ecs>().get_scene();
@@ -190,9 +189,19 @@ auto game_panel::get_rendered_pipeline_stats(rtti::context& ctx) -> rendering::p
         const auto& camera_comp = camera.get<camera_component>();
         if(has_output_image(camera_comp))
         {
-            pstats.add_stats(camera_comp.get_pipeline_data().get_pipeline()->get_stats());
+            visitor(*camera_comp.get_pipeline_data().get_pipeline());
         }
     }
+}
+
+auto game_panel::get_rendered_pipeline_stats(rtti::context& ctx) -> rendering::pipeline_stats
+{
+    rendering::pipeline_stats pstats;
+    for_each_rendered_pipeline(ctx,
+                               [&](rendering::pipeline& pipeline)
+                               {
+                                   pstats.add_stats(pipeline.get_stats());
+                               });
     return pstats;
 }
 
@@ -494,6 +503,7 @@ void game_panel::apply_camera_visualizations(rtti::context& ctx,
                                              : camera_comp.get_camera().get_viewport_size();
                 pipeline->set_gi_visualize_settings(
                     visualization_menu::make_gi_visualize(visualization_menu_state_, min, max, render_size));
+                viewport_stats_overlay::update_gpu_counts(stats_overlay_state_, *pipeline);
                 visualization_menu::draw_view_labels(visualize_passes_,
                                                      visualization_menu_state_,
                                                      pipeline->get_debug_view_labels(),

@@ -15,19 +15,21 @@
 /// The error allowances that cs_cluster_coarsen.eshader picks from (ClusterCoarsening).
 #define CLUSTER_COARSENING_STEPS 16
 
-/// The words of the counters. The clusters drawn, and their triangles.
+/// The words of the counters, the first four in the order of GPU_COUNT_* (gpu_counts/gpu_counts.sh). The clusters drawn, their
+/// triangles, and those of them whose draws found no room in the index buffer, so nothing draws them.
 #define CLUSTER_COUNTER_CLUSTERS 0
 #define CLUSTER_COUNTER_TRIANGLES 1
-/// How many times larger than the view's the error allowance is, a float; only written where it may be larger.
-#define CLUSTER_COUNTER_COARSENING 2
+#define CLUSTER_COUNTER_LOST 2
+/// How many times larger than the view's the error allowance is, a float; 0 where it can not be larger.
+#define CLUSTER_COUNTER_COARSENING 3
 /// The clusters and the triangles that each allowance adds to those of the one before, two words each.
-#define CLUSTER_COUNTER_STEPS 3
+#define CLUSTER_COUNTER_STEPS 4
 /// The clusters the first of two passes put aside, and those it drew, from which on lie the second's.
-#define CLUSTER_COUNTER_HIDDEN 35
-#define CLUSTER_COUNTER_FIRST_REVEALED 36
+#define CLUSTER_COUNTER_HIDDEN 36
+#define CLUSTER_COUNTER_FIRST_REVEALED 37
 /// A word a draw, those of the second pass after the first's: its triangles, until cs_cluster_draw_args.eshader puts there where
 /// they start in the index buffer, counted in triangles, or CLUSTER_NO_ROOM.
-#define CLUSTER_COUNTER_DRAWS 37
+#define CLUSTER_COUNTER_DRAWS 38
 #define CLUSTER_NO_ROOM 4294967295u
 
 /// The indirect dispatches: of the indices of a pass, and of the cull of the second.
