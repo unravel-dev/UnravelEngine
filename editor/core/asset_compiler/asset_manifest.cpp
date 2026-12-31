@@ -60,7 +60,7 @@ void asset_manifest::compute_source_fingerprint(const fs::path& source_key,
             fs::path meta_key = fs::convert_to_protocol(source_key);
             meta_key = fs::replace(meta_key, ex::get_data_directory(), ex::get_meta_directory());
             auto meta_file_path = fs::resolve_protocol(meta_key);
-            meta_file_path += ".meta";
+            meta_file_path += ex::get_meta_format();
             fs::error_code meta_ec;
             if(fs::exists(meta_file_path, meta_ec) && !meta_ec)
             {
@@ -187,7 +187,7 @@ auto resolve_manifest_input_file(const fs::path& key) -> fs::path
 {
     fs::path source_key = fs::convert_to_protocol(key);
     source_key = fs::replace(source_key, ex::get_meta_directory(), ex::get_data_directory());
-    if(source_key.extension() == ".meta")
+    if(source_key.extension() == ex::get_meta_format())
     {
         source_key.replace_extension();
     }

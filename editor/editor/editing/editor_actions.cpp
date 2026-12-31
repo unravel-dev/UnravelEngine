@@ -1267,7 +1267,7 @@ void editor_actions::generate_script_workspace()
     fs::create_directories(workspace_file.parent_path(), err);
 
     auto formats = ex::get_all_formats();
-    formats.emplace_back(std::vector<std::string>{".meta"});
+    formats.emplace_back(std::vector<std::string>{ex::get_meta_format()});
     formats.emplace_back(std::vector<std::string>{".asset"});
     formats.emplace_back(std::vector<std::string>{".manifest"});
     formats.emplace_back(std::vector<std::string>{".temp"});

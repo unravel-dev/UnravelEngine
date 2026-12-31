@@ -90,7 +90,7 @@ auto get_texture_meta_path(const fs::path& absolute) -> fs::path
 {
     fs::path meta_path = fs::convert_to_protocol(absolute);
     meta_path = fs::resolve_protocol(fs::replace(meta_path, ex::get_data_directory(), ex::get_meta_directory()));
-    meta_path += ".meta";
+    meta_path += ex::get_meta_format();
     return meta_path;
 }
 

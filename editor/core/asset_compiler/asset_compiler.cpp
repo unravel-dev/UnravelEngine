@@ -105,7 +105,7 @@ auto resolve_input_file(const fs::path& key) -> fs::path
 {
     fs::path absolute_path = fs::convert_to_protocol(key);
     absolute_path = fs::resolve_protocol(fs::replace(absolute_path, ex::get_meta_directory(), ex::get_data_directory()));
-    if(absolute_path.extension() == ".meta")
+    if(absolute_path.extension() == ex::get_meta_format())
     {
         absolute_path.replace_extension();
     }
@@ -1601,7 +1601,7 @@ void build_submesh_gi_cards(mesh::load_data& data,
 auto read_texture_importer_settings(const fs::path& source_path) -> texture_importer_meta
 {
     asset_meta meta;
-    if(load_from_file(source_path.string() + ".meta", meta) && meta.importer)
+    if(load_from_file(source_path.string() + ex::get_meta_format(), meta) && meta.importer)
     {
         if(auto importer = safe_pointer_cast<texture_importer_meta>(meta.importer))
         {
@@ -2245,7 +2245,7 @@ auto read_texture_importer(const fs::path& key) -> texture_importer_meta
 auto read_audio_importer(const fs::path& key) -> audio_importer_meta
 {
     asset_meta meta;
-    if(load_from_file(resolve_input_file(key).string() + ".meta", meta) && meta.importer)
+    if(load_from_file(resolve_input_file(key).string() + ex::get_meta_format(), meta) && meta.importer)
     {
         if(auto importer = safe_pointer_cast<audio_importer_meta>(meta.importer))
         {
