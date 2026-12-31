@@ -30,7 +30,7 @@ namespace
 
 /// The version of what a mesh's file of clusters holds: a new one whenever build_cluster_mesh builds something else from the
 /// same mesh, so files written before read as missing.
-constexpr uint64_t cluster_file_version = 7;
+constexpr uint64_t cluster_file_version = 8;
 
 /// How much a normal that turns by one unit counts as an error, beside a position that moves.
 constexpr float cluster_normal_weight = 0.5f;
@@ -42,19 +42,17 @@ constexpr float cluster_thinned_error = 0.125f;
 /// The step that the positions of a cluster are kept in, in errors of its own triangles: where those do not show, the step is a
 /// small part of what may.
 constexpr float cluster_step_of_error = 1.0f / 16.0f;
-/// How much smaller or larger an error is taken for when a chunk is tested, so rounding never leaves out a cluster.
-constexpr float cluster_chunk_error_slack = 1.001f;
-/// The same for the radius of what holds several spheres.
-constexpr float cluster_chunk_radius_slack = 1.0001f;
+/// How much larger the radius of what holds several spheres is taken for, so rounding never leaves out a cluster.
+constexpr float cluster_extent_radius_slack = 1.0001f;
 
-/// What a file of clusters starts with. Its submeshes, chunks, groups, clusters and words follow, as they lie in memory.
+/// What a file of clusters starts with. Its submeshes, ranges, chunks, groups, clusters and words follow, as they lie in memory.
 struct cluster_file_start
 {
     uint64_t version = 0;
     uint64_t fingerprint_hash = 0;
     uint64_t content_hash = 0;
     /// The items of each array, in the order of for_each_file_array.
-    std::array<uint64_t, 5> counts{};
+    std::array<uint64_t, 6> counts{};
 };
 
 /// The attributes the simplification reads of a vertex.
@@ -112,7 +110,7 @@ auto merge_spheres(const std::vector<cluster_sphere>& spheres) -> cluster_sphere
                                                               sizeof(cluster_sphere),
                                                               &spheres[0].radius,
                                                               sizeof(cluster_sphere));
-    return {{merged.center[0], merged.center[1], merged.center[2]}, merged.radius * cluster_chunk_radius_slack};
+    return {{merged.center[0], merged.center[1], merged.center[2]}, merged.radius * cluster_extent_radius_slack};
 }
 
 /// What the triangles of @p cluster face.
@@ -238,48 +236,121 @@ void add_cluster_words(const cluster_source& source,
                  out.words);
 }
 
+auto count_triangles(const cluster_mesh& out, const cluster_chunk& chunk) -> uint32_t
+{
+    uint32_t triangles = 0;
+    for(uint32_t i = 0; i < chunk.cluster_count; ++i)
+    {
+        triangles += out.clusters[chunk.first_cluster + i].get_triangle_count();
+    }
+    return triangles;
+}
+
+/// Finds what several clusters have in common.
+class extent_merger
+{
+public:
+    void add(const cluster_mesh& out, const cluster_record& cluster)
+    {
+        const cluster_group_record& own = out.groups[cluster.own_group];
+        const cluster_group_record& coarser = out.groups[cluster.coarser_group];
+        add({cluster.bounds, coarser.bounds, own.error, coarser.error});
+        // Nothing is measured at the group that the clusters at full detail come from.
+        if(own.error > 0.0f)
+        {
+            groups_.push_back(own.bounds);
+        }
+    }
+
+    void add(const cluster_extent& extent)
+    {
+        bounds_.push_back(extent.bounds);
+        groups_.push_back(extent.groups);
+        least_own_error_ = std::min(least_own_error_, extent.least_own_error);
+        most_coarser_error_ = std::max(most_coarser_error_, extent.most_coarser_error);
+    }
+
+    auto get_extent() const -> cluster_extent
+    {
+        return {merge_spheres(bounds_), merge_spheres(groups_), least_own_error_, most_coarser_error_};
+    }
+
+private:
+    std::vector<cluster_sphere> bounds_;
+    std::vector<cluster_sphere> groups_;
+    float least_own_error_ = cluster_endless_error;
+    float most_coarser_error_ = 0.0f;
+};
+
 /// The chunk of @p cluster_count clusters of @p out from @p first_cluster on.
 auto make_chunk(const cluster_mesh& out, uint32_t first_cluster, uint32_t cluster_count) -> cluster_chunk
 {
-    cluster_chunk chunk;
-    chunk.first_cluster = first_cluster;
-    chunk.cluster_count = cluster_count;
-    chunk.least_own_error = cluster_endless_error;
-    std::vector<cluster_sphere> bounds;
-    std::vector<cluster_sphere> groups;
+    extent_merger merger;
     for(uint32_t i = 0; i < cluster_count; ++i)
     {
-        const cluster_record& cluster = out.clusters[first_cluster + i];
-        const cluster_group_record& own_group = out.groups[cluster.own_group];
-        const cluster_group_record& coarser_group = out.groups[cluster.coarser_group];
-        bounds.push_back(cluster.bounds);
-        groups.push_back(coarser_group.bounds);
-        if(own_group.error > 0.0f)
-        {
-            groups.push_back(own_group.bounds);
-        }
-        chunk.triangle_count += cluster.get_triangle_count();
-        chunk.least_own_error = std::min(chunk.least_own_error, own_group.error);
-        chunk.most_coarser_error = std::max(chunk.most_coarser_error, coarser_group.error);
+        merger.add(out, out.clusters[first_cluster + i]);
     }
-    chunk.bounds = merge_spheres(bounds);
-    chunk.groups = merge_spheres(groups);
-    return chunk;
+    return {merger.get_extent(), first_cluster, cluster_count};
 }
 
-/// Cuts the clusters of @p out, which lie level by level, into chunks.
-void add_chunks(cluster_mesh& out)
+/// The range of @p chunk_count chunks of @p out from @p first_chunk on.
+auto make_range(const cluster_mesh& out, uint32_t first_chunk, uint32_t chunk_count) -> cluster_range
 {
-    const auto count = uint32_t(out.clusters.size());
+    cluster_range range;
+    range.first_chunk = first_chunk;
+    range.chunk_count = chunk_count;
+    extent_merger merger;
+    for(uint32_t i = 0; i < chunk_count; ++i)
+    {
+        const cluster_chunk& chunk = out.chunks[first_chunk + i];
+        merger.add(chunk.extent);
+        range.cluster_count += chunk.cluster_count;
+        range.triangle_count += count_triangles(out, chunk);
+    }
+    range.extent = merger.get_extent();
+    return range;
+}
+
+/// Cuts @p count items, of which @p get_level gives the level each is of, into runs of one level, at most @p largest long, and
+/// calls @p add with the first item and the length of each.
+template<typename GetLevel, typename Add>
+void cut_levels(uint32_t count, uint32_t largest, GetLevel&& get_level, Add&& add)
+{
     uint32_t first = 0;
     for(uint32_t next = 1; next <= count; ++next)
     {
-        if(next == count || next - first == cluster_chunk_size || out.clusters[next].get_level() != out.clusters[first].get_level())
+        if(next == count || next - first == largest || get_level(next) != get_level(first))
         {
-            out.chunks.push_back(make_chunk(out, first, next - first));
+            add(first, next - first);
             first = next;
         }
     }
+}
+
+/// Cuts the clusters of @p out, those of one submesh, which lie level by level, into chunks and those into ranges.
+void add_ranges(cluster_mesh& out)
+{
+    const auto get_cluster_level = [&](uint32_t cluster)
+    {
+        return out.clusters[cluster].get_level();
+    };
+    cut_levels(uint32_t(out.clusters.size()),
+               cluster_chunk_size,
+               get_cluster_level,
+               [&](uint32_t first, uint32_t count)
+               {
+                   out.chunks.push_back(make_chunk(out, first, count));
+               });
+    cut_levels(uint32_t(out.chunks.size()),
+               cluster_range_size,
+               [&](uint32_t chunk)
+               {
+                   return get_cluster_level(out.chunks[chunk].first_cluster);
+               },
+               [&](uint32_t first, uint32_t count)
+               {
+                   out.ranges.push_back(make_range(out, first, count));
+               });
 }
 
 auto get_cluster_config() -> clodConfig
@@ -296,6 +367,7 @@ auto get_cluster_config() -> clodConfig
 auto build_submesh_clusters(mesh& source, uint32_t submesh) -> cluster_mesh
 {
     cluster_mesh out;
+    out.submeshes.emplace_back();
     const mesh::submesh* info = source.get_submesh(submesh, 0);
     // One with few triangles draws its levels of detail (takes_clusters).
     if(info == nullptr || info->dense_lods == 0)
@@ -345,17 +417,26 @@ auto build_submesh_clusters(mesh& source, uint32_t submesh) -> cluster_mesh
               });
     raise_thinned_errors(groups, origins);
     set_cluster_groups(groups, origins, out);
-    add_chunks(out);
+    add_ranges(out);
+    out.submeshes.front() = {0, uint32_t(out.ranges.size()), uint32_t(triangles.indices.size() / 3)};
     return out;
 }
 
 /// Adds @p submesh, the clusters of one submesh, to those of its mesh.
 void append_submesh(const cluster_mesh& submesh, cluster_mesh& out)
 {
+    const auto first_range = uint32_t(out.ranges.size());
+    const auto first_chunk = uint32_t(out.chunks.size());
     const auto first_cluster = uint32_t(out.clusters.size());
     const auto first_group = uint32_t(out.groups.size());
     const auto first_word = uint32_t(out.words.size());
-    out.submeshes.push_back({uint32_t(out.chunks.size()), uint32_t(submesh.chunks.size())});
+    clustered_submesh& own = out.submeshes.emplace_back(submesh.submeshes.front());
+    own.first_range = first_range;
+    for(cluster_range range : submesh.ranges)
+    {
+        range.first_chunk += first_chunk;
+        out.ranges.push_back(range);
+    }
     for(cluster_chunk chunk : submesh.chunks)
     {
         chunk.first_cluster += first_cluster;
@@ -375,6 +456,7 @@ template<typename Clusters, typename Visit>
 void for_each_file_array(Clusters& clusters, Visit&& visit)
 {
     visit(clusters.submeshes);
+    visit(clusters.ranges);
     visit(clusters.chunks);
     visit(clusters.groups);
     visit(clusters.clusters);
@@ -420,16 +502,19 @@ auto is_cluster_drawn(const cluster_view& view,
            view.sees(placement.get_center(cluster.bounds), cluster.bounds.radius * placement.scale);
 }
 
-auto may_draw_chunk(const cluster_view& view, const cluster_placement& placement, const cluster_chunk& chunk, float most_coarsening)
-    -> bool
+auto get_least_coarsening(const cluster_view& view, const cluster_placement& placement, const cluster_extent& extent) -> float
 {
-    // No group of the chunk is nearer than the near side of what holds them, or farther than its far side.
-    const float distance = view.get_distance(placement.get_center(chunk.groups));
-    const float radius = chunk.groups.radius * placement.scale;
-    const float most_error = chunk.most_coarser_error * placement.scale * cluster_chunk_error_slack;
-    const float least_error = chunk.least_own_error * placement.scale / (cluster_chunk_error_slack * most_coarsening);
-    return view.shows_error_at(distance - radius, most_error) && !view.shows_error_at(distance + radius, least_error) &&
-           view.sees(placement.get_center(chunk.bounds), chunk.bounds.radius * placement.scale);
+    // No group of the clusters is nearer than the near side of what holds them, or farther than its far side.
+    const float distance = view.get_distance(placement.get_center(extent.groups));
+    const float radius = extent.groups.radius * placement.scale;
+    const float most_error = extent.most_coarser_error * placement.scale * cluster_extent_error_slack;
+    const float least_error = extent.least_own_error * placement.scale / cluster_extent_error_slack;
+    if(view.get_times_allowed(distance - radius, most_error) <= 1.0f ||
+       !view.sees(placement.get_center(extent.bounds), extent.bounds.radius * placement.scale))
+    {
+        return cluster_endless_error;
+    }
+    return view.get_times_allowed(distance + radius, least_error);
 }
 
 auto get_cluster_mesh_file(const std::string& compiled_mesh_path) -> std::string

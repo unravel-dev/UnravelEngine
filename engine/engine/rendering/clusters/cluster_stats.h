@@ -11,8 +11,8 @@ struct cluster_stats
 {
     /// The submeshes drawn from clusters, a draw each.
     uint32_t submeshes = 0;
-    /// The clusters the GPU tests with the view's own error allowance.
-    uint32_t tested_clusters = 0;
+    /// The clusters the GPU chooses from with the view's own error allowance: those of the ranges the CPU listed.
+    uint32_t candidate_clusters = 0;
     /// The meshes whose clusters are being read or built.
     uint32_t opening_meshes = 0;
 
@@ -20,7 +20,7 @@ struct cluster_stats
     void add(const cluster_stats& other)
     {
         submeshes += other.submeshes;
-        tested_clusters += other.tested_clusters;
+        candidate_clusters += other.candidate_clusters;
         // Every view shares the store that opens them.
         opening_meshes = (std::max)(opening_meshes, other.opening_meshes);
     }

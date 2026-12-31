@@ -197,7 +197,7 @@ auto cluster_pass::count_run() -> const cluster_stats&
     for(size_t i = 0; i < phase_count_; ++i)
     {
         stats_.submeshes += uint32_t(phases_[i]->list.get_draws().size());
-        stats_.tested_clusters += phases_[i]->list.get_cluster_count();
+        stats_.candidate_clusters += phases_[i]->list.get_cluster_count();
     }
     stats_.opening_meshes = store_->get_opening_meshes();
     return stats_;

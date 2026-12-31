@@ -3,6 +3,8 @@
 #include <engine/rendering/model_render_records.h>
 #include <engine/rendering/skinning_palette_buffer.h>
 
+#include <algorithm>
+
 namespace unravel
 {
 
@@ -24,15 +26,16 @@ auto draws_from_clusters(cluster_store& store, const drawn_model& drawn, const m
                                                        {
                                                            return drawn.get_mesh(draw);
                                                        });
-    return stored != nullptr && !stored->clusters->get_chunks(draw.submesh_index).empty();
+    return stored != nullptr && !stored->clusters->get_ranges(draw.submesh_index).empty();
 }
 
 void cluster_draw_list::clear()
 {
     draws_.clear();
-    chunks_.clear();
-    next_draw_ = 0;
-    view_chunk_count_ = 0;
+    ranges_.clear();
+    coarser_ranges_.clear();
+    view_range_count_ = 0;
+    chunk_count_ = 0;
     most_coarsening_ = 1.0f;
     cluster_count_ = 0;
     triangle_count_ = 0;
@@ -45,6 +48,20 @@ void cluster_draw_list::begin(const cluster_view& view, const cluster_room& room
     room_ = room;
 }
 
+void cluster_draw_list::end()
+{
+    view_range_count_ = uint32_t(ranges_.size());
+    if(cluster_count_ > room_.clusters || triangle_count_ > room_.triangles)
+    {
+        most_coarsening_ = cluster_most_coarsening;
+        ranges_.insert(ranges_.end(), coarser_ranges_.begin(), coarser_ranges_.end());
+    }
+    for(const cluster_range_draw& range : ranges_)
+    {
+        chunk_count_ += range.chunk_count;
+    }
+}
+
 void cluster_draw_list::add(const stored_clusters& mesh,
                             uint32_t submesh,
                             const math::mat4& world,
@@ -52,22 +69,7 @@ void cluster_draw_list::add(const stored_clusters& mesh,
                             cull_type cull)
 {
     const auto placement = cluster_placement::make(world, view_.origin);
-    const uint32_t draw = next_draw_++;
-    const auto list_chunk = [&](const cluster_chunk& chunk)
-    {
-        chunks_.push_back({draw, mesh.first_cluster + chunk.first_cluster, chunk.cluster_count});
-    };
-    if(most_coarsening_ > 1.0f)
-    {
-        for(const cluster_chunk& chunk : mesh.clusters->get_chunks(submesh))
-        {
-            if(may_draw_chunk(view_, placement, chunk, most_coarsening_) && !may_draw_chunk(view_, placement, chunk))
-            {
-                list_chunk(chunk);
-            }
-        }
-        return;
-    }
+    const auto draw = uint32_t(draws_.size());
     cluster_instance& instance = draws_.emplace_back();
     skinning_palette_rows::pack_bone(placement.world, instance.world);
     instance.scale = placement.scale;
@@ -75,15 +77,24 @@ void cluster_draw_list::add(const stored_clusters& mesh,
     instance.culled_winding = get_culled_winding(cull);
     instance.facing = cluster_facing::make(view_, placement.world, cull);
     instance.clip = view_.raster.get_clip_rows(placement.world);
-    for(const cluster_chunk& chunk : mesh.clusters->get_chunks(submesh))
+    uint64_t triangles = 0;
+    for(const cluster_range& range : mesh.clusters->get_ranges(submesh))
     {
-        if(may_draw_chunk(view_, placement, chunk))
+        const cluster_range_draw drawn{draw, mesh.first_chunk + range.first_chunk, range.chunk_count};
+        const float least_coarsening = get_least_coarsening(view_, placement, range.extent);
+        if(least_coarsening <= 1.0f)
         {
-            list_chunk(chunk);
-            cluster_count_ += chunk.cluster_count;
-            triangle_count_ += chunk.triangle_count;
+            ranges_.push_back(drawn);
+            cluster_count_ += range.cluster_count;
+            triangles += range.triangle_count;
+        }
+        else if(least_coarsening <= cluster_most_coarsening)
+        {
+            coarser_ranges_.push_back(drawn);
         }
     }
+    // The ranges of several levels of detail hold the same part of the mesh.
+    triangle_count_ += std::min<uint64_t>(triangles, mesh.clusters->submeshes[submesh].triangle_count);
 }
 
 } // namespace unravel

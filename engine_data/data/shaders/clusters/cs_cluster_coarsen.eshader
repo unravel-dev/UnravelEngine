@@ -40,7 +40,6 @@ void main()
 	}
 	s_cluster_counters[CLUSTER_COUNTER_COARSENING] = floatBitsToUint(ClusterCoarsening(picked));
 	s_cluster_counters[CLUSTER_COUNTER_CLUSTERS] = 0u;
-	s_cluster_counters[CLUSTER_COUNTER_HIDDEN] = 0u;
 	s_cluster_counters[CLUSTER_COUNTER_SHOWN] = 0u;
 	uint draws = uint(u_cluster_pass[0].z);
 	for(uint draw = 0u; draw < draws; ++draw)

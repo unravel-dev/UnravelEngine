@@ -29,7 +29,7 @@ struct culling_view;
  * @brief Draws the large rigid meshes of a camera's G-buffer from clusters (cluster_mesh), which the graphics card culls and
  *        picks the level of detail of one by one, in place of one level of detail a mesh.
  *
- * The CPU batches the draws as it does others and lists the chunks of clusters the view may see. Compute shaders pick the
+ * The CPU batches the draws as it does others and lists the ranges of clusters the view may see. Compute shaders pick the
  * clusters and write their triangles into an index buffer, in terms of the vertices of the mesh's own vertex buffer. So each
  * batch is drawn with the instanced programs and the instance data of any other batch, through indirect draws, one an
  * instance; the velocity pass draws the same.

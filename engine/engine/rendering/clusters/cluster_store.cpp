@@ -30,8 +30,8 @@ constexpr uint32_t most_upload_wait_frames = 300;
 /// The bytes that @p clusters take in the buffers.
 auto get_stored_bytes(const cluster_mesh& clusters) -> uint64_t
 {
-    return clusters.clusters.size() * sizeof(cluster_record) + clusters.groups.size() * sizeof(cluster_group_record) +
-           clusters.words.size() * sizeof(uint32_t);
+    return clusters.clusters.size() * sizeof(cluster_record) + clusters.chunks.size() * sizeof(cluster_chunk) +
+           clusters.groups.size() * sizeof(cluster_group_record) + clusters.words.size() * sizeof(uint32_t);
 }
 
 /// The clusters of @p source, which a game shipped in @p file; none without them.
@@ -58,6 +58,7 @@ cluster_store::~cluster_store()
 void cluster_store::destroy_buffers()
 {
     gpu_resource::destroy_handle(clusters_);
+    gpu_resource::destroy_handle(chunks_);
     gpu_resource::destroy_handle(groups_);
     gpu_resource::destroy_handle(words_);
 }
@@ -171,6 +172,11 @@ void cluster_store::bind_clusters(uint8_t stage) const
     bgfx::setBuffer(stage, clusters_, bgfx::Access::Read);
 }
 
+void cluster_store::bind_chunks(uint8_t stage) const
+{
+    bgfx::setBuffer(stage, chunks_, bgfx::Access::Read);
+}
+
 void cluster_store::bind_groups(uint8_t stage) const
 {
     bgfx::setBuffer(stage, groups_, bgfx::Access::Read);
@@ -233,6 +239,7 @@ void cluster_store::upload_meshes()
     const uint64_t most_bytes = std::min<uint64_t>(gpu_resource::get_max_uint4_buffer_bytes(), std::numeric_limits<uint32_t>::max());
     const uint64_t most_word_bytes = std::min(most_bytes, gpu_resource::get_max_buffer_bytes(sizeof(uint32_t)));
     uint64_t cluster_bytes = 0;
+    uint64_t chunk_bytes = 0;
     uint64_t group_bytes = 0;
     uint64_t word_bytes = 0;
     std::vector<mesh_entry*> held;
@@ -247,16 +254,18 @@ void cluster_store::upload_meshes()
         }
         const cluster_mesh& clusters = *entry.stored.clusters;
         const uint64_t clusters_after = cluster_bytes + clusters.clusters.size() * sizeof(cluster_record);
+        const uint64_t chunks_after = chunk_bytes + clusters.chunks.size() * sizeof(cluster_chunk);
         const uint64_t groups_after = group_bytes + clusters.groups.size() * sizeof(cluster_group_record);
         const uint64_t words_after = word_bytes + clusters.words.size() * sizeof(uint32_t);
         const bool was_uploaded = std::exchange(entry.is_uploaded, false);
-        entry.is_uploaded = !clusters.clusters.empty() && clusters_after <= most_bytes && groups_after <= most_bytes &&
-                            words_after <= most_word_bytes;
+        entry.is_uploaded = !clusters.clusters.empty() && clusters_after <= most_bytes && chunks_after <= most_bytes &&
+                            groups_after <= most_bytes && words_after <= most_word_bytes;
         if(entry.is_uploaded)
         {
             held.push_back(&entry);
             has_added = has_added || !was_uploaded;
             cluster_bytes = clusters_after;
+            chunk_bytes = chunks_after;
             group_bytes = groups_after;
             word_bytes = words_after;
         }
@@ -265,7 +274,7 @@ void cluster_store::upload_meshes()
             ++left_out;
         }
     }
-    uploaded_bytes_ = cluster_bytes + group_bytes + word_bytes;
+    uploaded_bytes_ = cluster_bytes + chunk_bytes + group_bytes + word_bytes;
     unused_bytes_ = 0;
     added_serial_ += has_added ? 1 : 0;
     is_over_capacity_ = left_out > 0;
@@ -281,18 +290,26 @@ void cluster_store::upload_meshes()
     }
     gfx::eviction::reclaim_for(uploaded_bytes_);
     const bgfx::Memory* cluster_memory = bgfx::alloc(uint32_t(cluster_bytes));
+    const bgfx::Memory* chunk_memory = bgfx::alloc(uint32_t(chunk_bytes));
     const bgfx::Memory* group_memory = bgfx::alloc(uint32_t(group_bytes));
     const bgfx::Memory* word_memory = bgfx::alloc(uint32_t(word_bytes));
     auto* clusters = reinterpret_cast<cluster_record*>(cluster_memory->data);
+    auto* chunks = reinterpret_cast<cluster_chunk*>(chunk_memory->data);
     auto* groups = reinterpret_cast<cluster_group_record*>(group_memory->data);
     auto* words = reinterpret_cast<uint32_t*>(word_memory->data);
     uint32_t next_cluster = 0;
+    uint32_t next_chunk = 0;
     uint32_t next_group = 0;
     uint32_t next_word = 0;
     for(mesh_entry* entry : held)
     {
         const cluster_mesh& source = *entry->stored.clusters;
-        entry->stored.first_cluster = next_cluster;
+        entry->stored.first_chunk = next_chunk;
+        for(cluster_chunk chunk : source.chunks)
+        {
+            chunk.first_cluster += next_cluster;
+            chunks[next_chunk++] = chunk;
+        }
         for(cluster_record cluster : source.clusters)
         {
             move_cluster(cluster, next_group, next_word);
@@ -304,6 +321,7 @@ void cluster_store::upload_meshes()
         next_word += uint32_t(source.words.size());
     }
     clusters_ = gpu_resource::make_uint4_buffer(cluster_memory);
+    chunks_ = gpu_resource::make_uint4_buffer(chunk_memory);
     groups_ = gpu_resource::make_uint4_buffer(group_memory);
     words_ = bgfx::createIndexBuffer(word_memory, BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_INDEX32);
     gfx::eviction::note_pending_allocation(uploaded_bytes_);

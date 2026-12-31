@@ -49,13 +49,6 @@ ClusterPacked ClusterOpen(uint _cluster)
 	return opened;
 }
 
-/// The low @p _width bits of @p _bits.
-uint ClusterLowBits(uint _bits, uint _width)
-{
-	// A shift by all the bits of a word is not defined.
-	return _width < 32u ? _bits & ((1u << (_width & 31u)) - 1u) : _bits;
-}
-
 /// The @p _width bits from bit @p _bit after the start of word @p _word on.
 uint ClusterReadBits(uint _word, uint _bit, uint _width)
 {

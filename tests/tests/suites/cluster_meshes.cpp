@@ -449,9 +449,9 @@ auto make_random_placement(std::mt19937& random, float most_scale_power) -> math
     return world;
 }
 
-void test_chunks_leave_out_nothing_drawn()
+void test_extents_leave_out_nothing_drawn()
 {
-    std::printf("test_chunks_leave_out_nothing_drawn\n");
+    std::printf("test_extents_leave_out_nothing_drawn\n");
     mesh source;
     load_rock(120, 200, source);
     const cluster_mesh clusters = build_cluster_mesh(source);
@@ -474,26 +474,40 @@ void test_chunks_leave_out_nothing_drawn()
         {
             view.planes[plane] = math::vec4(math::normalize(make_random_vector(random) + math::vec3(0.001f)), 5.0f * unit(random));
         }
+        // What a larger allowance draws is kept by a view that may take one.
+        cluster_view raised = view;
+        raised.error_scale /= std::pow(cluster_most_coarsening, float(i % 10) / 9.0f);
+        std::vector<bool> are_drawn;
+        std::vector<bool> are_drawn_raised;
+        for(const cluster_record& cluster : clusters.clusters)
+        {
+            are_drawn.push_back(is_cluster_drawn(view, placement, clusters, cluster));
+            are_drawn_raised.push_back(is_cluster_drawn(raised, placement, clusters, cluster));
+        }
+        const auto test_extent = [&](const cluster_extent& extent, uint32_t first_cluster, uint32_t cluster_count)
+        {
+            const auto has_any = [&](const std::vector<bool>& drawn)
+            {
+                return std::find(drawn.begin() + first_cluster, drawn.begin() + first_cluster + cluster_count, true) !=
+                       drawn.begin() + first_cluster + cluster_count;
+            };
+            const float least_coarsening = get_least_coarsening(view, placement, extent);
+            const bool is_kept = least_coarsening <= 1.0f;
+            lost += has_any(are_drawn) && !is_kept ? 1u : 0u;
+            lost += has_any(are_drawn_raised) && least_coarsening > cluster_most_coarsening ? 1u : 0u;
+            left_out += is_kept ? 0u : 1u;
+        };
         for(const cluster_chunk& chunk : clusters.chunks)
         {
-            const bool is_drawn = std::any_of(clusters.clusters.begin() + chunk.first_cluster,
-                                              clusters.clusters.begin() + chunk.first_cluster + chunk.cluster_count,
-                                              [&](const cluster_record& cluster) { return is_cluster_drawn(view, placement, clusters, cluster); });
-            const bool is_kept = may_draw_chunk(view, placement, chunk);
-            lost += is_drawn && !is_kept ? 1u : 0u;
-            // What a larger allowance draws is kept by a view that may take one.
-            cluster_view raised = view;
-            raised.error_scale /= std::pow(cluster_most_coarsening, float(i % 10) / 9.0f);
-            const bool is_drawn_raised =
-                std::any_of(clusters.clusters.begin() + chunk.first_cluster,
-                            clusters.clusters.begin() + chunk.first_cluster + chunk.cluster_count,
-                            [&](const cluster_record& cluster) { return is_cluster_drawn(raised, placement, clusters, cluster); });
-            lost += is_drawn_raised && !may_draw_chunk(view, placement, chunk, cluster_most_coarsening) ? 1u : 0u;
-            left_out += is_kept ? 0u : 1u;
+            test_extent(chunk.extent, chunk.first_cluster, chunk.cluster_count);
+        }
+        for(const cluster_range& range : clusters.ranges)
+        {
+            test_extent(range.extent, clusters.chunks[range.first_chunk].first_cluster, range.cluster_count);
         }
     }
-    check_eq(lost, 0u, "chunks with a drawn cluster are left out");
-    check(left_out > 0, "some chunks are left out");
+    check_eq(lost, 0u, "chunks or ranges with a drawn cluster are left out");
+    check(left_out > 0, "some are left out");
     check_eq(outside_scale, 0u, "a placement stretches a direction by more than its scale");
 }
 
@@ -552,7 +566,7 @@ void test_a_view_lists_what_it_may_draw()
     load_rock(120, 200, source);
     stored_clusters stored;
     stored.clusters = std::make_shared<const cluster_mesh>(build_cluster_mesh(source));
-    stored.first_cluster = 1000;
+    stored.first_chunk = 1000;
     const cluster_mesh& clusters = *stored.clusters;
     const math::vec3 origin(50.0f, 0.0f, 0.0f);
     cluster_view view = make_open_view({0.0f, 0.0f, 4.0f}, 500.0f);
@@ -572,29 +586,29 @@ void test_a_view_lists_what_it_may_draw()
     uint32_t cluster_count = 0;
     uint64_t triangle_count = 0;
     std::array<uint64_t, 3> listed{};
-    bool are_chunks = true;
-    for(const cluster_chunk_draw& drawn : list.get_chunks())
+    uint32_t chunk_count = 0;
+    for(const cluster_range_draw& drawn : list.get_ranges())
     {
-        const auto chunk = std::find_if(clusters.chunks.begin(),
-                                        clusters.chunks.end(),
-                                        [&](const cluster_chunk& candidate)
+        const auto range = std::find_if(clusters.ranges.begin(),
+                                        clusters.ranges.end(),
+                                        [&](const cluster_range& candidate)
                                         {
-                                            return candidate.first_cluster + stored.first_cluster == drawn.first_cluster;
+                                            return candidate.first_chunk + stored.first_chunk == drawn.first_chunk;
                                         });
-        require(chunk != clusters.chunks.end() && drawn.draw < 3, "a listed chunk is one of the mesh's, of a listed draw");
-        uint32_t triangles = 0;
-        for(uint32_t i = 0; i < chunk->cluster_count; ++i)
-        {
-            triangles += clusters.clusters[chunk->first_cluster + i].get_triangle_count();
-        }
-        are_chunks = are_chunks && drawn.cluster_count == chunk->cluster_count && chunk->triangle_count == triangles;
-        cluster_count += chunk->cluster_count;
-        triangle_count += triangles;
-        listed[drawn.draw] += triangles;
+        require(range != clusters.ranges.end() && drawn.draw < 3 && drawn.chunk_count == range->chunk_count,
+                "a listed range is one of the mesh's, of a listed draw");
+        cluster_count += range->cluster_count;
+        chunk_count += range->chunk_count;
+        listed[drawn.draw] += range->triangle_count;
     }
-    check(are_chunks, "a chunk knows its clusters and their triangles");
-    check_eq(list.get_cluster_count(), cluster_count, "the list counts the clusters of its chunks");
-    check(list.get_triangle_count() == triangle_count, "and their triangles");
+    for(uint64_t& triangles : listed)
+    {
+        triangles = std::min<uint64_t>(triangles, clusters.submeshes[0].triangle_count);
+        triangle_count += triangles;
+    }
+    check_eq(list.get_cluster_count(), cluster_count, "the list counts the clusters of its ranges");
+    check_eq(list.get_chunk_count(), chunk_count, "their chunks");
+    check(list.get_triangle_count() == triangle_count, "and the most triangles a draw shows of them");
     for(uint32_t i = 0; i < 3; ++i)
     {
         cluster_view moved = view;
@@ -606,7 +620,7 @@ void test_a_view_lists_what_it_may_draw()
         check(drawn > 0 && drawn <= listed[i], "a draw has room for what is drawn of it");
     }
     list.clear();
-    check(list.get_draws().empty() && list.get_chunks().empty() && list.get_cluster_count() == 0 && list.get_triangle_count() == 0,
+    check(list.get_draws().empty() && list.get_ranges().empty() && list.get_cluster_count() == 0 && list.get_triangle_count() == 0,
           "a cleared list is empty");
 }
 
@@ -619,30 +633,31 @@ void test_a_list_too_large_takes_coarser_clusters()
     stored.clusters = std::make_shared<const cluster_mesh>(build_cluster_mesh(source));
     const cluster_view view = make_open_view({0.0f, 0.0f, 4.0f}, 5000.0f);
     cluster_draw_list list;
-    uint32_t calls = 0;
     const auto add = [&]()
     {
-        ++calls;
         list.add(stored, 0, math::mat4(1.0f), 0, cull_type::none);
     };
     list.fill(view, {UINT32_MAX, UINT32_MAX}, add);
     const uint32_t clusters = list.get_cluster_count();
     const uint64_t triangles = list.get_triangle_count();
-    check(calls == 1 && list.get_most_coarsening() == 1.0f && clusters > 0, "a list with room is made once");
+    check(list.get_most_coarsening() == 1.0f && clusters > 0, "a list with room keeps the error allowance");
     list.fill(view, {clusters, uint32_t(triangles)}, add);
-    check(calls == 2 && list.get_most_coarsening() == 1.0f, "one that just fits too");
+    check(list.get_most_coarsening() == 1.0f, "so does one that just fits");
     list.fill(view, {clusters, uint32_t(triangles) - 1}, add);
-    check(calls == 4 && list.get_most_coarsening() > 1.0f, "one with too many triangles may take a larger error");
+    check(list.get_most_coarsening() > 1.0f, "one with too many triangles may take a larger error");
     check(list.get_draws().size() == 1 && list.get_cluster_count() == clusters, "it lists each draw once, and counts what the view may see");
-    const auto chunks = list.get_chunks();
+    const auto ranges = list.get_ranges();
     std::set<uint32_t> listed;
-    for(const cluster_chunk_draw& chunk : chunks)
+    uint32_t chunk_count = 0;
+    for(const cluster_range_draw& range : ranges)
     {
-        listed.insert(chunk.first_cluster);
+        listed.insert(range.first_chunk);
+        chunk_count += range.chunk_count;
     }
-    check(list.get_view_chunk_count() < chunks.size() && listed.size() == chunks.size(), "the chunks of larger errors follow, each listed once");
+    check(list.get_view_range_count() < ranges.size() && listed.size() == ranges.size(), "the ranges of larger errors follow, each listed once");
+    check_eq(list.get_chunk_count(), chunk_count, "their chunks count too");
     list.fill(view, {clusters - 1, UINT32_MAX}, add);
-    check(calls == 6 && list.get_most_coarsening() > 1.0f, "so may one with too many clusters");
+    check(list.get_most_coarsening() > 1.0f, "so may one with too many clusters");
     list.fill(view, {UINT32_MAX, UINT32_MAX}, add);
     check(list.get_most_coarsening() == 1.0f && list.get_cluster_count() == clusters, "the next list starts anew");
 }
@@ -925,26 +940,42 @@ void test_submeshes_stay_apart()
     require(source.load_mesh(std::move(data), false), "the rock of four submeshes loads");
     const cluster_mesh clusters = build_cluster_mesh(source);
     require(clusters.submeshes.size() == 4, "every submesh keeps its place");
-    check(clusters.get_chunks(1).empty(), "a skinned submesh has no clusters");
-    check(clusters.get_chunks(3).empty(), "nor has one with few triangles, which never draws from them");
+    check(clusters.get_ranges(1).empty(), "a skinned submesh has no clusters");
+    check(clusters.get_ranges(3).empty(), "nor has one with few triangles, which never draws from them");
     uint32_t next_cluster = 0;
+    uint32_t next_chunk = 0;
     bool are_in_order = true;
+    bool are_counted = true;
     for(const auto& [submesh, triangles] : {std::pair<uint32_t, uint32_t>{0u, part}, std::pair<uint32_t, uint32_t>{2u, rest}})
     {
         uint32_t finest = 0;
-        for(const cluster_chunk& chunk : clusters.get_chunks(submesh))
+        for(const cluster_range& range : clusters.get_ranges(submesh))
         {
-            are_in_order = are_in_order && chunk.first_cluster == next_cluster && chunk.cluster_count <= cluster_chunk_size;
-            next_cluster += chunk.cluster_count;
-            for(uint32_t i = 0; i < chunk.cluster_count; ++i)
+            are_in_order = are_in_order && range.first_chunk == next_chunk && range.chunk_count <= cluster_range_size;
+            next_chunk += range.chunk_count;
+            const uint32_t first_cluster = next_cluster;
+            const uint32_t level = clusters.clusters[first_cluster].get_level();
+            uint32_t held = 0;
+            for(uint32_t i = range.first_chunk; i < next_chunk; ++i)
             {
-                const cluster_record& cluster = clusters.clusters[chunk.first_cluster + i];
-                finest += cluster.get_level() == 0 ? cluster.get_triangle_count() : 0u;
+                const cluster_chunk& chunk = clusters.chunks[i];
+                are_in_order = are_in_order && chunk.first_cluster == next_cluster && chunk.cluster_count <= cluster_chunk_size;
+                next_cluster += chunk.cluster_count;
+                for(uint32_t k = chunk.first_cluster; k < next_cluster; ++k)
+                {
+                    held += clusters.clusters[k].get_triangle_count();
+                    are_in_order = are_in_order && clusters.clusters[k].get_level() == level;
+                }
             }
+            are_counted = are_counted && range.cluster_count == next_cluster - first_cluster && range.triangle_count == held;
+            finest += level == 0 ? held : 0u;
         }
         check_eq(finest, triangles, "a submesh's first level holds its triangles");
+        check_eq(clusters.submeshes[submesh].triangle_count, triangles, "which it counts");
     }
-    check(are_in_order && next_cluster == clusters.clusters.size(), "each cluster lies in one chunk");
+    check(are_in_order && next_chunk == clusters.chunks.size() && next_cluster == clusters.clusters.size(),
+          "each cluster lies in one chunk and each chunk in one range, of one level");
+    check(are_counted, "a range counts its clusters and their triangles");
 }
 
 template<typename T>
@@ -955,7 +986,7 @@ auto are_same_bytes(const std::vector<T>& a, const std::vector<T>& b) -> bool
 
 auto are_same_clusters(const cluster_mesh& a, const cluster_mesh& b) -> bool
 {
-    return are_same_bytes(a.submeshes, b.submeshes) && are_same_bytes(a.chunks, b.chunks) &&
+    return are_same_bytes(a.submeshes, b.submeshes) && are_same_bytes(a.ranges, b.ranges) && are_same_bytes(a.chunks, b.chunks) &&
            are_same_bytes(a.groups, b.groups) && are_same_bytes(a.clusters, b.clusters) && are_same_bytes(a.words, b.words);
 }
 
@@ -1169,13 +1200,17 @@ void test_shader_constants_match()
                            {{"CLUSTER_MAX_TRIANGLES", cluster_max_triangles},
                             {"CLUSTER_MAX_VERTICES", cluster_max_vertices},
                             {"CLUSTER_CHUNK_SIZE", cluster_chunk_size},
+                            {"CLUSTER_RANGE_SIZE", cluster_range_size},
+                            {"CLUSTER_CHUNK_ROWS", cluster_chunk_rows},
                             {"CLUSTER_RECORD_ROWS", cluster_record_rows},
                             {"CLUSTER_GROUP_ROWS", cluster_group_rows},
                             {"CLUSTER_INSTANCE_ROWS", cluster_instance_rows},
                             {"CLUSTER_DRAWN_WORDS", cluster_drawn_words},
                             {"CLUSTER_MASK_WORDS", cluster_max_triangles / 32},
                             {"CLUSTER_DRAWN_MASK", cluster_drawn_words - cluster_max_triangles / 32},
+                            {"CLUSTER_LISTED_WORDS", cluster_listed_words},
                             {"CLUSTER_HIDDEN_WORDS", cluster_hidden_words},
+                            {"CLUSTER_HIDDEN_MASK_WORDS", cluster_chunk_size / 32},
                             {"CLUSTER_COUNTER_CLUSTERS", cluster_counter_clusters},
                             {"CLUSTER_COUNTER_TRIANGLES", cluster_counter_triangles},
                             {"CLUSTER_COARSENING_STEPS", cluster_coarsening_steps},
@@ -1185,19 +1220,23 @@ void test_shader_constants_match()
                             {"CLUSTER_COUNTER_FIRST_REVEALED", cluster_counter_first_revealed},
                             {"CLUSTER_COUNTER_SHOWN", cluster_counter_shown},
                             {"CLUSTER_COUNTER_PICKED_AGAIN", cluster_counter_picked_again},
+                            {"CLUSTER_COUNTER_LISTED", cluster_counter_listed},
                             {"CLUSTER_COUNTER_LOST", cluster_counter_lost},
                             {"CLUSTER_COUNTER_DRAWS", cluster_counter_draws},
                             {"CLUSTER_NO_ROOM", UINT32_MAX},
                             {"CLUSTER_DISPATCH_PICKED", cluster_dispatch_picked},
                             {"CLUSTER_DISPATCH_REVEALED", cluster_dispatch_revealed},
                             {"CLUSTER_DISPATCH_REVEALED_PICKED", cluster_dispatch_revealed_picked},
-                            {"CLUSTER_DISPATCH_AGAIN", cluster_dispatch_again},
+                            {"CLUSTER_DISPATCH_RANGES_AGAIN", cluster_dispatch_ranges_again},
                             {"CLUSTER_DISPATCH_COARSEN", cluster_dispatch_coarsen},
                             {"CLUSTER_DISPATCH_PICKED_AGAIN", cluster_dispatch_picked_again},
+                            {"CLUSTER_DISPATCH_LISTED", cluster_dispatch_listed},
                             {"CLUSTER_ROW_GROUPS", MAX_DISPATCH_GROUPS_PER_AXIS}});
     check_shader_fractions(std::string(GI_TESTS_SHADER_DIR) + "/clusters/clusters.sh",
                            "CLUSTER_",
-                           {{"CLUSTER_HALF_STEP", cluster_half_step},
+                           {{"CLUSTER_ENDLESS_ERROR", cluster_endless_error},
+                            {"CLUSTER_EXTENT_ERROR_SLACK", cluster_extent_error_slack},
+                            {"CLUSTER_HALF_STEP", cluster_half_step},
                             {"CLUSTER_PLACE_ROUNDING", cluster_place_rounding},
                             {"CLUSTER_PIXEL_ROUNDING", cluster_pixel_rounding}});
     check_shader_constants(std::string(GI_TESTS_SHADER_DIR) + "/gpu_counts/gpu_counts.sh",
@@ -1221,7 +1260,7 @@ void run_cluster_meshes_suite(rtti::context& ctx)
     RUN_CASE(test_far_views_draw_less());
     RUN_CASE(test_a_crown_keeps_its_leaves());
     RUN_CASE(test_a_flat_map_keeps_one_detail());
-    RUN_CASE(test_chunks_leave_out_nothing_drawn());
+    RUN_CASE(test_extents_leave_out_nothing_drawn());
     RUN_CASE(test_a_view_lists_what_it_may_draw());
     RUN_CASE(test_a_list_too_large_takes_coarser_clusters());
     RUN_CASE(test_a_jittered_view_stands_still());

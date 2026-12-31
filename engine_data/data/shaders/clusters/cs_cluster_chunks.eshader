@@ -1,0 +1,6 @@
+[code]
+/*
+ * Lists the chunks of clusters that a view may draw something of (cluster_draw_writer), where it is not tested for occlusion.
+ */
+
+#include "cluster_chunks.sh"

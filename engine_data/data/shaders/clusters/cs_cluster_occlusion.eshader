@@ -1,4 +1,7 @@
 [variants]
+// chunks: as cs_cluster_chunks, except that a chunk hidden behind the farthest-depth pyramid of the view's last frame is put aside
+// whole.
+chunks                    CLUSTER_CHUNKS
 // default: the first pass, as cs_cluster_cull's default, except that a cluster hidden behind the farthest-depth pyramid of the
 // view's last frame is put aside instead of drawn.
 default
@@ -15,4 +18,8 @@ revealed                  CLUSTER_REVEALED
  */
 
 #define CLUSTER_OCCLUSION 1
+#if CLUSTER_CHUNKS
+#include "cluster_chunks.sh"
+#else
 #include "cluster_cull.sh"
+#endif

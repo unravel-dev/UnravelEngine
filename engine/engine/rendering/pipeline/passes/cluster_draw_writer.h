@@ -102,6 +102,8 @@ private:
         gfx::program::uniform_ptr u_cluster_pass;
         gfx::program::uniform_ptr u_cluster_raster;
         occlusion_uniforms occlusion;
+        std::unique_ptr<gpu_program> chunks;
+        std::unique_ptr<gpu_program> listed;
         std::unique_ptr<gpu_program> cull;
         std::unique_ptr<gpu_program> count;
         std::unique_ptr<gpu_program> picked;
@@ -109,6 +111,7 @@ private:
         std::unique_ptr<gpu_program> room;
         std::unique_ptr<gpu_program> coarsen;
         /// cs_cluster_occlusion.eshader, null where it is not wanted or the device cannot run it.
+        std::unique_ptr<gpu_program> chunks_occlusion;
         std::unique_ptr<gpu_program> cull_occlusion;
         std::unique_ptr<gpu_program> count_occlusion;
         std::unique_ptr<gpu_program> cull_revealed;
@@ -161,15 +164,22 @@ private:
 
     /// Tells a program what it works for: u_cluster_pass of clusters/clusters.sh.
     void set_pass(const pass_context& pass) const;
-    /// Binds what every program that cluster_cull.sh makes reads and writes, to pick of the first @p chunk_count chunks, or to pick
-    /// again after those found no room.
-    void bind_cull(const pass_context& pass, uint32_t chunk_count, bool picks_again) const;
+    /// Sets what every program that includes cluster_tests.sh reads.
+    void bind_tests(const pass_context& pass) const;
+    /// Dispatches what lists the chunks of the ranges that the view may draw something of, or with @p lists_again of all ranges and
+    /// for all error allowances where the first pass picks again, then what writes the dispatch with a group for each.
+    void dispatch_chunks(const pass_context& pass, bool lists_again) const;
+    /// Dispatches @p program, one that cluster_cull.sh makes, by dispatch @p listed of cluster_draw_buffers::dispatch_args.
+    void dispatch_cull(const pass_context& pass, const gpu_program& program, uint32_t listed) const;
+    /// Dispatches what picks the clusters of a pass, by dispatch @p listed, and finds their triangles that show, by @p picked, which
+    /// it writes in between.
+    void dispatch_pick(const pass_context& pass, uint32_t listed, uint32_t picked) const;
     /// The program that picks the clusters of a pass.
     auto get_cull(const pass_context& pass) const -> const gpu_program&;
     /// The dispatch in cluster_draw_buffers::dispatch_args with a group for each cluster that a pass picked.
     static auto get_picked_dispatch(const pass_context& pass) -> uint32_t;
-    /// Dispatches what writes it.
-    void dispatch_picked(const pass_context& pass) const;
+    /// Dispatches @p program, a variant of cs_cluster_dispatches.eshader, which writes the dispatches of what comes next.
+    void dispatch_args(const pass_context& pass, const gpu_program& program) const;
     /// Dispatches what finds the triangles that show of them.
     void dispatch_triangles(const pass_context& pass, uint32_t picked_dispatch) const;
     /// Dispatches what picks the clusters of the first pass again, with a larger error allowance, where they have no room.
@@ -180,7 +190,7 @@ private:
     cluster_programs programs_;
     buffer_clear counter_clear_;
     cpu_rows instance_rows_;
-    cpu_rows chunk_rows_;
+    cpu_rows range_rows_;
     bool writes_triangles_ = false;
 };
 

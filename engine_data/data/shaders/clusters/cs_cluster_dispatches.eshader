@@ -1,13 +1,16 @@
 [variants]
 // default: the dispatches with a group for each cluster that a pass picked, and for each chunk with one that the first put aside.
 default
+// listed: those with a group for each chunk listed.
+listed                    CLUSTER_LISTED
 // room: whether what the first pass picked has room. Where it has none, the dispatches that pick the clusters again.
 room                      CLUSTER_ROOM
 
 [code]
 /*
- * The indirect dispatches that go through what a pass picked (cluster_draw_writer): one thread. Those that pick again are the
- * counting variant of the cull, cs_cluster_coarsen.eshader and the cull.
+ * The indirect dispatches that go through what the ones before found (cluster_draw_writer): one thread. To pick again,
+ * the chunks are listed anew for all error allowances, the counting variant of the cull counts what each draws,
+ * cs_cluster_coarsen.eshader chooses one, and the clusters are picked with it.
  */
 
 #include "../bgfx_compute.sh"
@@ -19,16 +22,25 @@ BUFFER_WO(s_cluster_dispatch_args, uvec4, 1);
 NUM_THREADS(1, 1, 1)
 void main()
 {
+#if CLUSTER_LISTED
+	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_LISTED), s_cluster_counters[CLUSTER_COUNTER_LISTED]);
+#elif CLUSTER_ROOM
 	uint clusters = s_cluster_counters[CLUSTER_COUNTER_CLUSTERS];
-#if CLUSTER_ROOM
 	vec2 room = u_cluster_pass[1].xy * u_cluster_pass[1].z;
 	bool has_room = float(s_cluster_counters[CLUSTER_COUNTER_SHOWN]) <= room.x && float(clusters) <= room.y;
-	uint chunks = has_room ? 0u : uint(u_cluster_pass[0].w);
+	uint ranges = has_room ? 0u : uint(u_cluster_pass[0].w);
 	uint one = has_room ? 0u : 1u;
-	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_AGAIN), chunks);
+	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_RANGES_AGAIN), ranges);
 	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_COARSEN), one);
 	s_cluster_counters[CLUSTER_COUNTER_PICKED_AGAIN] = one;
+	// What has room is not culled again, but what was put aside of it waits for the second pass.
+	s_cluster_counters[CLUSTER_COUNTER_LISTED] = 0u;
+	if(!has_room)
+	{
+		s_cluster_counters[CLUSTER_COUNTER_HIDDEN] = 0u;
+	}
 #else
+	uint clusters = s_cluster_counters[CLUSTER_COUNTER_CLUSTERS];
 	// Those past the room there is were not written.
 	clusters = min(clusters, uint(u_cluster_pass[1].y));
 	s_cluster_counters[CLUSTER_COUNTER_CLUSTERS] = clusters;

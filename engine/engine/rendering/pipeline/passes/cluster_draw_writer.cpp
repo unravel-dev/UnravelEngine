@@ -26,14 +26,19 @@ constexpr uint32_t cluster_args_group_size = 64;
 /// The share of its room that the first of two passes may take: what it hides wrongly needs room too.
 constexpr float cluster_first_pass_share = 0.8f;
 
-/// The stages of cluster_cull.sh.
+/// Of cluster_tests.sh.
+constexpr uint8_t cluster_tests_instances_stage = 1;
+constexpr uint8_t cluster_tests_counters_stage = 3;
+constexpr uint8_t cluster_tests_hidden_stage = 6;
+/// Of cluster_chunks.sh.
+constexpr uint8_t cluster_chunks_chunks_stage = 0;
+constexpr uint8_t cluster_chunks_ranges_stage = 2;
+constexpr uint8_t cluster_chunks_listed_stage = 4;
+/// Of cluster_cull.sh.
 constexpr uint8_t cluster_cull_records_stage = 0;
-constexpr uint8_t cluster_cull_instances_stage = 1;
-constexpr uint8_t cluster_cull_chunks_stage = 2;
-constexpr uint8_t cluster_cull_counters_stage = 3;
+constexpr uint8_t cluster_cull_listed_stage = 2;
 constexpr uint8_t cluster_cull_drawn_stage = 4;
 constexpr uint8_t cluster_cull_groups_stage = 5;
-constexpr uint8_t cluster_cull_hidden_stage = 6;
 /// Of cs_cluster_dispatches.eshader and cs_cluster_coarsen.eshader.
 constexpr uint8_t cluster_dispatches_counters_stage = 0;
 constexpr uint8_t cluster_dispatches_args_stage = 1;
@@ -123,6 +128,8 @@ void cluster_draw_writer::init(rtti::context& ctx, bool tests_occlusion)
 {
     // Uniforms before programs: the OpenGL renderer wires a program's uniforms at link time.
     programs_.cache_uniforms();
+    programs_.chunks = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_chunks"));
+    programs_.listed = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_dispatches"), "listed");
     programs_.cull = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_cull"));
     programs_.count = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_cull"), "count");
     programs_.picked = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_dispatches"));
@@ -133,6 +140,7 @@ void cluster_draw_writer::init(rtti::context& ctx, bool tests_occlusion)
     programs_.indices = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_indices"));
     if(tests_occlusion && get_render_feature_support().is_available(render_feature::cluster_occlusion))
     {
+        programs_.chunks_occlusion = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_occlusion"), "chunks");
         programs_.cull_occlusion = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_occlusion"));
         programs_.count_occlusion = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_occlusion"), "count");
         programs_.cull_revealed = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_occlusion"), "revealed");
@@ -156,7 +164,8 @@ void cluster_draw_writer::set_writes_triangles(bool writes_triangles)
 
 auto cluster_draw_writer::begin() const -> bool
 {
-    return counter_clear_.begin() && begin_program(programs_.cull) && begin_program(programs_.count) &&
+    return counter_clear_.begin() && begin_program(programs_.chunks) && begin_program(programs_.listed) &&
+           begin_program(programs_.cull) && begin_program(programs_.count) &&
            begin_program(programs_.picked) && begin_program(programs_.triangles) &&
            begin_program(programs_.room) && begin_program(programs_.coarsen) && begin_program(programs_.draw_args) &&
            begin_program(writes_triangles_ ? programs_.indices_triangles : programs_.indices);
@@ -164,7 +173,8 @@ auto cluster_draw_writer::begin() const -> bool
 
 auto cluster_draw_writer::can_test_occlusion() const -> bool
 {
-    return begin_program(programs_.cull_occlusion) && begin_program(programs_.count_occlusion) && begin_program(programs_.cull_revealed);
+    return begin_program(programs_.chunks_occlusion) && begin_program(programs_.cull_occlusion) &&
+           begin_program(programs_.count_occlusion) && begin_program(programs_.cull_revealed);
 }
 
 void cluster_draw_writer::set_pass(const pass_context& pass) const
@@ -174,7 +184,7 @@ void cluster_draw_writer::set_pass(const pass_context& pass) const
     const std::array<math::vec4, 2> uniform{math::vec4(pass.is_revealed ? float(buffers.draw_count) : 0.0f,
                                                        buffers.has_second_pass ? 1.0f : 0.0f,
                                                        float(buffers.draw_count),
-                                                       float(pass.list.get_chunks().size())),
+                                                       float(pass.list.get_ranges().size())),
                                             math::vec4(float(buffers.triangle_capacity),
                                                        float(buffers.drawn_capacity),
                                                        share,
@@ -182,28 +192,59 @@ void cluster_draw_writer::set_pass(const pass_context& pass) const
     gfx::set_uniform(programs_.u_cluster_pass, uniform.data(), uint16_t(uniform.size()));
 }
 
-void cluster_draw_writer::bind_cull(const pass_context& pass, uint32_t chunk_count, bool picks_again) const
+void cluster_draw_writer::bind_tests(const pass_context& pass) const
 {
     const cluster_view& seen = pass.list.get_view();
-    const cluster_draw_buffers& buffers = pass.buffers;
     std::array<math::vec4, 8> uniform{};
     std::copy(seen.planes.begin(), seen.planes.end(), uniform.begin());
     uniform[6] = math::vec4(math::vec3(seen.viewpoint), seen.error_scale);
-    uniform[7] = math::vec4(seen.near_distance, float(chunk_count), picks_again ? 1.0f : 0.0f, 0.0f);
+    uniform[7] = math::vec4(seen.near_distance, 0.0f, 0.0f, 0.0f);
     gfx::set_uniform(programs_.u_cluster_view, uniform.data(), uint16_t(uniform.size()));
     set_pass(pass);
-    pass.store.bind_clusters(cluster_cull_records_stage);
-    pass.store.bind_groups(cluster_cull_groups_stage);
-    instance_rows_.bind(cluster_cull_instances_stage);
-    chunk_rows_.bind(cluster_cull_chunks_stage);
-    bgfx::setBuffer(cluster_cull_counters_stage, buffers.counters, bgfx::Access::ReadWrite);
-    // The counting variants leave this one alone, and the clusters put aside.
-    bgfx::setBuffer(cluster_cull_drawn_stage, buffers.drawn, bgfx::Access::Write);
+    instance_rows_.bind(cluster_tests_instances_stage);
+    bgfx::setBuffer(cluster_tests_counters_stage, pass.buffers.counters, bgfx::Access::ReadWrite);
     if(pass.tests_occlusion())
     {
-        bgfx::setBuffer(cluster_cull_hidden_stage, buffers.hidden, bgfx::Access::ReadWrite);
+        // The counting variants leave it alone.
+        bgfx::setBuffer(cluster_tests_hidden_stage, pass.buffers.hidden, bgfx::Access::ReadWrite);
         programs_.occlusion.bind(pass.pyramid, seen.origin);
     }
+}
+
+void cluster_draw_writer::dispatch_chunks(const pass_context& pass, bool lists_again) const
+{
+    bind_tests(pass);
+    pass.store.bind_chunks(cluster_chunks_chunks_stage);
+    range_rows_.bind(cluster_chunks_ranges_stage);
+    bgfx::setBuffer(cluster_chunks_listed_stage, pass.buffers.listed, bgfx::Access::Write);
+    const bgfx::ProgramHandle program = (pass.tests_occlusion() ? programs_.chunks_occlusion : programs_.chunks)->native_handle();
+    if(lists_again)
+    {
+        gfx::dispatch_indirect(pass.view, program, pass.buffers.dispatch_args, cluster_dispatch_ranges_again);
+    }
+    else
+    {
+        dispatch_folded_groups(pass.view, program, pass.list.get_view_range_count());
+    }
+    dispatch_args(pass, *programs_.listed);
+}
+
+void cluster_draw_writer::dispatch_cull(const pass_context& pass, const gpu_program& program, uint32_t listed) const
+{
+    bind_tests(pass);
+    pass.store.bind_clusters(cluster_cull_records_stage);
+    pass.store.bind_groups(cluster_cull_groups_stage);
+    bgfx::setBuffer(cluster_cull_listed_stage, pass.buffers.listed, bgfx::Access::Read);
+    // The counting variants leave it alone.
+    bgfx::setBuffer(cluster_cull_drawn_stage, pass.buffers.drawn, bgfx::Access::Write);
+    gfx::dispatch_indirect(pass.view, program.native_handle(), pass.buffers.dispatch_args, listed);
+}
+
+void cluster_draw_writer::dispatch_pick(const pass_context& pass, uint32_t listed, uint32_t picked) const
+{
+    dispatch_cull(pass, get_cull(pass), listed);
+    dispatch_args(pass, *programs_.picked);
+    dispatch_triangles(pass, picked);
 }
 
 auto cluster_draw_writer::get_cull(const pass_context& pass) const -> const gpu_program&
@@ -220,12 +261,12 @@ auto cluster_draw_writer::get_picked_dispatch(const pass_context& pass) -> uint3
     return pass.is_revealed ? cluster_dispatch_revealed_picked : cluster_dispatch_picked;
 }
 
-void cluster_draw_writer::dispatch_picked(const pass_context& pass) const
+void cluster_draw_writer::dispatch_args(const pass_context& pass, const gpu_program& program) const
 {
     set_pass(pass);
     bgfx::setBuffer(cluster_dispatches_counters_stage, pass.buffers.counters, bgfx::Access::ReadWrite);
     bgfx::setBuffer(cluster_dispatches_args_stage, pass.buffers.dispatch_args, bgfx::Access::Write);
-    gfx::dispatch(pass.view, programs_.picked->native_handle(), 1, 1, 1);
+    gfx::dispatch(pass.view, program.native_handle(), 1, 1, 1);
 }
 
 void cluster_draw_writer::dispatch_triangles(const pass_context& pass, uint32_t picked_dispatch) const
@@ -245,23 +286,14 @@ void cluster_draw_writer::dispatch_triangles(const pass_context& pass, uint32_t 
 void cluster_draw_writer::dispatch_again(const pass_context& pass) const
 {
     const cluster_draw_buffers& buffers = pass.buffers;
-    set_pass(pass);
-    bgfx::setBuffer(cluster_dispatches_counters_stage, buffers.counters, bgfx::Access::ReadWrite);
-    bgfx::setBuffer(cluster_dispatches_args_stage, buffers.dispatch_args, bgfx::Access::Write);
-    gfx::dispatch(pass.view, programs_.room->native_handle(), 1, 1, 1);
+    dispatch_args(pass, *programs_.room);
+    dispatch_chunks(pass, true);
 
-    const auto dispatch_cull = [&](const gpu_program& program)
-    {
-        bind_cull(pass, uint32_t(pass.list.get_chunks().size()), true);
-        gfx::dispatch_indirect(pass.view, program.native_handle(), buffers.dispatch_args, cluster_dispatch_again);
-    };
-    dispatch_cull(pass.tests_occlusion() ? *programs_.count_occlusion : *programs_.count);
+    dispatch_cull(pass, pass.tests_occlusion() ? *programs_.count_occlusion : *programs_.count, cluster_dispatch_listed);
     set_pass(pass);
     bgfx::setBuffer(cluster_dispatches_counters_stage, buffers.counters, bgfx::Access::ReadWrite);
     gfx::dispatch_indirect(pass.view, programs_.coarsen->native_handle(), buffers.dispatch_args, cluster_dispatch_coarsen);
-    dispatch_cull(get_cull(pass));
-    dispatch_picked(pass);
-    dispatch_triangles(pass, cluster_dispatch_picked_again);
+    dispatch_pick(pass, cluster_dispatch_listed, cluster_dispatch_picked_again);
 }
 
 void cluster_draw_writer::dispatch_draws(const pass_context& pass) const
@@ -298,9 +330,9 @@ auto cluster_draw_writer::dispatch(bgfx::ViewId view,
     buffers.reserve(list, tested, writes_triangles_);
     instance_rows_.upload(list.get_draws().data(), buffers.draw_count * cluster_instance_rows);
     // A view that sees none of a draw's clusters still empties its indirect draw.
-    const cluster_chunk_draw no_chunk;
-    const auto chunk_count = uint32_t(list.get_chunks().size());
-    chunk_rows_.upload(chunk_count > 0 ? list.get_chunks().data() : &no_chunk, std::max(chunk_count, 1u));
+    const cluster_range_draw no_range;
+    const auto range_count = uint32_t(list.get_ranges().size());
+    range_rows_.upload(range_count > 0 ? list.get_ranges().data() : &no_range, std::max(range_count, 1u));
 
     // The dispatches of a view run one after another.
     const pass_context pass{.view = view,
@@ -309,10 +341,8 @@ auto cluster_draw_writer::dispatch(bgfx::ViewId view,
                             .buffers = buffers,
                             .pyramid = tested.pyramid};
     counter_clear_.dispatch(view, buffers.counters, 0, buffers.get_counter_count());
-    bind_cull(pass, list.get_view_chunk_count(), false);
-    dispatch_folded_groups(view, get_cull(pass).native_handle(), list.get_view_chunk_count());
-    dispatch_picked(pass);
-    dispatch_triangles(pass, get_picked_dispatch(pass));
+    dispatch_chunks(pass, false);
+    dispatch_pick(pass, cluster_dispatch_listed, get_picked_dispatch(pass));
     if(list.get_most_coarsening() > 1.0f)
     {
         dispatch_again(pass);
@@ -333,10 +363,7 @@ void cluster_draw_writer::dispatch_revealed(bgfx::ViewId view,
                             .buffers = buffers,
                             .pyramid = pyramid,
                             .is_revealed = true};
-    bind_cull(pass, list.get_view_chunk_count(), false);
-    gfx::dispatch_indirect(view, get_cull(pass).native_handle(), buffers.dispatch_args, cluster_dispatch_revealed);
-    dispatch_picked(pass);
-    dispatch_triangles(pass, get_picked_dispatch(pass));
+    dispatch_pick(pass, cluster_dispatch_revealed, get_picked_dispatch(pass));
     dispatch_draws(pass);
 }
 

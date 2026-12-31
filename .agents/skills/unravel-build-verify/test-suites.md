@@ -103,7 +103,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `box index` | the boxes models are searched by (`engine/core/spatial`): queries held against a test of every box while things move, come and go, and when a new order is asked for |
 | `raytracing backends` | the engine's BVH and Embree (`engine/core/raytracing`) on every backend the build has |
 | `world triangles` | the triangles rays are traced through (`engine/engine/rendering/tracing`): the packed rows, each submesh's LODs and their file, the LOD choice, the pool |
-| `cluster meshes` | the clusters of meshes (`engine/engine/rendering/clusters`): their levels, that what a view draws of them has no cracks, the chunks the CPU leaves out, their file and the deploy step that builds it, the constants the shaders mirror |
+| `cluster meshes` | the clusters of meshes (`engine/engine/rendering/clusters`): their levels, that what a view draws of them has no cracks, the ranges and chunks a view leaves out, their file and the deploy step that builds it, the constants the shaders mirror |
 | `mesh shapes` | the built-in shapes (`engine_data/data/meshes`): their compile, and images upright and unmirrored on every side |
 | `mesh lods` | generated LODs (`mesh::generate_lods_for_load_data`), Preserve Area for leaf cards |
 | `mesh skinning` | baking a skin into mesh load data |

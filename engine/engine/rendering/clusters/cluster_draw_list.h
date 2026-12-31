@@ -36,16 +36,17 @@ struct cluster_instance
 constexpr uint32_t cluster_instance_rows = sizeof(cluster_instance) / sizeof(cluster_row);
 static_assert(sizeof(cluster_instance) == cluster_instance_rows * sizeof(cluster_row), "A draw takes whole rows.");
 
-/// The clusters of a chunk in one place, for a thread group to test: a row.
-struct cluster_chunk_draw
+/// The chunks of a cluster_range in one place, for a thread group to test: a row.
+struct cluster_range_draw
 {
-    /// The draw they belong to.
+    /// Its place among the draws of the list.
     uint32_t draw = 0;
-    uint32_t first_cluster = 0;
-    uint32_t cluster_count = 0;
+    /// In the buffer of all chunks.
+    uint32_t first_chunk = 0;
+    uint32_t chunk_count = 0;
     uint32_t unused = 0;
 };
-static_assert(sizeof(cluster_chunk_draw) == sizeof(cluster_row), "A chunk takes one row.");
+static_assert(sizeof(cluster_range_draw) == sizeof(cluster_row), "A range takes one row.");
 
 /// The clusters that a phase picks, and the triangles that show of them, which its buffers have room for
 /// (cluster_draw_buffers::get_room).
@@ -69,7 +70,7 @@ auto takes_clusters(const drawn_model& drawn, const model_draw& draw, uint32_t f
  */
 auto draws_from_clusters(cluster_store& store, const drawn_model& drawn, const model_draw& draw, uint32_t finest_lod) -> bool;
 
-/// The draws of a view and the chunks of clusters it may see of them, which the graphics card tests cluster by cluster.
+/// The draws of a view and the ranges of clusters it may see of them, which the graphics card tests chunk by chunk.
 class ENGINE_EXPORT cluster_draw_list
 {
 public:
@@ -78,23 +79,16 @@ public:
     /**
      * @brief Lists anew what @p view may see of the draws that @p add_draws adds, for a phase with room for @p room.
      *
-     * Where that may be more than there is room for, the chunks of larger errors follow: the graphics card then picks the least
+     * Where that may be more than there is room for, the ranges of larger errors follow: the graphics card then picks the least
      * error allowance with room for all if what it picked had none (cluster_draw_writer::dispatch), so a view full of detail
      * gets coarser and no mesh goes missing.
-     * @param add_draws Adds the draws, the same ones each time; called once or twice.
      */
     template<typename AddDraws>
     void fill(const cluster_view& view, const cluster_room& room, AddDraws&& add_draws)
     {
         begin(view, room);
         add_draws();
-        view_chunk_count_ = uint32_t(chunks_.size());
-        if(cluster_count_ > room.clusters || triangle_count_ > room.triangles)
-        {
-            most_coarsening_ = cluster_most_coarsening;
-            next_draw_ = 0;
-            add_draws();
-        }
+        end();
     }
 
     /**
@@ -115,7 +109,7 @@ public:
     template<typename Key>
     void add_batch(const cluster_store& store, batch_group_t<Key>& batch, cull_type cull)
     {
-        batch.first_draw = next_draw_;
+        batch.first_draw = uint32_t(draws_.size());
         const stored_clusters* stored = store.find(*batch.key.mesh_ptr);
         if(stored == nullptr)
         {
@@ -148,16 +142,21 @@ public:
     {
         return {draws_.data(), draws_.size()};
     }
-    /// The chunks that the view may see something of, then those that it only may with a larger error allowance.
-    auto get_chunks() const -> hpp::span<const cluster_chunk_draw>
+    /// The ranges that the view may see something of, then those that it only may with a larger error allowance.
+    auto get_ranges() const -> hpp::span<const cluster_range_draw>
     {
-        return {chunks_.data(), chunks_.size()};
+        return {ranges_.data(), ranges_.size()};
     }
-    auto get_view_chunk_count() const -> uint32_t
+    auto get_view_range_count() const -> uint32_t
     {
-        return view_chunk_count_;
+        return view_range_count_;
     }
-    /// The clusters in the first of them, and their triangles: with the view's own allowance no more are drawn.
+    /// The chunks of all of them.
+    auto get_chunk_count() const -> uint32_t
+    {
+        return chunk_count_;
+    }
+    /// The clusters in those of the view, and the most triangles it draws of them with its own allowance.
     auto get_cluster_count() const -> uint32_t
     {
         return cluster_count_;
@@ -170,15 +169,18 @@ public:
 private:
     /// Starts a list for @p view.
     void begin(const cluster_view& view, const cluster_room& room);
+    /// Appends the ranges of larger errors when the view's may find no room.
+    void end();
 
     cluster_view view_;
     cluster_room room_;
-    /// Above 1 while the chunks of larger errors are listed.
     float most_coarsening_ = 1.0f;
     std::vector<cluster_instance> draws_;
-    std::vector<cluster_chunk_draw> chunks_;
-    uint32_t next_draw_ = 0;
-    uint32_t view_chunk_count_ = 0;
+    std::vector<cluster_range_draw> ranges_;
+    /// Those of larger errors, until end().
+    std::vector<cluster_range_draw> coarser_ranges_;
+    uint32_t view_range_count_ = 0;
+    uint32_t chunk_count_ = 0;
     uint32_t cluster_count_ = 0;
     uint64_t triangle_count_ = 0;
 };

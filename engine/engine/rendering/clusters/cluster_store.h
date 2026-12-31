@@ -23,8 +23,8 @@ class mesh;
 struct stored_clusters
 {
     std::shared_ptr<const cluster_mesh> clusters;
-    /// Where its clusters start in the buffer of all.
-    uint32_t first_cluster = 0;
+    /// Where its chunks start in the buffer of all.
+    uint32_t first_chunk = 0;
 };
 
 /**
@@ -91,9 +91,10 @@ public:
     /// @param with_triangles The run uses cluster_draw_buffers::triangles.
     auto get_draw_buffers(size_t phase, bool with_triangles) -> cluster_draw_buffers&;
 
-    /// Bind a buffer at @p stage for a compute shader to read: the cluster_record of every mesh, their groups
-    /// (cluster_mesh::groups) and their words (cluster_mesh::words).
+    /// Bind a buffer at @p stage for a compute shader to read: the cluster_record of every mesh, their chunks
+    /// (cluster_mesh::chunks), groups and words.
     void bind_clusters(uint8_t stage) const;
+    void bind_chunks(uint8_t stage) const;
     void bind_groups(uint8_t stage) const;
     void bind_words(uint8_t stage) const;
 
@@ -138,6 +139,7 @@ private:
     /// Set when this goes: the jobs that have not begun give nothing then.
     std::shared_ptr<std::atomic<bool>> is_cancelled_ = std::make_shared<std::atomic<bool>>(false);
     bgfx::VertexBufferHandle clusters_{bgfx::kInvalidHandle};
+    bgfx::VertexBufferHandle chunks_{bgfx::kInvalidHandle};
     bgfx::VertexBufferHandle groups_{bgfx::kInvalidHandle};
     bgfx::IndexBufferHandle words_{bgfx::kInvalidHandle};
     /// By phase.

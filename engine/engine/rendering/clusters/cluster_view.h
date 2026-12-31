@@ -111,9 +111,9 @@ auto get_culled_winding(cull_type cull) -> float;
 /**
  * @brief What decides the clusters a view draws (cluster_mesh): what it sees, and how large an error shows in it.
  *
- * Positions are offsets from the view origin of the camera that draws. MIRROR of ClusterShowsError in clusters/clusters.sh
- * and is_seen in clusters/cluster_cull.sh: the graphics card decides for each cluster, and the CPU for each chunk
- * of them.
+ * Positions are offsets from the view origin of the camera that draws. MIRROR of ClusterTimesAllowed in clusters/clusters.sh
+ * and is_seen in clusters/cluster_tests.sh: the CPU decides for each range of clusters, and the graphics card for each chunk of
+ * those and each cluster of these.
  */
 struct cluster_view
 {
@@ -153,15 +153,15 @@ struct cluster_view
     {
         return math::distance(center, math::vec3(viewpoint));
     }
-    /// Whether an error of @p error shows from a point at @p distance from the eye.
-    auto shows_error_at(float distance, float error) const -> bool
+    /// How many times the view's allowance an error of @p error is at @p distance from the eye: it shows where that is more than 1.
+    auto get_times_allowed(float distance, float error) const -> float
     {
-        return error * error_scale > (near_distance > 0.0f ? math::max(distance, near_distance) : 1.0f);
+        return error * error_scale / (near_distance > 0.0f ? math::max(distance, near_distance) : 1.0f);
     }
     /// Whether an error of @p error, within the sphere at @p center of radius @p radius, shows.
     auto shows_error(const math::vec3& center, float radius, float error) const -> bool
     {
-        return shows_error_at(get_distance(center) - radius, error);
+        return get_times_allowed(get_distance(center) - radius, error) > 1.0f;
     }
     /// Whether the view sees any of the sphere at @p center of radius @p radius.
     auto sees(const math::vec3& center, float radius) const -> bool;

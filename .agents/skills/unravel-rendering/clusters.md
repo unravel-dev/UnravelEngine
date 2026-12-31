@@ -27,6 +27,13 @@ the buffers.
 - A cluster's error covers what its triangles move, not what they cover: loose pieces, as leaves, would vanish one by one within
   it. `raise_thinned_errors` (`cluster_mesh.cpp`) raises the error of a group that lost too much of its area at full detail.
 
+- Three tests narrow them down: the CPU lists the ranges a view may draw something of (`cluster_draw_list`), which is all it
+  uploads beside the draws; `cluster_chunks.sh` lists the chunks of those, and `cluster_cull.sh` tests the clusters of these. The
+  first two are made with what the clusters have in common (`cluster_extent`) and only ever keep too much. A chunk hidden as a
+  whole is put aside with its clusters untested: the second pass makes the choice for all that were put aside.
+- `cluster_draw_list` cannot know what a view draws of a range, only the most it can: what it appends for larger errors is there
+  for views that may find no room, most of which do.
+
 ## Leaving out triangles
 
 - `cs_cluster_triangles.eshader` keeps, of the clusters picked, the triangles that may cover the center of a pixel; most of a

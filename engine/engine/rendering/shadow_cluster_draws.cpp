@@ -58,8 +58,8 @@ auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
                    }
                });
     stats_.submeshes += uint32_t(list_.get_draws().size());
-    stats_.tested_clusters += list_.get_cluster_count();
-    if(list_.get_chunks().empty())
+    stats_.candidate_clusters += list_.get_cluster_count();
+    if(list_.get_ranges().empty())
     {
         return nullptr;
     }

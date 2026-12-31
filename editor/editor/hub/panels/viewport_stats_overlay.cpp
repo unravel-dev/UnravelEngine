@@ -1087,10 +1087,10 @@ void draw_clusters_section(rtti::context& ctx, const rendering::pipeline_stats& 
                   "Submeshes drawn from clusters. The others keep their levels of detail: those with few triangles,\n"
                   "skinned and morphed ones, those whose material is translucent or moves its vertices, and models\n"
                   "with a level of detail override, bias or screen sizes of their own."});
-        draw_row({"Tested",
-                  fmt::format("{}", pstats.clusters.tested_clusters),
-                  "Clusters the graphics card tested for the view. It draws those that are in view, not hidden and of the\n"
-                  "level of detail their distance needs."});
+        draw_row({"Candidates",
+                  fmt::format("{}", pstats.clusters.candidate_clusters),
+                  "Clusters the graphics card chooses from for the view. It draws those that are in view, not hidden and\n"
+                  "of the level of detail their distance needs."});
         if(pstats.clusters.opening_meshes > 0)
         {
             draw_row({"Building",

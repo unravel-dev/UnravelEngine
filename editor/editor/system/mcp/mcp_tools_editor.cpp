@@ -174,9 +174,9 @@ auto gpu_count_json(const hpp::optional<gpu_source_counts>& counts, T gpu_source
 /// What a view drew from clusters, as JSON fields without the braces.
 auto cluster_stats_fields(const cluster_stats& stats, const hpp::optional<gpu_source_counts>& counts) -> std::string
 {
-    return fmt::format(R"("submeshes":{},"tested":{},"drawn":{},"triangles":{},"lost_triangles":{},"error_raised":{})",
+    return fmt::format(R"("submeshes":{},"candidates":{},"drawn":{},"triangles":{},"lost_triangles":{},"error_raised":{})",
                        stats.submeshes,
-                       stats.tested_clusters,
+                       stats.candidate_clusters,
                        gpu_count_json(counts, &gpu_source_counts::drawn),
                        gpu_count_json(counts, &gpu_source_counts::triangles),
                        gpu_count_json(counts, &gpu_source_counts::lost_triangles),

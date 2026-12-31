@@ -39,6 +39,7 @@ cluster_draw_buffers::~cluster_draw_buffers()
 {
     gpu_resource::destroy_handle(counters);
     gpu_resource::destroy_handle(drawn);
+    gpu_resource::destroy_handle(listed);
     gpu_resource::destroy_handle(hidden);
     gpu_resource::destroy_handle(indices);
     gpu_resource::destroy_handle(triangles);
@@ -80,11 +81,18 @@ void cluster_draw_buffers::reserve(const cluster_draw_list& list, const occlusio
                    {
                        return gpu_resource::make_uint_buffer(count * cluster_drawn_words);
                    });
+    reserve_buffer(listed,
+                   listed_capacity,
+                   {list.get_chunk_count(), cluster_least_entries},
+                   [](uint32_t count)
+                   {
+                       return gpu_resource::make_uint_buffer(count * cluster_listed_words);
+                   });
     if(occlusion.pyramid != nullptr)
     {
         reserve_buffer(hidden,
                        hidden_capacity,
-                       {has_second_pass ? uint32_t(list.get_chunks().size()) : 0, cluster_least_entries},
+                       {has_second_pass ? list.get_chunk_count() : 0, cluster_least_entries},
                        [](uint32_t count)
                        {
                            return gpu_resource::make_uint_buffer(count * cluster_hidden_words);

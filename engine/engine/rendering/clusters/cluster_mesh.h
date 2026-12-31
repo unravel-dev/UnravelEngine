@@ -26,8 +26,11 @@ constexpr const char* cluster_mesh_extension = ".clusters";
 /// by clusters/clusters.sh.
 constexpr uint32_t cluster_max_triangles = 128;
 constexpr uint32_t cluster_max_vertices = 192;
-/// The most clusters of a chunk: a thread group tests one.
+/// The most clusters of a chunk and chunks of a range: a thread group tests one.
 constexpr uint32_t cluster_chunk_size = 64;
+constexpr uint32_t cluster_range_size = 64;
+/// How much smaller or larger an error is taken for when several clusters are tested at once, so rounding never leaves out one.
+constexpr float cluster_extent_error_slack = 1.001f;
 /// The error of what nothing coarser replaces: it shows from everywhere.
 constexpr float cluster_endless_error = 1.0e30f;
 
@@ -89,27 +92,46 @@ struct cluster_record
 constexpr uint32_t cluster_record_rows = sizeof(cluster_record) / sizeof(cluster_row);
 static_assert(sizeof(cluster_record) == cluster_record_rows * sizeof(cluster_row), "A cluster takes whole rows.");
 
-/// Clusters of one level of a submesh that lie together, and what they have in common: the CPU leaves out the chunks no
-/// cluster of which a view draws.
-struct cluster_chunk
+/// What several clusters have in common, by which a view leaves all of them out.
+struct cluster_extent
 {
-    uint32_t first_cluster = 0;
-    uint32_t cluster_count = 0;
-    /// Of all its clusters.
-    uint32_t triangle_count = 0;
-    /// Holds the bounds of its clusters.
+    /// Holds the bounds of the clusters.
     cluster_sphere bounds;
-    /// Holds the groups of its clusters.
+    /// Holds the groups of the clusters.
     cluster_sphere groups;
     float least_own_error = 0.0f;
     float most_coarser_error = 0.0f;
 };
 
-/// The chunks of a submesh; none for one that never draws from clusters (build_cluster_mesh).
-struct clustered_submesh
+/// Clusters of one level of a submesh that lie together, as the shaders read them, cluster_chunk_rows rows: the graphics card
+/// leaves out the chunks no cluster of which a view draws.
+struct cluster_chunk
 {
+    cluster_extent extent;
+    uint32_t first_cluster = 0;
+    uint32_t cluster_count = 0;
+};
+constexpr uint32_t cluster_chunk_rows = sizeof(cluster_chunk) / sizeof(cluster_row);
+static_assert(sizeof(cluster_chunk) == cluster_chunk_rows * sizeof(cluster_row), "A chunk takes whole rows.");
+
+/// Chunks of one level of a submesh that lie together: the CPU leaves out the ranges no cluster of which a view draws.
+struct cluster_range
+{
+    cluster_extent extent;
     uint32_t first_chunk = 0;
     uint32_t chunk_count = 0;
+    /// Of all its chunks.
+    uint32_t cluster_count = 0;
+    uint32_t triangle_count = 0;
+};
+
+/// The ranges of a submesh; none for one that never draws from clusters (build_cluster_mesh).
+struct clustered_submesh
+{
+    uint32_t first_range = 0;
+    uint32_t range_count = 0;
+    /// At full detail: no view draws more.
+    uint32_t triangle_count = 0;
 };
 
 /// The clusters of a mesh at every level of detail.
@@ -117,6 +139,7 @@ struct cluster_mesh
 {
     /// Every submesh, in the mesh's order.
     std::vector<clustered_submesh> submeshes;
+    std::vector<cluster_range> ranges;
     std::vector<cluster_chunk> chunks;
     std::vector<cluster_group_record> groups;
     std::vector<cluster_record> clusters;
@@ -124,10 +147,10 @@ struct cluster_mesh
     /// uses the vertices of the full one. A word follows the last cluster's.
     std::vector<uint32_t> words;
 
-    auto get_chunks(uint32_t submesh) const -> hpp::span<const cluster_chunk>
+    auto get_ranges(uint32_t submesh) const -> hpp::span<const cluster_range>
     {
-        const clustered_submesh& range = submeshes[submesh];
-        return {chunks.data() + range.first_chunk, range.chunk_count};
+        const clustered_submesh& own = submeshes[submesh];
+        return {ranges.data() + own.first_range, own.range_count};
     }
 };
 
@@ -141,12 +164,9 @@ ENGINE_EXPORT auto is_cluster_drawn(const cluster_view& view,
                                     const cluster_mesh& clusters,
                                     const cluster_record& cluster) -> bool;
 
-/// Whether @p view may draw a cluster of @p chunk: true whenever is_cluster_drawn is for one of them, also when the view allows
-/// errors up to @p most_coarsening times as large.
-ENGINE_EXPORT auto may_draw_chunk(const cluster_view& view,
-                                  const cluster_placement& placement,
-                                  const cluster_chunk& chunk,
-                                  float most_coarsening = 1.0f) -> bool;
+/// How many times the view's error allowance has to be at least for @p view to draw one of the clusters that @p extent is of:
+/// with that of the view it may draw some where this is no more than 1, and none is ever drawn where it is cluster_endless_error.
+ENGINE_EXPORT auto get_least_coarsening(const cluster_view& view, const cluster_placement& placement, const cluster_extent& extent) -> float;
 
 /// The file beside the compiled mesh at @p compiled_mesh_path that keeps its clusters (load_or_build_cluster_mesh).
 ENGINE_EXPORT auto get_cluster_mesh_file(const std::string& compiled_mesh_path) -> std::string;
