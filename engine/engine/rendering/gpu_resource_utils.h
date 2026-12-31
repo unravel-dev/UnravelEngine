@@ -74,15 +74,22 @@ inline auto make_compute_uint4_buffer(uint32_t row_count) -> bgfx::DynamicVertex
     return bgfx::createDynamicVertexBuffer(row_count, get_vec4_layout(), BGFX_BUFFER_COMPUTE_READ_WRITE | BGFX_BUFFER_DRAW_INDIRECT);
 }
 
-/// The most bytes such a buffer holds on this device, less the row bgfx adds to a dynamic one.
-inline auto get_max_uint4_buffer_bytes() -> uint64_t
+/// The most bytes a buffer of entries of @p entry_bytes holds on this device, less one entry: bgfx adds one to a dynamic
+/// buffer.
+inline auto get_max_buffer_bytes(uint32_t entry_bytes) -> uint64_t
 {
-    constexpr uint64_t max_view_bytes = (uint64_t(1) << 27) * 4 * sizeof(uint32_t);
+    constexpr uint64_t max_view_entries = uint64_t(1) << 27;
     const gfx::device_caps& caps = gfx::get_device_caps();
     const bool is_direct3d = caps.renderer == bgfx::RendererType::Direct3D11 || caps.renderer == bgfx::RendererType::Direct3D12;
-    const uint64_t most = is_direct3d ? std::min<uint64_t>(caps.max_storage_buffer_size, max_view_bytes) : caps.max_storage_buffer_size;
-    constexpr uint64_t row_bytes = 4 * sizeof(uint32_t);
-    return most > row_bytes ? most / row_bytes * row_bytes - row_bytes : 0;
+    const uint64_t most = is_direct3d ? std::min<uint64_t>(caps.max_storage_buffer_size, max_view_entries * entry_bytes)
+                                      : caps.max_storage_buffer_size;
+    return most > entry_bytes ? most / entry_bytes * entry_bytes - entry_bytes : 0;
+}
+
+/// The most bytes a buffer of rows of four words holds on this device.
+inline auto get_max_uint4_buffer_bytes() -> uint64_t
+{
+    return get_max_buffer_bytes(4 * sizeof(uint32_t));
 }
 
 /// A static buffer of the @p size bytes at @p data that compute shaders read as uints (BUFFER_RO(name, uint, stage)), one 0
@@ -111,6 +118,28 @@ void destroy_handle(Handle& handle)
         bgfx::destroy(handle);
         handle = {bgfx::kInvalidHandle};
     }
+}
+
+/// How many entries a buffer has to hold, and the least and the most it is made for.
+struct buffer_room
+{
+    uint32_t wanted = 0;
+    uint32_t least = 0;
+    uint32_t most = UINT32_MAX;
+};
+
+/// Makes @p handle, which holds @p capacity entries, hold those of @p room: where it does not, another one that @p make gives
+/// for a number of entries takes its place, empty.
+template<typename Handle, typename Make>
+void reserve_buffer(Handle& handle, uint32_t& capacity, const buffer_room& room, const Make& make)
+{
+    if(bgfx::isValid(handle) && capacity >= std::min(room.wanted, room.most))
+    {
+        return;
+    }
+    destroy_handle(handle);
+    capacity = std::min(grow_capacity(capacity, room.wanted, room.least), room.most);
+    handle = make(capacity);
 }
 
 } // namespace unravel::gpu_resource

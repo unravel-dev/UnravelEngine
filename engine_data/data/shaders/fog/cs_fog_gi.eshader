@@ -28,6 +28,7 @@ one_pair                  FOG_GI_ONE_PAIR
 
 #include "../bgfx_compute.sh"
 #include "../common.sh"
+#include "../farthest_depth.sh"
 // eval_radiance_sh.
 #include "../lighting.sh"
 #include "gi/gi_common.sh"
@@ -89,16 +90,13 @@ bool fog_gi_is_hidden(ivec3 cell, vec3 grid)
 {
 	int mip = int(u_fog_gi_depth.x);
 	vec2 size = u_fog_gi_depth.zw;
-	ivec2 mip_last = max(ivec2(size) >> mip, ivec2(1, 1)) - 1;
+	ivec2 mip_last = last_pyramid_texel(size, mip);
 	vec2 low = min(vec2(cell.xy) / grid.xy, vec2_splat(1.0)) * size;
 	vec2 high = min(vec2(cell.xy + 1) / grid.xy, vec2_splat(1.0)) * size;
 	ivec2 first = min(ivec2(low) >> mip, mip_last);
-	ivec2 last = clamp((ivec2(high) - 1) >> mip, first, mip_last);
+	ivec2 last = clamp((ivec2(ceil(high)) - 1) >> mip, first, mip_last);
 	// The tile spans 2 x 2 texels of the mip at most.
-	float farthest = fartherDepth(fartherDepth(texelFetch(s_fog_gi_depth, first, mip).x,
-	                                           texelFetch(s_fog_gi_depth, ivec2(last.x, first.y), mip).x),
-	                              fartherDepth(texelFetch(s_fog_gi_depth, ivec2(first.x, last.y), mip).x,
-	                                           texelFetch(s_fog_gi_depth, last, mip).x));
+	float farthest = farthest_depth_under(s_fog_gi_depth, first, last, mip);
 	if(isFarDepth(farthest))
 	{
 		return false;

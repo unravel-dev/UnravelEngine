@@ -13,9 +13,7 @@
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/ecs/systems/camera_system.h>
 #include <engine/rendering/ecs/systems/rendering_system.h>
-#include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/rendering/pipeline/pipeline.h>
-#include <engine/rendering/render_feature_support.h>
 
 #include <imgui/imgui.h>
 #include <imgui_widgets/tooltips.h>
@@ -49,15 +47,17 @@ auto find_scene_camera(scene& scn, const hpp::uuid& id) -> entt::handle
     return found;
 }
 
-/// Whether the game view of @p layout draws, with @p entity, a depth that hides plants of @p scn. What else the view of a
-/// camera is culled by needs no render of its own.
-auto draws_plant_depth(const scene& scn, const screen_layout& layout, entt::handle entity) -> bool
+/// Whether the Scene view of @p view_camera draws what a camera's depth hides. What else it is culled by needs no render of that
+/// camera.
+auto reads_culling_depth(entt::handle view_camera) -> bool
 {
-    if(scn.registry->storage<foliage_component>().empty() ||
-       !get_render_feature_support().is_available(render_feature::foliage_occlusion))
-    {
-        return false;
-    }
+    const auto pipeline = view_camera.get<camera_component>().get_pipeline_data().get_pipeline();
+    return pipeline != nullptr && pipeline->reads_culling_depth();
+}
+
+/// Whether the Game view of @p layout draws @p entity's camera.
+auto draws_camera(const screen_layout& layout, entt::handle entity) -> bool
+{
     bool is_drawn = false;
     layout.for_each(
         [&](const placed_camera& placed)
@@ -102,7 +102,7 @@ auto view_culling::update(rtti::context& ctx, scene& scn, entt::handle view_came
     {
         return nullptr;
     }
-    return source_ == source::frozen ? cull_for_frozen_view(view_camera) : cull_for_scene_camera(ctx, scn);
+    return source_ == source::frozen ? cull_for_frozen_view(view_camera) : cull_for_scene_camera(ctx, scn, view_camera);
 }
 
 auto view_culling::cull_for_frozen_view(entt::handle view_camera) -> const rendering::culling_view*
@@ -121,7 +121,7 @@ auto view_culling::cull_for_frozen_view(entt::handle view_camera) -> const rende
     return &*culling_;
 }
 
-auto view_culling::cull_for_scene_camera(rtti::context& ctx, scene& scn) -> const rendering::culling_view*
+auto view_culling::cull_for_scene_camera(rtti::context& ctx, scene& scn, entt::handle view_camera) -> const rendering::culling_view*
 {
     auto& game_view = ctx.get_cached<hub>().get_panels().get_game_panel();
     // A camera sees in the shape of the screen it draws to, which a Game view that was never shown has not given it.
@@ -139,7 +139,7 @@ auto view_culling::cull_for_scene_camera(rtti::context& ctx, scene& scn) -> cons
     {
         return nullptr;
     }
-    if(draws_plant_depth(scn, layout, camera_entity_))
+    if(reads_culling_depth(view_camera) && draws_camera(layout, camera_entity_))
     {
         game_view.hold_visible_force(VIEW_CULLING_GAME_VIEW_FRAMES);
     }

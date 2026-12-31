@@ -1,0 +1,19 @@
+[inputs]
+vec2 v_texcoord0
+
+[code]
+/*
+ * Writes the surface overdraw views' count: the G-buffer's draws count a pixel's surfaces in the stencil, and a
+ * full-screen quad per stencil bit adds what the bit is worth where it is set. The overdraw debug pass draws the count
+ * as a heat ramp (particles/fs_particle_overdraw_debug.eshader).
+ */
+
+#include "common.sh"
+
+// x: the surfaces the quad's stencil bit stands for.
+uniform vec4 u_surface_overdraw;
+
+void main()
+{
+	gl_FragColor = vec4(u_surface_overdraw.x, 0.0, 0.0, 1.0);
+}

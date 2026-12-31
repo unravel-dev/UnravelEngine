@@ -62,13 +62,17 @@ void deferred::run_debug_passes(const camera& camera,
             run_overdraw_debug_pass(rview.tex_find("DECAL_OVERDRAW"), output, "Debug/Decal Overdraw Pass");
         }
     }
+    else if(is_surface_overdraw_debug_pass(debug_pass_))
+    {
+        run_surface_overdraw_debug_pass(rview, output);
+    }
     else if(debug_pass_ == debug_pass_terrain_sun_shadow)
     {
         run_terrain_sun_shadow_debug_pass(camera, rview, output);
     }
     else if(is_cluster_debug_pass(debug_pass_))
     {
-        run_cluster_debug_pass(rview, output);
+        run_cluster_debug_pass(camera, rview, output);
     }
     else if(debug_pass_ == debug_pass_ao_bent_normals)
     {
@@ -165,6 +169,45 @@ void deferred::run_particle_overdraw_debug_pass(gfx::render_view& rview, const g
     run_overdraw_debug_pass(rview.tex_find("PARTICLE_OVERDRAW"), output, "Debug/Particle Overdraw Pass");
 }
 
+void deferred::run_surface_overdraw_debug_pass(gfx::render_view& rview, const gfx::frame_buffer::ptr& output)
+{
+    auto& debug = surface_overdraw_debug_program_;
+    if(!counts_surface_overdraw(*current_run_))
+    {
+        debug_view_labels_.push_back({math::vec2(0.02f, 0.02f), "This device has no depth format to count surfaces in."});
+        return;
+    }
+    const auto depth = rview.tex_find("DEPTH");
+    if(!depth || !debug.program)
+    {
+        return;
+    }
+    if(!debug.program->begin())
+    {
+        debug_view_labels_.push_back({math::vec2(0.02f, 0.02f), "The surface overdraw views' shader is loading."});
+        return;
+    }
+    const char* target_name = "SURFACE_OVERDRAW";
+    const auto counts = rview.tex_acquire_transient(
+        target_name,
+        {.size = depth->get_size(), .format = bgfx::TextureFormat::R16F, .flags = BGFX_TEXTURE_RT});
+    gfx::render_pass pass("Debug/Surface Overdraw Count");
+    pass.bind(rview.fbo_acquire_transient(target_name, {counts, depth}).get());
+    pass.clear(BGFX_CLEAR_COLOR, 0);
+    // No shader reads a stencil here, so each of its bits adds its worth where it is set.
+    for(uint32_t bit = 0; bit < 8; ++bit)
+    {
+        const uint32_t worth = 1u << bit;
+        gfx::set_uniform(debug.u_surface_overdraw, math::vec4(float(worth), 0.0f, 0.0f, 0.0f));
+        bgfx::setState(gfx::clip_quad(1.0f) | BGFX_STATE_WRITE_R | BGFX_STATE_BLEND_ADD);
+        bgfx::setStencil(BGFX_STENCIL_TEST_EQUAL | BGFX_STENCIL_FUNC_REF(worth) | BGFX_STENCIL_FUNC_RMASK(worth) | BGFX_STENCIL_OP_FAIL_S_KEEP |
+                         BGFX_STENCIL_OP_FAIL_Z_KEEP | BGFX_STENCIL_OP_PASS_Z_KEEP);
+        bgfx::submit(pass.id, debug.program->native_handle());
+    }
+    debug.program->end();
+    run_overdraw_debug_pass(counts, output, "Debug/Surface Overdraw Pass");
+}
+
 void deferred::run_overdraw_debug_pass(const gfx::texture::ptr& overdraw, const gfx::frame_buffer::ptr& output, const char* pass_name)
 {
     if(!output || !overdraw || !particle_overdraw_debug_program_.program ||
@@ -188,14 +231,21 @@ void deferred::run_overdraw_debug_pass(const gfx::texture::ptr& overdraw, const 
 static_assert(deferred::debug_pass_cluster_levels - deferred::debug_pass_cluster_triangles == int(cluster_pass::debug_view::levels),
               "A cluster debug pass id is debug_pass_cluster_triangles + its cluster_pass::debug_view.");
 
-void deferred::run_cluster_debug_pass(gfx::render_view& rview, const gfx::frame_buffer::ptr& output)
+void deferred::run_cluster_debug_pass(const camera& camera, gfx::render_view& rview, const gfx::frame_buffer::ptr& output)
 {
-    std::string message = get_render_feature_support().get_hint(render_feature::cluster_views);
-    if(cluster_pass_)
+    std::string message = get_render_feature_support().get_hint(render_feature::cluster_rendering);
+    if(cluster_pass_ && cluster_pass_->is_running())
     {
-        shader_print_.begin_frame();
         const auto view = cluster_pass::debug_view(debug_pass_ - debug_pass_cluster_triangles);
-        message = cluster_pass_->draw_debug(rview, output, view, shader_print_);
+        message = cluster_pass_->draw_debug(rview, camera, current_run_->render_size, output, view);
+    }
+    else if(message.empty() && !cluster_pass_)
+    {
+        message = "This view draws no mesh from clusters. Turn on Clusters in the project's graphics settings.";
+    }
+    else if(message.empty())
+    {
+        message = "The clusters' shaders are loading, or Static Mesh Batching is off.";
     }
     if(!message.empty())
     {

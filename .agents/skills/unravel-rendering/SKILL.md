@@ -108,6 +108,9 @@ Pipeline, targets and draws:
 - The velocity buffer is the layout `velocity_encoding.sh` states (RG total uv motion, B object-only motion in
   pixels, A last frame's view depth). Consumers get it through their run params (a valid texture is the
   enable), classify object motion from B, and never rebuild camera motion from their own matrices.
+- A draw into the G-buffer sets its state with `set_g_buffer_state`, or hands `g_buffer_stencil_` to the class that sets the
+  state (the terrain renderer): the Surface Overdraw and Surface Layers views count its pixels in the stencil of the scene's depth, which has one
+  only while such a view is on (`counts_surface_overdraw`).
 - The G-buffer and velocity mains are shared (`vs_deferred_geom.sh`, `vs_velocity.sh`) and must raster the same
   position for the velocity pass's EQUAL depth test: change both or neither. Movers stay in the shared batches, which
   carry their previous transforms for the velocity pass (`submit_batched_velocity`).
@@ -138,7 +141,7 @@ Pipeline, targets and draws:
   a frame shares (a point light's shadow map, the GI's light list, a probe capture) never drops a light for one camera's
   distance: a pipeline step fades from `run_context::get_light_viewer`, which a probe capture has none of.
 - A run has two cameras (`culling_view.h`): `run_context::culling` decides what is drawn (frustum, layers, levels of
-  detail, draw distances, plant occlusion, the sun's cascades and everything inside a shadow map), `render_cam` draws it.
+  detail, draw distances, what is hidden, the sun's cascades and everything inside a shadow map), `render_cam` draws it.
   They are one object unless a view culls for another camera (the Scene view's Cull With). A new step asks
   `run.sees(sphere)` or `run.culling.cam` for anything it leaves out, and `render_cam` for anything it shades or projects.
 - Shadow biases are in texels (`light.h`).
@@ -167,11 +170,29 @@ Pipeline, targets and draws:
   bends, impostors, GPU cull and occlusion, GI canopy and far canopy. Their contracts (the record layout, the C++
   and shader mirrors that change together, the A/B switches) are in [foliage.md](foliage.md).
 
-- Clusters (`engine/engine/rendering/clusters/`, `cluster_pass`) draw debug views alone; the G-buffer draws models by their
-  LODs. A cluster is drawn where its own group's error does not show and its coarser group's does: every cluster of a group
+- Clusters (`engine/engine/rendering/clusters/`, `cluster_pass`; `graphics.cluster_rendering`, off by default) draw large
+  static submeshes in the G-buffer and the velocity pass of a camera run, and in the shadow maps of every run
+  (`shadow_cluster_draws`). Compute writes an index buffer over the mesh's own
+  vertices, and the batches' own programs draw it indirectly, so a material needs nothing for it. What
+  `draws_from_clusters` refuses, and the mask pass, the G-buffer of probe captures and thumbnails, draw LODs. Both paths
+  keep their error under a third of a pixel of a view 1080 high (`lod_screen_sizes.h`); a project may allow
+  clusters more, up to a pixel (`graphics.cluster_pixel_error`).
+- The index buffer the clusters are written to has a largest size. A view that may need more first counts what each of
+  `cluster_coarsening_steps` error allowances would draw and takes the least that fits (`cluster_draw_list::fill`,
+  `cs_cluster_coarsen.eshader`), so it gets coarser and no mesh goes missing; the stats show how far the error was raised.
+- A cluster's error covers what its triangles move, not what they cover: loose pieces, as leaves, would vanish one by one within
+  it. `raise_thinned_errors` (`cluster_mesh.cpp`) raises the error of a group that lost too much of its area at full detail.
+- A shadow map picks its clusters by its own texels (`SHADOW_CLUSTER_ALLOWED_TEXELS`), never by the camera: a map kept by
+  the caching would otherwise hold what another camera position asked for.
+- The buffers compute writes for clusters (`cluster_draw_buffers`) belong to the `cluster_store` and every view writes them
+  again, a shadow map too: nothing reads them after its draws, or a camera's after its run. `cluster_draw_writer` fills
+  them, `cluster_counts` reads their counters back for the statistics. Triangles past their room (`cluster_most_triangles`) are missing from the image;
+  the statistics count them as lost.
+- A cluster is drawn where its own group's error does not show and its coarser group's does: every cluster of a group
   has to come to the same answer, so both tests are one expression over the same numbers, in `cluster_view` and in
-  `clusters.sh` alike. A new test (occlusion) applies to a cluster's own bounds only after that choice, never to one of
-  the two tests.
+  `clusters.sh` alike. Any other test ([occlusion](occlusion-culling.md)) applies to a cluster's own bounds only after that choice, never to one of
+  the two tests. So does the one for clusters whose triangles the material's culling would all drop (`cluster_facing`), made
+  in the mesh's space, where a mirrored or skewed draw needs nothing for it.
 
 Shaders (procedure and per-language traps: [shader-change.md](shader-change.md)):
 
@@ -271,6 +292,7 @@ the G-buffer never hold screen AO, and direct light takes none. Read
 - Device capabilities, `--gfx-disable`, WebGL 2 and WebGPU, shader buffers: [gpu-features.md](gpu-features.md).
 - Render change tracking, the records models are culled and drawn from, shadow map caching: [change-tracking.md](change-tracking.md).
 - Foliage changes: [foliage.md](foliage.md).
+- Skipping what is hidden, of plants and clusters: [occlusion-culling.md](occlusion-culling.md).
 - GI changes: [gi.md](gi.md). Tracing rays, for GI or anything else: [ray-tracing.md](ray-tracing.md).
 - Skinned draws and palettes: [skinned-draws.md](skinned-draws.md). GPU memory paging: [gpu-paging.md](gpu-paging.md).
 - Update bgfx, its patches or the shader binary version: [dependencies.md](../unravel-build-verify/dependencies.md).

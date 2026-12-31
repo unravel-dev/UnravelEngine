@@ -1,0 +1,146 @@
+#pragma once
+
+#include <engine/assets/asset_handle.h>
+#include <engine/rendering/clusters/cluster_draw_list.h>
+#include <engine/rendering/gpu_program.h>
+#include <engine/rendering/occlusion_pyramid.h>
+#include <engine/rendering/pipeline/passes/buffer_clear.h>
+
+#include <context/context.hpp>
+#include <graphics/shader.h>
+
+#include <bgfx/bgfx.h>
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace unravel
+{
+
+/// The shader @p name of those that draw clusters.
+auto get_cluster_shader(const char* name) -> asset_handle<gfx::shader>;
+
+/**
+ * @brief Lets the graphics card pick the clusters that a view draws of a cluster_draw_list, and write the index buffer and
+ *        the indirect draws that draw them.
+ */
+class cluster_draw_writer
+{
+public:
+    cluster_draw_writer() = default;
+    cluster_draw_writer(const cluster_draw_writer&) = delete;
+    auto operator=(const cluster_draw_writer&) -> cluster_draw_writer& = delete;
+
+    /// Loads the programs, those that test occlusion only when @p tests_occlusion, where the device runs them
+    /// (render_feature::cluster_occlusion).
+    void init(rtti::context& ctx, bool tests_occlusion);
+    /// Whether it writes which cluster each triangle is of too (cluster_draw_buffers::triangles).
+    void set_writes_triangles(bool writes_triangles);
+    /// Whether the programs can run this frame.
+    auto begin() const -> bool;
+    /// Whether those that test occlusion can too.
+    auto can_test_occlusion() const -> bool;
+
+    /**
+     * @brief Dispatches in view @p view what draws the clusters of @p list, which is not empty, that its view sees and picks.
+     *        Call begin() before.
+     *
+     * Where they may find no room (cluster_draw_list::get_most_coarsening) it first counts what each error allowance would draw, and
+     * takes the least that fits.
+     *
+     * The draws may follow in the same view, whose dispatches run first, or in a later one.
+     * @param store Holds the clusters and the buffers.
+     * @param phase The buffers to write (cluster_store::get_draw_buffers): the draws of what was written into them before have
+     *        to be in an earlier view.
+     * @param occlusion Hides nothing unless can_test_occlusion().
+     */
+    auto dispatch(bgfx::ViewId view,
+                  const cluster_draw_list& list,
+                  cluster_store& store,
+                  size_t phase,
+                  const occlusion_input& occlusion = {}) -> const cluster_draw_buffers&;
+
+    /**
+     * @brief The second pass of the last dispatch(), which gave @p buffers with one for @p list: draws the clusters it put aside
+     *        that @p pyramid, of what this frame drew so far, does not hide. A null one hides none.
+     * @param view One after that pyramid's, and before the one its draws are in.
+     */
+    void dispatch_revealed(bgfx::ViewId view,
+                           const cluster_draw_list& list,
+                           const cluster_store& store,
+                           const cluster_draw_buffers& buffers,
+                           const occlusion_pyramid* pyramid);
+
+    /// Submits @p count draws of @p shape from @p first_draw on, with the state and their instances set. It binds the vertices
+    /// alone: the indices of the mesh are not read, so a mesh drawn from clusters everywhere lets paging drop them. Those of a
+    /// second pass, if it has one, go into @p revealed_view: the same one, a later one, or UINT16_MAX to leave them out.
+    static void submit(bgfx::ViewId view,
+                       bgfx::ViewId revealed_view,
+                       bgfx::ProgramHandle program,
+                       const mesh& shape,
+                       const cluster_draw_buffers& buffers,
+                       uint32_t first_draw,
+                       uint32_t count);
+
+private:
+    struct cluster_programs : uniforms_cache
+    {
+        void cache_uniforms();
+
+        gfx::program::uniform_ptr u_cluster_view;
+        gfx::program::uniform_ptr u_cluster_args;
+        gfx::program::uniform_ptr u_cluster_pass;
+        occlusion_uniforms occlusion;
+        std::unique_ptr<gpu_program> cull;
+        std::unique_ptr<gpu_program> count;
+        std::unique_ptr<gpu_program> coarsen;
+        /// cs_cluster_occlusion.eshader, null where it is not wanted or the device cannot run it.
+        std::unique_ptr<gpu_program> cull_occlusion;
+        std::unique_ptr<gpu_program> count_occlusion;
+        std::unique_ptr<gpu_program> cull_revealed;
+        std::unique_ptr<gpu_program> draw_args;
+        std::unique_ptr<gpu_program> indices;
+        /// Null while it does not write the triangles.
+        std::unique_ptr<gpu_program> indices_triangles;
+    };
+
+    /// Buffers of rows the CPU writes anew each time: one for each time in a frame, as an update holds for the whole frame.
+    struct cpu_rows
+    {
+        cpu_rows() = default;
+        ~cpu_rows();
+        cpu_rows(const cpu_rows&) = delete;
+        auto operator=(const cpu_rows&) -> cpu_rows& = delete;
+
+        struct buffer
+        {
+            bgfx::DynamicVertexBufferHandle handle{bgfx::kInvalidHandle};
+            uint32_t capacity = 0;
+        };
+
+        void upload(const void* rows, uint32_t row_count);
+        void bind(uint8_t stage) const;
+
+        std::vector<buffer> buffers;
+        size_t used = 0;
+        uint32_t frame = 0;
+    };
+
+    /// Binds what every program that cluster_cull.sh makes reads and writes, to pick of @p list what goes into @p buffers.
+    void bind_cull(const cluster_draw_list& list, const cluster_draw_buffers& buffers, const cluster_store& store) const;
+    /// Binds what those that test occlusion do besides.
+    void bind_occlusion(const cluster_draw_list& list, const cluster_draw_buffers& buffers, const occlusion_pyramid* pyramid, bool is_revealed) const;
+    /// Tells a program which of the two passes it works for.
+    void set_pass(const cluster_draw_buffers& buffers, bool is_revealed) const;
+    /// Dispatches what writes the draws and the indices of the clusters that a pass picked.
+    void dispatch_draws(bgfx::ViewId view, const cluster_draw_buffers& buffers, const cluster_store& store, bool is_revealed) const;
+
+    cluster_programs programs_;
+    buffer_clear counter_clear_;
+    cpu_rows instance_rows_;
+    cpu_rows chunk_rows_;
+    bool writes_triangles_ = false;
+};
+
+} // namespace unravel

@@ -62,8 +62,10 @@ constexpr std::uint8_t DIMENSION_3D = 6;
 /// OpenGL guarantees image units 0-7.
 constexpr int MAX_IMAGE_STAGE = 7;
 /// Compute shaders of no single feature: utilities that serve several, and the vertex stream check
-/// (--gfx-check-vertex-streams). They bind no image and stay within any device's bindings.
-constexpr const char* UTILITY_SHADERS[] = {"cs_clear_uints", "vertex_stream_check/cs_vertex_stream_check"};
+/// (--gfx-check-vertex-streams). They stay within any device's bindings and bind no image, but for the RGBA8 one that the
+/// copied counts go to: gpu_count_readback asks the device whether it writes that.
+constexpr const char* COPY_COUNTS_SHADER = "cs_copy_counts";
+constexpr const char* UTILITY_SHADERS[] = {"cs_clear_uints", COPY_COUNTS_SHADER, "vertex_stream_check/cs_vertex_stream_check"};
 constexpr std::uint8_t UTILITY_COMPUTE_BINDINGS = 8;
 
 struct shader_image
@@ -244,8 +246,10 @@ void check_shader(const std::string& shader,
                                         });
     if(is_utility)
     {
-        check(bindings.images.empty() && bindings.max_stage + 1 <= UTILITY_COMPUTE_BINDINGS,
-              shader + " stays a utility: no images, at most 8 bindings");
+        const bool has_asked_images = shader == COPY_COUNTS_SHADER && bindings.images.size() == 1 &&
+                                      bindings.images[0].format == bgfx::TextureFormat::RGBA8;
+        check((bindings.images.empty() || has_asked_images) && bindings.max_stage + 1 <= UTILITY_COMPUTE_BINDINGS,
+              shader + " stays a utility: no images its users do not ask for, at most 8 bindings");
         return;
     }
     const auto feature = find_shader_render_feature(shader);

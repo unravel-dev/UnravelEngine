@@ -97,7 +97,8 @@ void dispatch_indirect(bgfx::ViewId _id,
                        uint32_t _num = 1,
                        uint8_t _flags = BGFX_DISCARD_ALL);
 
-/// Indirect draw, skipped like @ref dispatch on a device without indirect draws.
+/// Indirect draws, skipped like @ref dispatch on a device without them. Where the device cannot take several in a call
+/// (device_caps::has_reliable_multi_draw) each is a draw of its own, and counts as one against the most a frame holds.
 void submit_indirect(bgfx::ViewId _id,
                      bgfx::ProgramHandle _program,
                      bgfx::IndirectBufferHandle _indirectHandle,

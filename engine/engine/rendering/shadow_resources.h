@@ -8,6 +8,7 @@
 #include <engine/rendering/light.h>
 #include <engine/rendering/material_graph/graph_material_programs.h>
 #include <engine/rendering/model_render_records.h>
+#include <engine/rendering/shadow_cluster_draws.h>
 
 #include <context/context.hpp>
 
@@ -151,9 +152,12 @@ struct gathered_casters
 
     void clear();
 
-    /// One entry a view, a cascade or a face: the batched submeshes, the skinned ones among them (skinned mesh
-    /// batching), and the runs of packed instances the instanced sources add.
+    /// One entry a view, a cascade or a face: the batched submeshes, those drawn from clusters (shadow_cluster_draws),
+    /// the skinned ones (skinned mesh batching), and the runs of packed instances the instanced sources add.
     std::vector<shadow_batch_collector> batches;
+    std::vector<shadow_batch_collector> cluster_batches;
+    /// The meshes whose clusters were asked for, those that are still being opened too. One may be there more than once.
+    std::vector<const mesh*> cluster_meshes;
     std::vector<shadow_batch_collector> skinned_batches;
     std::vector<instanced_run_list> runs;
     std::vector<individual_caster> individuals;
@@ -193,13 +197,22 @@ public:
      * the frame a scene appears in pays for them rather than the one a light comes into view in, and a project whose
      * lights cast no shadows never does. Wishes for the ones the run may use (shadow_programs::request), and releases
      * those no caster used for a while.
+     * @param clusters What the run draws its large casters from; null for their levels of detail.
+     * @param counts_clusters shadow_cluster_draws::begin_run counts_drawn.
      */
-    void begin_run(const feature_limits& limits, const casting_lights& lights);
+    void begin_run(const feature_limits& limits, const casting_lights& lights, cluster_store* clusters, bool counts_clusters);
+
+    /// What draws casters from clusters; null while the run draws none.
+    auto get_cluster_draws() const -> shadow_cluster_draws*;
+    /// Lets go of it, for a project that does not draw from clusters any more.
+    void release_cluster_draws();
 
 private:
     shadow_uniforms uniforms_;
     std::unique_ptr<shadow_programs> programs_;
     gathered_casters casters_;
+    /// Made by the first run that draws from clusters.
+    std::unique_ptr<shadow_cluster_draws> cluster_draws_;
 };
 
 } // namespace shadow

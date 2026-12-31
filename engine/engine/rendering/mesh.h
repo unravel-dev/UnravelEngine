@@ -311,6 +311,10 @@ public:
      * @brief Structure describing an individual "piece" of the mesh, often grouped by material, but can be any
      * arbitrary collection of triangles.
      */
+    /// The least triangles of a submesh that is worth drawing from clusters (cluster_pass): each instance costs an indirect
+    /// draw then, where those of a batch share one.
+    static constexpr uint32_t DENSE_TRIANGLE_COUNT = 4096;
+
     struct submesh
     {
         ///< The unique user assigned "data group" that can be used to separate submeshes.
@@ -327,6 +331,9 @@ public:
         math::bbox bbox{};
 
         bool skinned{};
+        ///< How many levels of detail, from full detail on, draw it with at least DENSE_TRIANGLE_COUNT triangles. Known at
+        ///< full detail alone.
+        uint8_t dense_lods{0};
 
         ///< Import-stable identifier (hash of the source mesh name + disambiguation).
         ///< Survives reimports that reorder submeshes; 0 means "not assigned" and callers
@@ -1599,7 +1606,7 @@ protected:
     /// See get_lod_unseen_sizes.
     lod_unseen_sizes lod_unseen_sizes_{};
 
-    /// Compares the submeshes of the levels, whenever those are set.
+    /// Compares the submeshes of the levels, whenever those are set: has_same_submeshes(), and submesh::dense_lods.
     void update_same_submeshes();
     /// See has_same_submeshes.
     bool has_same_submeshes_ = false;

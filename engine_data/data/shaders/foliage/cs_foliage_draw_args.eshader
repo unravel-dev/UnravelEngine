@@ -4,9 +4,6 @@ default
 // reveal: the default for the first of two passes (foliage_gpu_cull_layout), which also writes the second pass's
 // dispatch (a thread a plant the first pass put aside) and empties the second pass's draws until it writes theirs.
 reveal                    FOLIAGE_DRAW_REVEAL
-// total: one thread writes the totals into a 2 x 1 RGBA8 image, a byte a channel, for the statistics to read back: the
-// plants, then their triangles.
-total                     FOLIAGE_DRAW_TOTAL
 
 [code]
 /*
@@ -23,28 +20,6 @@ total                     FOLIAGE_DRAW_TOTAL
 /// x = draws, y = the counter the plants drawn add up in (their triangles in the next), z = the counter of the pass's
 /// first key, w = the argument of its first draw.
 uniform vec4 u_foliage_draw_args;
-
-#if FOLIAGE_DRAW_TOTAL
-
-BUFFER_RO(s_foliage_counters, uint, 0);
-IMAGE2D_WO(s_foliage_drawn, rgba8, 1);
-
-/// Writes @p _total into texel @p _texel, a byte a channel.
-void store_total(int _texel, uint _total)
-{
-	vec4 bytes = vec4(float(_total & 0xFFu), float((_total >> 8u) & 0xFFu), float((_total >> 16u) & 0xFFu), float(_total >> 24u));
-	imageStore(s_foliage_drawn, ivec2(_texel, 0), bytes * (1.0 / 255.0));
-}
-
-NUM_THREADS(1, 1, 1)
-void main()
-{
-	uint counter = uint(u_foliage_draw_args.y);
-	store_total(0, s_foliage_counters[counter]);
-	store_total(1, s_foliage_counters[counter + 1u]);
-}
-
-#else
 
 /// foliage_cull_draw a draw: its run's key, index count, first index, unused.
 BUFFER_RO(s_foliage_draws, uint, 0);
@@ -105,5 +80,3 @@ void main()
 	atomicFetchAndAdd(s_foliage_counters[counter], instances, previous);
 	atomicFetchAndAdd(s_foliage_counters[counter + 1u], instances * (index_count / 3u), previous);
 }
-
-#endif

@@ -77,6 +77,9 @@ enum class visualization_mode : int
     cluster_triangles = 65,
     clusters = 66,
     cluster_levels = 67,
+    /// How often the G-buffer shaded each pixel, and how many surfaces it was sent there, blended over the finished image.
+    surface_overdraw = 68,
+    surface_layers = 69,
 };
 
 /// Menu grouping. Ordering here is the order the groups appear in the viewport menu.

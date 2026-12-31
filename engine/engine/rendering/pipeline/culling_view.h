@@ -32,7 +32,7 @@ struct culling_view
     const camera& cam;
     /// The layers to draw (pipeline::is_on_rendered_layer).
     layer_mask layers;
-    /// The view @ref cam renders into: the depth it last drew hides plants.
+    /// The view @ref cam renders into: the depth it last drew hides plants and clusters.
     const gfx::render_view& rview;
     /// How many render frames old that depth may be to hide them. The views of a frame render in turn, and a frame can be
     /// submitted between two of them; an older one was drawn by a camera that no longer renders.

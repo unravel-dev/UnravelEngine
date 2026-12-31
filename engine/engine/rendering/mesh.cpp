@@ -3616,17 +3616,13 @@ auto mesh::generate_lods_for_load_data(load_data& data,
 
 namespace
 {
-/// How much the distance most of a level keeps from full detail weighs against its other errors. A surface that moved
-/// leans too, and light shows that from a third of the distance on; a few points that moved farther show no lit patch.
-constexpr float LOD_COMMON_SHAPE_ERROR_WEIGHT = 3.0f;
-
 /// The screen size below which nobody sees that @p lod is not full detail (get_lod_unseen_sizes).
 auto get_lod_unseen_size(const mesh::lod_load_data& lod) -> float
 {
     // The simplifier's error tells of the normals and the texture coordinates too, but is a mean, which misses how far the
     // surface moved.
     return get_unseen_error_screen_size(
-        std::max({lod.simplification_error, lod.shape_error, lod.common_shape_error * LOD_COMMON_SHAPE_ERROR_WEIGHT}));
+        std::max({lod.simplification_error, lod.shape_error, lod.common_shape_error * COMMON_SHAPE_ERROR_WEIGHT}));
 }
 } // namespace
 
@@ -3784,6 +3780,16 @@ void mesh::update_same_submeshes()
                                          {
                                              return level->skinned == base->skinned && level->data_group_id == base->data_group_id;
                                          });
+    }
+    for(size_t index = 0; index < mesh_submeshes_.size(); ++index)
+    {
+        uint32_t dense_lods = 0;
+        while(has_same_submeshes_ && dense_lods < lod_count_ &&
+              get_submeshes(dense_lods)[index]->face_count >= DENSE_TRIANGLE_COUNT)
+        {
+            ++dense_lods;
+        }
+        mesh_submeshes_[index]->dense_lods = uint8_t(std::min<uint32_t>(dense_lods, UINT8_MAX));
     }
 }
 

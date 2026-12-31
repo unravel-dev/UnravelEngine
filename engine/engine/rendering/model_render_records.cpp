@@ -91,7 +91,8 @@ auto read_draw_material(const model& drawn, uint32_t group) -> hpp::optional<mod
                                shadow.cull,
                                shadow.casts_shadow,
                                is_mirrored_batch(*materials.drawn, true),
-                               is_forward};
+                               is_forward,
+                               graph != nullptr && graph->uses_world_position_offset()};
 }
 
 /// Adds to @p drawn the parts of level @p mesh_lod of the mesh of @p handle.
@@ -316,6 +317,7 @@ auto model_render_records::write_sole_draw(uint32_t slot, const math::mat4& worl
         return false;
     }
     draw.mesh_ptr = shape;
+    draw.dense_lods = shape->get_submesh(0, 0)->dense_lods;
     draw.material = *drawn_material;
     draw.pass = pass_;
     const auto* proxies = model_comp.find_current_proxies();
@@ -377,6 +379,17 @@ auto model_draw_ways::get_lone_skinning(const model_component& model_comp) const
 auto drawn_model::is_morphed() const -> bool
 {
     return records_->get_component(slot_).get_morph_deform_binding() != nullptr;
+}
+
+auto drawn_model::has_set_level() const -> bool
+{
+    const auto& shown = records_->get_component(slot_).get_drawn_model();
+    return shown.get_lod_override_enabled() || shown.get_lod_selection_bias() != 0.0f || !shown.get_lod_screen_sizes().empty();
+}
+
+auto drawn_model::get_mesh(const model_draw& draw) const -> const asset_handle<mesh>&
+{
+    return records_->get_component(slot_).get_drawn_model().get_lod(draw.model_lod);
 }
 
 auto drawn_model::acquire_palette_rows(bool with_previous) const -> skinning_palette_buffer::model_rows

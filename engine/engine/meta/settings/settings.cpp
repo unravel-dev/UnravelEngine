@@ -694,6 +694,33 @@ REFLECT_INLINE(settings::graphics_settings)
                             "Draw the skinned meshes that share a mesh and a material with one instanced draw call "
                             "instead of a draw call each. Off, the batching programs are not built."},
         })
+        .data<&settings::graphics_settings::cluster_rendering>("cluster_rendering"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "cluster_rendering"},
+            entt::attribute{"pretty_name", "Clusters"},
+            entt::attribute{"tooltip",
+                            "Draw large static meshes and their shadows from clusters of triangles. The graphics card "
+                            "leaves out the clusters that are out of view and picks the level of detail of each one by the "
+                            "error it would show on screen or in the shadow map, so a mesh is detailed where it is near and "
+                            "coarse where it is far. "
+                            "The clusters of a mesh are built the first time a view shows it, which can take seconds for "
+                            "millions of triangles, and it keeps its levels of detail until then. Models with a level "
+                            "of detail override, bias or screen sizes of their own are drawn from the levels of detail. "
+                            "Needs Static Mesh Batching."},
+        })
+        .data<&settings::graphics_settings::cluster_pixel_error>("cluster_pixel_error"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "cluster_pixel_error"},
+            entt::attribute{"pretty_name", "Cluster Pixel Error"},
+            entt::attribute{"tooltip",
+                            "How far the surface of a mesh drawn from clusters may lie from its full detail on a camera's "
+                            "screen, in pixels of a view 1080 pixels high. At the default of a third of a pixel nobody sees "
+                            "the difference. A larger value draws fewer triangles, and fine detail may change visibly as the "
+                            "camera moves. Shadow maps pick their clusters by their own resolution."},
+            entt::attribute{"min", settings::graphics_settings::min_cluster_pixel_error},
+            entt::attribute{"max", settings::graphics_settings::max_cluster_pixel_error},
+            entt::attribute{"step", 0.01f},
+        })
         .data<&settings::graphics_settings::shadow_map_caching>("shadow_map_caching"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "shadow_map_caching"},
@@ -782,6 +809,8 @@ SAVE_INLINE(settings::graphics_settings)
     try_save(ar, ser20::make_nvp("render_scale", obj.render_scale));
     try_save(ar, ser20::make_nvp("limits", obj.limits));
     try_save(ar, ser20::make_nvp("skinned_mesh_batching", obj.skinned_mesh_batching));
+    try_save(ar, ser20::make_nvp("cluster_rendering", obj.cluster_rendering));
+    try_save(ar, ser20::make_nvp("cluster_pixel_error", obj.cluster_pixel_error));
     try_save(ar, ser20::make_nvp("shadow_map_caching", obj.shadow_map_caching));
     try_save(ar, ser20::make_nvp("reflection_probe_faces_per_frame", obj.reflection_probe_faces_per_frame));
     try_save(ar, ser20::make_nvp("material_quality", obj.material_quality));
@@ -798,6 +827,8 @@ LOAD_INLINE(settings::graphics_settings)
     try_load(ar, ser20::make_nvp("render_scale", obj.render_scale));
     try_load(ar, ser20::make_nvp("limits", obj.limits));
     try_load(ar, ser20::make_nvp("skinned_mesh_batching", obj.skinned_mesh_batching));
+    try_load(ar, ser20::make_nvp("cluster_rendering", obj.cluster_rendering));
+    try_load(ar, ser20::make_nvp("cluster_pixel_error", obj.cluster_pixel_error));
     try_load(ar, ser20::make_nvp("shadow_map_caching", obj.shadow_map_caching));
     try_load(ar, ser20::make_nvp("reflection_probe_faces_per_frame", obj.reflection_probe_faces_per_frame));
     try_load(ar, ser20::make_nvp("material_quality", obj.material_quality));

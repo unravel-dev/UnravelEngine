@@ -11,12 +11,10 @@
 
 #include <graphics/device_caps.h>
 #include <graphics/graphics.h>
-#include <graphics/utils/bgfx_utils.h>
 #include <logging/logging.h>
 
 #include <algorithm>
 #include <array>
-#include <mutex>
 
 namespace unravel
 {
@@ -34,14 +32,11 @@ constexpr uint8_t CULL_RUNS_STAGE = 3;
 constexpr uint8_t CULL_COUNTERS_STAGE = 4;
 constexpr uint8_t CULL_RECORDS_STAGE = 5;
 constexpr uint8_t CULL_HIDDEN_STAGE = 6;
-constexpr uint8_t CULL_OCCLUSION_STAGE = 7;
 /// The stages cs_foliage_draw_args.eshader binds its buffers at, and its total variant.
 constexpr uint8_t ARGS_DRAWS_STAGE = 0;
 constexpr uint8_t ARGS_COUNTERS_STAGE = 1;
 constexpr uint8_t ARGS_RUNS_STAGE = 2;
 constexpr uint8_t ARGS_OUTPUT_STAGE = 3;
-constexpr uint8_t TOTAL_COUNTERS_STAGE = 0;
-constexpr uint8_t TOTAL_IMAGE_STAGE = 1;
 /// Threads a group of cs_foliage_draw_args.eshader.
 constexpr uint32_t ARGS_GROUP_SIZE = 64;
 /// The least a buffer is made for: a few chunks, draws or records.
@@ -49,31 +44,16 @@ constexpr uint32_t MIN_CAPACITY = 64;
 /// Frames over which the pool keeps the most sets a frame used.
 constexpr uint32_t POOL_TRIM_FRAMES = 600;
 
-/// The triangles the views' GPU-culled plants drew, by render frame: the frame being added to, and the one before.
-struct frame_triangles
-{
-    std::mutex mutex;
-    uint32_t frame = 0;
-    uint32_t total = 0;
-    uint32_t previous_total = 0;
-};
-
-auto get_frame_triangles() -> frame_triangles&
-{
-    static frame_triangles triangles;
-    return triangles;
-}
-
 /// Makes @p handle hold at least @p wanted uints, for the kernels to read (@p access).
 void reserve_uints(bgfx::DynamicIndexBufferHandle& handle, uint32_t& capacity, uint32_t wanted, uint16_t access)
 {
-    if(bgfx::isValid(handle) && capacity >= wanted)
-    {
-        return;
-    }
-    destroy_handle(handle);
-    capacity = grow_capacity(capacity, wanted, MIN_CAPACITY);
-    handle = bgfx::createDynamicIndexBuffer(capacity, access | BGFX_BUFFER_INDEX32);
+    gpu_resource::reserve_buffer(handle,
+                                 capacity,
+                                 {wanted, MIN_CAPACITY},
+                                 [access](uint32_t count)
+                                 {
+                                     return bgfx::createDynamicIndexBuffer(count, access | BGFX_BUFFER_INDEX32);
+                                 });
 }
 
 /// Writes @p data (structs of whole uints) into @p handle from its start.
@@ -109,7 +89,7 @@ auto make_cull_planes(const foliage_gpu_culler::cull_view& view)
 /// Whether @p view brings a pyramid to test occlusion against: a camera's view whose last frame left one.
 auto has_occlusion_input(const foliage_gpu_culler::cull_view& view) -> bool
 {
-    return !view.is_shadow && view.occlusion != nullptr && view.occlusion->pyramid;
+    return !view.is_shadow && view.occlusion.pyramid != nullptr;
 }
 
 /// Whether @p draw's plants are in its GPU store, ready for a kernel to read.
@@ -118,34 +98,6 @@ auto is_store_ready(const foliage_view_draw& draw) -> bool
     return draw.gpu != nullptr && draw.gpu->is_ready();
 }
 } // namespace
-
-void add_foliage_gpu_triangles(uint32_t triangles)
-{
-    auto& counts = get_frame_triangles();
-    const uint32_t frame = gfx::get_render_frame();
-    std::lock_guard<std::mutex> lock(counts.mutex);
-    if(counts.frame != frame)
-    {
-        // The frame added to before is complete: this frame's previous one when no frame without views came between.
-        counts.previous_total = counts.frame + 1 == frame ? counts.total : 0;
-        counts.frame = frame;
-        counts.total = 0;
-    }
-    counts.total += triangles;
-}
-
-auto get_foliage_gpu_triangles() -> uint32_t
-{
-    auto& counts = get_frame_triangles();
-    const uint32_t frame = gfx::get_render_frame();
-    std::lock_guard<std::mutex> lock(counts.mutex);
-    if(counts.frame == frame)
-    {
-        return counts.previous_total;
-    }
-    // Nothing was added this frame yet: the last frame's total, unless no view drew plants then.
-    return counts.frame + 1 == frame ? counts.total : 0;
-}
 
 foliage_gpu_culler::buffers::~buffers()
 {
@@ -179,10 +131,7 @@ void foliage_gpu_culler::programs::cache_uniforms()
                   bgfx::UniformType::Vec4,
                   uint16_t(FOLIAGE_INTERACTION_STAMPS * 2));
     cache_uniform(nullptr, u_foliage_cull_pass, "u_foliage_cull_pass", bgfx::UniformType::Vec4);
-    cache_uniform(nullptr, u_foliage_cull_occlusion, "u_foliage_cull_occlusion", bgfx::UniformType::Vec4);
-    cache_uniform(nullptr, u_foliage_cull_occlusion_eye, "u_foliage_cull_occlusion_eye", bgfx::UniformType::Vec4);
-    cache_uniform(nullptr, u_foliage_cull_occlusion_view_proj, "u_foliage_cull_occlusion_view_proj", bgfx::UniformType::Mat4);
-    cache_uniform(nullptr, s_foliage_occlusion, "s_foliage_occlusion", bgfx::UniformType::Sampler);
+    occlusion.cache_uniforms();
     cache_uniform(nullptr, u_foliage_draw_args, "u_foliage_draw_args", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_foliage_draw_reveal, "u_foliage_draw_reveal", bgfx::UniformType::Vec4);
 }
@@ -209,7 +158,6 @@ auto foliage_gpu_culler::init(rtti::context& ctx) -> bool
     programs_.cull = std::make_unique<gpu_program>(cull);
     programs_.cull_shadow = std::make_unique<gpu_program>(cull, "shadow");
     programs_.draw_args = std::make_unique<gpu_program>(draw_args);
-    programs_.draw_total = std::make_unique<gpu_program>(draw_args, "total");
     if(get_render_feature_support().is_available(render_feature::foliage_occlusion))
     {
         const auto occlusion = am.get_asset<gfx::shader>("engine:/data/shaders/foliage/cs_foliage_occlusion.eshader");
@@ -218,6 +166,7 @@ auto foliage_gpu_culler::init(rtti::context& ctx) -> bool
         programs_.draw_args_reveal = std::make_unique<gpu_program>(draw_args, "reveal");
     }
     clear_.init(ctx);
+    count_readback_.init(ctx);
     if(!can_cull())
     {
         APPLOG_WARNING("The foliage culling compute programs failed to load, so foliage is culled on the CPU.");
@@ -236,8 +185,8 @@ void foliage_gpu_culler::release()
     programs_.cull_revealed.reset();
     programs_.draw_args.reset();
     programs_.draw_args_reveal.reset();
-    programs_.draw_total.reset();
     clear_.release();
+    count_readback_.release();
     is_supported_ = false;
 }
 
@@ -290,21 +239,23 @@ void foliage_gpu_culler::fill_buffers(buffers& set, const foliage_gpu_cull_plan&
     reserve_uints(set.counters, set.counter_capacity, layout.get_counter_count(), BGFX_BUFFER_COMPUTE_READ_WRITE);
     if(layout.has_occlusion)
     {
-        // Every plant tested can be put aside once.
-        reserve_uints(set.hidden, set.hidden_capacity, plan.tested_instances, BGFX_BUFFER_COMPUTE_READ_WRITE);
+        // Every plant tested can be put aside once, for a second pass alone: the program binds the buffer without one too.
+        reserve_uints(set.hidden, set.hidden_capacity, layout.has_second_pass ? plan.tested_instances : 0, BGFX_BUFFER_COMPUTE_READ_WRITE);
     }
-    if(!bgfx::isValid(set.records) || set.record_capacity < layout.get_record_capacity())
-    {
-        destroy_handle(set.records);
-        set.record_capacity = grow_capacity(set.record_capacity, layout.get_record_capacity(), MIN_CAPACITY);
-        set.records = bgfx::createDynamicVertexBuffer(set.record_capacity, gpu_resource::get_vec4_layout(), BGFX_BUFFER_COMPUTE_WRITE);
-    }
-    if(!bgfx::isValid(set.args) || set.args_capacity < layout.get_args_capacity())
-    {
-        destroy_handle(set.args);
-        set.args_capacity = grow_capacity(set.args_capacity, layout.get_args_capacity(), MIN_CAPACITY);
-        set.args = bgfx::createIndirectBuffer(set.args_capacity);
-    }
+    gpu_resource::reserve_buffer(set.records,
+                                 set.record_capacity,
+                                 {layout.get_record_capacity(), MIN_CAPACITY},
+                                 [](uint32_t count)
+                                 {
+                                     return bgfx::createDynamicVertexBuffer(count, gpu_resource::get_vec4_layout(), BGFX_BUFFER_COMPUTE_WRITE);
+                                 });
+    gpu_resource::reserve_buffer(set.args,
+                                 set.args_capacity,
+                                 {layout.get_args_capacity(), MIN_CAPACITY},
+                                 [](uint32_t count)
+                                 {
+                                     return bgfx::createIndirectBuffer(count);
+                                 });
     upload_uints(set.chunks, plan.chunks);
     upload_uints(set.types, plan.types);
     upload_uints(set.runs, plan.runs);
@@ -360,23 +311,14 @@ void foliage_gpu_culler::bind_interaction(const foliage_interaction* interaction
     gfx::set_uniform(programs_.u_foliage_cull_interaction, box.data(), uint16_t(box.size()));
 }
 
-void foliage_gpu_culler::bind_occlusion(const buffers& set, const foliage_occlusion* occlusion, uint32_t counter_base, uint32_t record_base) const
+void foliage_gpu_culler::bind_occlusion(const buffers& set, const occlusion_pyramid* occlusion, uint32_t counter_base, uint32_t record_base) const
 {
+    const uint32_t aside_capacity = set.layout.has_second_pass ? set.hidden_capacity : 0;
     bgfx::setBuffer(CULL_HIDDEN_STAGE, set.hidden, bgfx::Access::ReadWrite);
     gfx::set_uniform(programs_.u_foliage_cull_pass,
-                     math::vec4(float(counter_base), float(record_base), float(set.layout.get_hidden_counter()), float(set.hidden_capacity)));
-    if(occlusion == nullptr || !occlusion->pyramid)
-    {
-        // A pyramid without mips hides nothing.
-        gfx::set_texture(programs_.s_foliage_occlusion, CULL_OCCLUSION_STAGE, default_textures::get().black_texture());
-        gfx::set_uniform(programs_.u_foliage_cull_occlusion, math::vec4(1.0f, 1.0f, 0.0f, 0.0f));
-        return;
-    }
-    const auto& info = occlusion->pyramid->info;
-    gfx::set_texture(programs_.s_foliage_occlusion, CULL_OCCLUSION_STAGE, occlusion->pyramid);
-    gfx::set_uniform(programs_.u_foliage_cull_occlusion, math::vec4(float(info.width), float(info.height), float(info.numMips), 0.0f));
-    gfx::set_uniform(programs_.u_foliage_cull_occlusion_eye, math::vec4(occlusion->eye, 0.0f));
-    gfx::set_uniform(programs_.u_foliage_cull_occlusion_view_proj, occlusion->view_proj);
+                     math::vec4(float(counter_base), float(record_base), float(set.layout.get_hidden_counter()), float(aside_capacity)));
+    // The plants stand where they do in the world.
+    programs_.occlusion.bind(occlusion, math::vec3(0.0f));
 }
 
 void foliage_gpu_culler::dispatch_cull(uint16_t view_id,
@@ -390,7 +332,7 @@ void foliage_gpu_culler::dispatch_cull(uint16_t view_id,
     bind_cull(set, draw, plan, view);
     if(tests_occlusion)
     {
-        bind_occlusion(set, view.occlusion, 0, 0);
+        bind_occlusion(set, view.occlusion.pyramid, 0, 0);
     }
     // A group a chunk, folded into rows; the last row's groups past the last chunk test nothing.
     dispatch_folded_groups(view_id, cull->native_handle(), uint32_t(plan.chunks.size()));
@@ -421,15 +363,10 @@ void foliage_gpu_culler::dispatch_draw_args(uint16_t view_id, const buffers& set
 
 void foliage_gpu_culler::dispatch_drawn_count(uint16_t view_id, const buffers& set)
 {
-    if(!bgfx::isValid(set.drawn))
+    if(bgfx::isValid(set.drawn) && count_readback_.begin())
     {
-        return;
+        count_readback_.copy(view_id, set.counters, set.layout.get_drawn_counter(), set.drawn);
     }
-    bgfx::setBuffer(TOTAL_COUNTERS_STAGE, set.counters, bgfx::Access::Read);
-    bgfx::setImage(TOTAL_IMAGE_STAGE, set.drawn, 0, bgfx::Access::Write, bgfx::TextureFormat::RGBA8);
-    gfx::set_uniform(programs_.u_foliage_draw_args, math::vec4(0.0f, float(set.layout.get_drawn_counter()), 0.0f, 0.0f));
-    gfx::dispatch(view_id, programs_.draw_total->native_handle(), 1, 1, 1);
-    programs_.draw_total->end();
 }
 
 auto foliage_gpu_culler::dispatch(uint16_t view_id,
@@ -446,19 +383,18 @@ auto foliage_gpu_culler::dispatch(uint16_t view_id,
     auto& set = acquire();
     set.layout = {uint32_t(plan.runs.size()), plan.record_count, uint32_t(draws.size())};
     set.layout.has_occlusion = has_occlusion_input(view) && can_test_occlusion();
-    set.layout.has_second_pass = set.layout.has_occlusion && view.has_second_pass;
+    set.layout.has_second_pass = set.layout.has_occlusion && view.occlusion.has_second_pass;
     fill_buffers(set, plan, draws);
     // The counters start over, then the cull appends, then the arguments read the counts.
     clear_.dispatch(view_id, set.counters, 0, set.layout.get_counter_count());
     dispatch_cull(view_id, set, draw, plan, view);
     dispatch_draw_args(view_id, set, 0, 0);
-    const bool can_count = begin_program(programs_.draw_total) && gfx::get_device_caps().can_write_image(bgfx::TextureFormat::RGBA8);
-    if(view.counts_drawn && can_count && !bgfx::isValid(set.drawn))
+    if(view.counts_drawn && !bgfx::isValid(set.drawn) && count_readback_.begin())
     {
-        set.drawn = bgfx::createTexture2D(2, 1, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_POINT);
+        set.drawn = gpu_count_readback::make_image();
     }
     // A count of two passes is read after the second.
-    if(view.counts_drawn && can_count && !set.layout.has_second_pass)
+    if(view.counts_drawn && !set.layout.has_second_pass)
     {
         dispatch_drawn_count(view_id, set);
     }
@@ -470,7 +406,7 @@ void foliage_gpu_culler::dispatch_revealed(uint16_t view_id,
                                            const foliage_view_draw& draw,
                                            const foliage_gpu_cull_plan& plan,
                                            const cull_view& view,
-                                           const foliage_occlusion* occlusion)
+                                           const occlusion_pyramid* occlusion)
 {
     const auto& layout = set.layout;
     // Decided with the first pass (dispatch), which emptied the twins this fills: no other test may skip it.
@@ -484,37 +420,10 @@ void foliage_gpu_culler::dispatch_revealed(uint16_t view_id,
     gfx::dispatch_indirect(view_id, programs_.cull_revealed->native_handle(), set.args, layout.get_reveal_dispatch(), 1);
     programs_.cull_revealed->end();
     dispatch_draw_args(view_id, set, layout.get_revealed_counter_base(), layout.get_revealed_draw_base());
-    if(view.counts_drawn && begin_program(programs_.draw_total))
+    if(view.counts_drawn)
     {
         dispatch_drawn_count(view_id, set);
     }
-}
-
-auto foliage_gpu_culler::read_drawn(uint16_t view_id, const buffers& set, std::function<void(const foliage_gpu_drawn&)> on_landed)
-    -> bool
-{
-    if(!bgfx::isValid(set.drawn))
-    {
-        return false;
-    }
-    return readTexture(view_id,
-                       set.drawn,
-                       2,
-                       1,
-                       [on_landed = std::move(on_landed)](ReadbackImage&& image)
-                       {
-                           if(image.pixels.size() < 8 || !on_landed)
-                           {
-                               return;
-                           }
-                           const auto read_texel = [&bytes = image.pixels](size_t texel)
-                           {
-                               const uint8_t* texel_bytes = bytes.data() + 4 * texel;
-                               return uint32_t(texel_bytes[0]) | (uint32_t(texel_bytes[1]) << 8u) | (uint32_t(texel_bytes[2]) << 16u) |
-                                      (uint32_t(texel_bytes[3]) << 24u);
-                           };
-                           on_landed({read_texel(0), read_texel(1)});
-                       });
 }
 
 } // namespace unravel

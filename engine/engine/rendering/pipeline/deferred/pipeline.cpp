@@ -62,11 +62,17 @@ auto scene_depth_outlasts_run(const pipeline::run_params& params, const usize32_
     return is_camera_run(params) && params.needs_output_depth && render_size == viewport_size;
 }
 
+/// The scene's depth when its stencil counts surfaces (deferred::counts_surface_overdraw).
+constexpr auto SURFACE_COUNT_DEPTH_FORMAT = bgfx::TextureFormat::D32FS8;
+
 /// The scene's depth, which the G-buffer, the light buffer and the output's depth attach. It lasts for the run
 /// unless it outlasts it (scene_depth_outlasts_run).
-auto acquire_scene_depth(gfx::render_view& rview, const usize32_t& render_size, bool outlasts_run) -> const gfx::texture::ptr&
+auto acquire_scene_depth(gfx::render_view& rview,
+                         const usize32_t& render_size,
+                         bool outlasts_run,
+                         bgfx::TextureFormat::Enum format) -> const gfx::texture::ptr&
 {
-    const gfx::texture_desc desc{.size = render_size, .format = bgfx::TextureFormat::D32F, .flags = BGFX_TEXTURE_RT};
+    const gfx::texture_desc desc{.size = render_size, .format = format, .flags = BGFX_TEXTURE_RT};
     if(outlasts_run)
     {
         return rview.tex_acquire("DEPTH", desc);
@@ -234,10 +240,11 @@ auto acquire_scene_output(gfx::render_view& rview,
 void create_or_resize_render_targets(gfx::render_view& rview,
                                      const usize32_t& viewport_size,
                                      const usize32_t& render_size,
-                                     const pipeline::run_params& params)
+                                     const pipeline::run_params& params,
+                                     bgfx::TextureFormat::Enum depth_format)
 {
     const auto& depth =
-        acquire_scene_depth(rview, render_size, scene_depth_outlasts_run(params, viewport_size, render_size));
+        acquire_scene_depth(rview, render_size, scene_depth_outlasts_run(params, viewport_size, render_size), depth_format);
     create_or_resize_g_buffer(rview, render_size, params, depth);
     create_or_resize_l_buffer(rview, render_size, params, depth);
 }
@@ -314,19 +321,20 @@ void deferred::set_debug_pass(int pass)
     debug_pass_ = pass;
     is_particle_overdraw_view_ = pass == debug_pass_particle_overdraw;
     decal_pass_.set_overdraw_view(pass == debug_pass_decal_overdraw);
-    if(!is_cluster_debug_pass(pass))
-    {
-        cluster_pass_.reset();
-    }
-    else if(!cluster_pass_ && get_render_feature_support().is_available(render_feature::cluster_views))
-    {
-        cluster_pass_ = std::make_unique<cluster_pass>();
-        cluster_pass_->init(engine::context());
-    }
     if(terrain_sun_shadow_debug_program_.program)
     {
         terrain_sun_shadow_debug_program_.program->set_wanted(pass == debug_pass_terrain_sun_shadow);
     }
+    if(surface_overdraw_debug_program_.program)
+    {
+        surface_overdraw_debug_program_.program->set_wanted(is_surface_overdraw_debug_pass(pass));
+    }
+}
+
+auto deferred::counts_surface_overdraw(const run_context& run) const -> bool
+{
+    return run.is_camera_run() && is_surface_overdraw_debug_pass(debug_pass_) &&
+           gfx::get_device_caps().can_render_to(SURFACE_COUNT_DEPTH_FORMAT);
 }
 
 void deferred::set_debug_view_scale(float scale)
@@ -394,6 +402,7 @@ void deferred::run_pipeline_impl(const gfx::frame_buffer::ptr& output,
     const usize32_t render_size = get_run_render_size(camera.get_viewport_size(), params);
     const run_context run{output, scn, camera, rview, dt, params, culling, render_size};
     const run_scope scope(*this, run);
+    update_cluster_pass(run);
     begin_camera_frame(run);
     capture_reflection_probes(run);
     prepare_passes(run);
@@ -454,7 +463,8 @@ void deferred::prepare_passes(const run_context& run)
     update_pre_exposure(run.rview, run.params);
     // The GI scene: instance residency and this view's global distance field (gating rationale at the definition).
     run_gi_scene_passes(run);
-    create_or_resize_render_targets(run.rview, run.render_cam.get_viewport_size(), run.render_size, run.params);
+    const auto depth_format = counts_surface_overdraw(run) ? SURFACE_COUNT_DEPTH_FORMAT : get_default_depth_format();
+    create_or_resize_render_targets(run.rview, run.render_cam.get_viewport_size(), run.render_size, run.params, depth_format);
     apply_pipeline_taa_jitter_to_camera(run.render_cam, run.render_size, run.params);
 }
 
@@ -473,7 +483,7 @@ void deferred::render_geometry(const run_context& run)
     auto& records = model_render_records::get_current(*run.scn.registry);
     if(!decal_pass_.has_decals())
     {
-        run_g_buffer_pass(run, visible, records);
+        run_g_buffer_pass(run, visible, records, g_buffer_phase::first, true);
     }
     else
     {
@@ -481,31 +491,68 @@ void deferred::render_geometry(const run_context& run)
         const auto receiver_count = size_t(std::distance(visibility_set.begin(), split_decal_receivers(visibility_set)));
         const auto receivers = visible.first(receiver_count);
         const auto others = visible.subspan(receiver_count);
-        run_g_buffer_pass(run, receivers, records);
+        // Lines, trails and plants draw in the second phase alone.
+        const bool has_undecaled = !others.empty() || has_dynamic_opaque_geometry() || foliage_draw_count_ > 0;
+        run_g_buffer_pass(run, receivers, records, g_buffer_phase::first, !has_undecaled);
         decal_pass_.run(run.rview, run.render_cam, run.culling, run.params.limits, depth_copy_pass_, mask_pass_, receivers);
         const auto& decal_stats = decal_pass_.get_stats();
         stats_.drawn_decals += decal_stats.decals;
         stats_.decal_draws += decal_stats.draws;
         stats_.decal_buffer_runs += decal_stats.is_full_path ? 1u : 0u;
-        // Lines, trails and plants draw in this phase alone.
-        if(!others.empty() || has_dynamic_opaque_geometry() || foliage_draw_count_ > 0)
+        if(has_undecaled)
         {
-            run_g_buffer_pass(run, others, records, g_buffer_phase::after_decals);
+            run_g_buffer_pass(run, others, records, g_buffer_phase::after_decals, true);
         }
     }
-    finish_foliage_g_buffer(run);
+    drop_stale_occlusion(run);
+    if(run.is_camera_run())
+    {
+        // The camera's views alone count what they drew: a reflection probe's capture is no view of the statistics.
+        count_gpu_foliage();
+    }
     run_velocity_pass(run);
     run_screen_ao_pass(run.render_cam, run.rview, run.dt, run.params);
     run_post_process_mask_pass(run, visible);
-    run_cluster_pass(run, visible);
+    count_clusters();
 }
 
-void deferred::run_cluster_pass(const run_context& run, hpp::span<const visibility_data> visible)
+void deferred::update_cluster_pass(const run_context& run)
 {
-    if(cluster_pass_ && run.is_camera_run())
+    // A probe capture runs inside a camera's run.
+    if(!run.is_camera_run())
     {
-        cluster_pass_->run(run.rview, run.render_cam, run.culling, visible, run.render_size, debug_view_scale_);
+        return;
     }
+    if(!run.params.draws_clusters)
+    {
+        cluster_pass_.reset();
+        return;
+    }
+    if(!cluster_pass_)
+    {
+        auto& ctx = engine::context();
+        cluster_pass_ = std::make_unique<cluster_pass>();
+        cluster_pass_->init(ctx);
+    }
+    cluster_pass_->set_debug_view_wanted(is_cluster_debug_pass(debug_pass_));
+}
+
+auto deferred::find_cluster_store(const run_context& run) const -> cluster_store*
+{
+    // Their draws are batches.
+    const bool draws_clusters = run.params.draws_clusters && batch_collector::is_static_mesh_batching_enabled();
+    return draws_clusters ? &engine::context().get_cached<rendering_system>().get_cluster_store() : nullptr;
+}
+
+void deferred::count_clusters()
+{
+    if(!cluster_pass_ || !cluster_pass_->is_running())
+    {
+        return;
+    }
+    const cluster_stats& counts = cluster_pass_->count_run(pipeline_stats::are_view_counts_requested());
+    stats_.clusters.add(counts);
+    add_gpu_counted_triangles(counts.drawn_triangles);
 }
 
 void deferred::run_post_process_mask_pass(const run_context& run, hpp::span<const visibility_data> visible)
@@ -823,6 +870,10 @@ void deferred::finish_run_batches()
     source_runs_.clear();
     decal_receiver_batches_.clear();
     decal_receiver_skinned_batches_.clear();
+    if(cluster_pass_)
+    {
+        cluster_pass_->end_run();
+    }
     // The palettes this run acquired are packed now, while their models certainly hold them: a host may change or
     // delete entities between this run and the frame's upload.
     engine::context().get_cached<renderer>().get_skinning_palettes().pack_pending();
@@ -1002,6 +1053,13 @@ auto deferred::init(rtti::context& ctx) -> bool
 
     particle_overdraw_debug_program_.cache_uniforms();
     particle_overdraw_debug_program_.program = load_screen_program("vs_clip_quad", "particles/fs_particle_overdraw_debug");
+
+    surface_overdraw_debug_program_.cache_uniforms();
+    surface_overdraw_debug_program_.program = load_program("vs_clip_quad",
+                                                           default_variant,
+                                                           "fs_surface_overdraw",
+                                                           default_variant,
+                                                           is_surface_overdraw_debug_pass(debug_pass_));
 
     terrain_sun_shadow_debug_program_.cache_uniforms();
     terrain_sun_shadow_debug_program_.program = load_program("vs_clip_quad",

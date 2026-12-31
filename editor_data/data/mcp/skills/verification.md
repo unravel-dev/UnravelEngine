@@ -37,9 +37,17 @@ order: 70
   "particle_overdraw" shows how many particle layers each pixel shades (blue 1,
   green 4, yellow 8, red 16, white 32+): the view to judge an effect's fill
   cost before reaching for half_resolution, octagon or max_screen_size.
-  "cluster_levels", "clusters" and "cluster_triangles" show the static meshes
-  cut into clusters, each at the detail its distance needs; "scale" is the
-  largest error in pixels. A mesh is missing until its clusters are built.
+  "surface_overdraw" shows in the same colors how often the G-buffer shaded each
+  pixel, and "surface_layers" how many surfaces were drawn there, hidden ones
+  included: high layers over low overdraw is geometry that culling could skip.
+  Models drawn from clusters flicker in "surface_overdraw" alone, because the
+  GPU orders their clusters anew each frame: compare frames in the other views.
+  "cluster_levels", "clusters" and "cluster_triangles" show the models drawn
+  from clusters over the darkened image, while graphics.cluster_rendering is
+  on; "scale" multiplies the error left in them. A mesh is drawn from its
+  levels of detail until its clusters are built (stats_get, scene_view.clusters,
+  opening_meshes). scene_view.shadow_clusters counts those the shadow maps
+  rendered that frame drew.
 - viewport_set_path_tracer {"enabled":true} shows a path traced reference of
   the Scene view in place of the rendered image, to compare lighting against.
   It gains samples every frame while the camera and the scene hold still and

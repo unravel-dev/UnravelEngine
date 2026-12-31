@@ -67,7 +67,7 @@ private:
     };
 
     auto cull_for_frozen_view(entt::handle view_camera) -> const rendering::culling_view*;
-    auto cull_for_scene_camera(rtti::context& ctx, scene& scn) -> const rendering::culling_view*;
+    auto cull_for_scene_camera(rtti::context& ctx, scene& scn, entt::handle view_camera) -> const rendering::culling_view*;
     void freeze(entt::handle view_camera);
     /// Forgets what the view was culled for last.
     void clear_frame();

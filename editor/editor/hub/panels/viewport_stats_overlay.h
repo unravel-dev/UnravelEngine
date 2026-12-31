@@ -37,15 +37,15 @@ struct scene_draw_counts
     std::uint32_t draw_calls{};
 };
 
-/// The last frame's draws without the editor's UI, the triangles with those the GPU counts of the plants it culls
-/// (get_foliage_gpu_triangles), which the device's statistics leave out.
+/// The last frame's draws without the editor's UI, the triangles with those the GPU counts of the plants and the clusters
+/// it culls (get_gpu_counted_triangles), which the device's statistics leave out.
 auto get_scene_draw_counts() -> scene_draw_counts;
 
 //-----------------------------------------------------------------------------
 /// <summary>
 /// Draw a statistics overlay child window at the top-right corner of the
 /// current ImGui window: the frame rate with a frame time graph, then collapsible sections of
-/// rendering statistics, and the switch of the project's static mesh batching. Shared between
+/// rendering statistics, and the switches of the project's batching and clusters. Shared between
 /// scene and game panels.
 /// </summary>
 /// <param name="overlay_state">Persistent state for visibility toggle and the frame history</param>

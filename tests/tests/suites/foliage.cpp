@@ -1916,9 +1916,9 @@ struct depth_mip
     }
 };
 
-/// The farthest-depth pyramid cs_hiz_generate copies @p base into and cs_hiz_downsample's farthest variant reduces:
+/// The farthest-depth pyramid the farthest variants of cs_hiz_generate and cs_hiz_downsample make of the depth image @p base:
 /// each texel the farthest (the least, camera depth being reversed) of the 2 x 2 texels under it, 3 along an odd
-/// dimension of the mip above, down to 1 x 1.
+/// dimension of the image or mip above, from half the size of the image down to 1 x 1.
 auto make_farthest_pyramid(const depth_mip& base) -> std::vector<depth_mip>
 {
     std::vector<depth_mip> pyramid{base};
@@ -1946,12 +1946,13 @@ auto make_farthest_pyramid(const depth_mip& base) -> std::vector<depth_mip>
         }
         pyramid.push_back(std::move(mip));
     }
+    pyramid.erase(pyramid.begin());
     return pyramid;
 }
 
-/// The farthest depth foliage_is_occluded (foliage/foliage_cull.sh) reads for a box whose corners project to the
+/// The farthest depth is_occluded (occlusion.sh) reads for what projects to the
 /// normalized device rectangle @p low to @p high (y up), line by line as the shader does; @p mip_used receives the mip
-/// it reads. 2, past any depth, for a box wholly off the screen, which the shader never hides.
+/// it reads. 2, past any depth, for what lies wholly off the screen, which the shader never hides.
 auto read_occlusion_rectangle(const std::vector<depth_mip>& pyramid, math::vec2 low, math::vec2 high, int& mip_used) -> float
 {
     if(low.x >= 1.0f || low.y >= 1.0f || high.x <= -1.0f || high.y <= -1.0f)
@@ -1988,7 +1989,8 @@ void test_occlusion_pyramid_coverage()
         depth = unit(random);
     }
     const auto pyramid = make_farthest_pyramid(base);
-    check(pyramid.size() == 6 && pyramid.back().width == 1 && pyramid.back().height == 1, "a 37 x 23 pyramid has six mips down to 1 x 1");
+    check(pyramid.size() == 5 && pyramid.front().width == 18 && pyramid.back().width == 1 && pyramid.back().height == 1,
+          "the pyramid of a 37 x 23 image has five mips, from 18 x 11 down to 1 x 1");
     // The depth a rectangle reads is never nearer than a pixel whose centre it holds (row 0 at the top, at y = 1):
     // what it hides is hidden there.
     const auto pixel_centre = [&](int x, int y)
@@ -2023,20 +2025,21 @@ void test_occlusion_pyramid_coverage()
             continue;
         }
         // The rectangle's size on the screen in texels of mip 0: a mip coarser than needed reads farther depths.
-        const float width = (std::min(high.x, 1.0f) - std::max(low.x, -1.0f)) * 0.5f * float(base.width);
-        const float height = (std::min(high.y, 1.0f) - std::max(low.y, -1.0f)) * 0.5f * float(base.height);
+        const float width = (std::min(high.x, 1.0f) - std::max(low.x, -1.0f)) * 0.5f * float(pyramid.front().width);
+        const float height = (std::min(high.y, 1.0f) - std::max(low.y, -1.0f)) * 0.5f * float(pyramid.front().height);
         spans_two_texels = spans_two_texels && (mip == 0 || float(1 << (mip - 1)) < std::max(width, height) * 1.0001f);
     }
     check(is_conservative, "a rectangle reads a depth no nearer than any pixel whose centre it holds, at odd mip sizes too");
     check(spans_two_texels, "a rectangle is read at the finest mip where it spans two texels each way");
-    // A plant inside one pixel is read at mip 0, its own pixel's depth: row 7 from the top is above the middle.
+    // A plant inside one pixel is read at mip 0, the texel over it: row 7 from the top is above the middle.
     int mip = -1;
     const auto centre = pixel_centre(10, 7);
     const float one_pixel = read_occlusion_rectangle(pyramid, centre - math::vec2(0.01f), centre + math::vec2(0.01f), mip);
-    check(mip == 0 && one_pixel == base.at(10, 7), "a rectangle inside one pixel reads that pixel at mip 0");
+    check(mip == 0 && one_pixel == pyramid.front().at(5, 3), "a rectangle inside one pixel reads the texel over that pixel at mip 0");
 #ifdef GI_TESTS_SHADER_DIR
     // The model above is the shader's own lines.
-    const auto shader = read_text(std::string(GI_TESTS_SHADER_DIR) + "/foliage/foliage_cull.sh");
+    const auto shader = read_text(std::string(GI_TESTS_SHADER_DIR) + "/occlusion.sh") +
+                        read_text(std::string(GI_TESTS_SHADER_DIR) + "/farthest_depth.sh");
     const char* lines[] = {
         "if(any(greaterThanEqual(low, vec2_splat(1.0))) || any(lessThanEqual(high, vec2_splat(-1.0))))",
         "vec2 texel_low = clamp(vec2(low.x * 0.5 + 0.5, 0.5 - high.y * 0.5) * size, vec2_splat(0.0), size);",
@@ -2044,14 +2047,102 @@ void test_occlusion_pyramid_coverage()
         "float largest = max(max(extent.x, extent.y), 1.0);",
         "int mip = int(ceil(log2(largest)));",
         "mip += largest > float(1 << mip) ? 1 : 0;",
-        "ivec2 last_texel = max(ivec2(size) >> mip, ivec2(1, 1)) - ivec2(1, 1);",
+        "ivec2 last_texel = last_pyramid_texel(size, mip);",
+        "return max(ivec2(_size) >> _mip, ivec2(1, 1)) - ivec2(1, 1);",
         "ivec2 first = min(ivec2(texel_low * to_mip), last_texel);",
         "ivec2 last = min(ivec2(texel_high * to_mip), last_texel);",
-        "return isDepthNearer(farthest, nearest);",
+        "return isDepthNearer(farthest_depth_under(s_occlusion_pyramid, first, last, mip), nearest);",
     };
     for(const char* line : lines)
     {
-        check(shader.find(line) != std::string::npos, std::string("foliage_cull.sh reads the pyramid as the model does: ") + line);
+        check(shader.find(line) != std::string::npos, std::string("occlusion.sh reads the pyramid as the model does: ") + line);
+    }
+#endif
+}
+
+/// What is_occluded (occlusion.sh) takes a sphere for on the screen, line by line as the shader does.
+struct sphere_bounds
+{
+    math::vec2 low{0.0f};
+    math::vec2 high{0.0f};
+    float nearest = 0.0f;
+    bool is_in_front = false;
+};
+
+auto get_sphere_bounds(const math::mat4& view_proj, const math::vec3& center, float radius) -> sphere_bounds
+{
+    const math::mat4 rows = math::transpose(view_proj);
+    const math::vec4 clip = view_proj * math::vec4(center, 1.0f);
+    math::vec4 reach;
+    for(int i = 0; i < 4; ++i)
+    {
+        reach[i] = math::length(math::vec3(rows[i])) * radius;
+    }
+    const float near_w = clip.w - reach.w;
+    const float far_w = clip.w + reach.w;
+    sphere_bounds bounds;
+    bounds.is_in_front = near_w > 0.0f;
+    if(bounds.is_in_front)
+    {
+        const math::vec4 least = clip - reach;
+        const math::vec4 most = clip + reach;
+        bounds.low = math::min(math::vec2(least) / near_w, math::vec2(least) / far_w);
+        bounds.high = math::max(math::vec2(most) / near_w, math::vec2(most) / far_w);
+        // Nearer is larger: the depth of a camera is reversed.
+        bounds.nearest = std::max(std::max(least.z / near_w, most.z / near_w), std::max(least.z / far_w, most.z / far_w));
+    }
+    return bounds;
+}
+
+void test_occlusion_sphere_bounds()
+{
+    std::mt19937 random(20261231u);
+    std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
+    // A reversed projection of a 90 degree view, near 0.1 and far 500, turned somewhere.
+    constexpr float near_plane = 0.1f;
+    constexpr float far_plane = 500.0f;
+    const math::mat4 projection = math::perspective_reversed_zo(math::radians(90.0f), 16.0f / 9.0f, near_plane, far_plane);
+    const math::mat4 view_proj = projection * math::rotate(math::mat4(1.0f), 0.7f, math::normalize(math::vec3(0.3f, 1.0f, 0.2f)));
+    bool holds_sphere = true;
+    bool is_nearest = true;
+    uint32_t in_front = 0;
+    for(uint32_t sample = 0; sample < 2000; ++sample)
+    {
+        const math::vec3 center = math::vec3(unit(random), unit(random), unit(random)) * 60.0f;
+        const float radius = 0.05f + std::abs(unit(random)) * 6.0f;
+        const auto bounds = get_sphere_bounds(view_proj, center, radius);
+        if(!bounds.is_in_front)
+        {
+            continue;
+        }
+        ++in_front;
+        for(uint32_t i = 0; i < 64; ++i)
+        {
+            const math::vec3 side = math::normalize(math::vec3(unit(random), unit(random), unit(random)) + math::vec3(1.0e-4f));
+            const math::vec4 clip = view_proj * math::vec4(center + side * radius, 1.0f);
+            const math::vec3 seen = math::vec3(clip) / clip.w;
+            constexpr float rounding = 1.0e-4f;
+            holds_sphere = holds_sphere && seen.x >= bounds.low.x - rounding && seen.y >= bounds.low.y - rounding &&
+                           seen.x <= bounds.high.x + rounding && seen.y <= bounds.high.y + rounding;
+            is_nearest = is_nearest && seen.z <= bounds.nearest * (1.0f + rounding);
+        }
+    }
+    check(in_front > 200, "enough of the spheres lie in front of the eye");
+    check(holds_sphere, "the rectangle a sphere is tested in holds all of it on the screen");
+    check(is_nearest, "no point of a sphere is nearer than the depth it is tested at");
+#ifdef GI_TESTS_SHADER_DIR
+    const auto shader = read_text(std::string(GI_TESTS_SHADER_DIR) + "/occlusion.sh");
+    const char* lines[] = {
+        "vec4 reach = u_occlusion[4] * _radius;",
+        "float near_w = clip.w - reach.w;",
+        "float far_w = clip.w + reach.w;",
+        "vec2 low = min(least.xy / near_w, least.xy / far_w);",
+        "vec2 high = max(most.xy / near_w, most.xy / far_w);",
+        "float nearest = nearerDepth(nearerDepth(least.z / near_w, most.z / near_w), nearerDepth(least.z / far_w, most.z / far_w));",
+    };
+    for(const char* line : lines)
+    {
+        check(shader.find(line) != std::string::npos, std::string("occlusion.sh bounds a sphere as the model does: ") + line);
     }
 #endif
 }
@@ -5892,6 +5983,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_gpu_cull_constants_mirror());
     RUN_CASE(test_gpu_cull_two_pass_layout());
     RUN_CASE(test_occlusion_pyramid_coverage());
+    RUN_CASE(test_occlusion_sphere_bounds());
     RUN_CASE(test_scatter_sources(ctx));
     RUN_CASE(test_ground_sink());
     RUN_CASE(test_scatter_cells());

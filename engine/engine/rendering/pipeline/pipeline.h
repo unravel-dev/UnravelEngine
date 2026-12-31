@@ -57,6 +57,7 @@
 #include "volume_resolver.h"
 
 #include <engine/ui/ecs/components/ui_document_component.h>
+#include <engine/rendering/clusters/cluster_stats.h>
 #include <engine/rendering/ecs/components/text_component.h>
 #include <engine/ecs/components/transform_component.h>
 
@@ -200,6 +201,10 @@ struct pipeline_stats
     /// The triangles of the plants culled on the GPU that the camera views drew, read back a few frames late while the
     /// statistics are shown (request_view_counts): the device's statistics count none for their indirect draws.
     uint32_t drawn_foliage_gpu_triangles = 0;
+    /// What the camera views drew from clusters.
+    cluster_stats clusters;
+    /// What the shadow maps rendered this frame drew from clusters.
+    cluster_stats shadow_clusters;
 
     // Static mesh batching statistics
     batch_stats batching_stats;
@@ -382,6 +387,14 @@ public:
         /// asset preview takes its picture in one render, with its reflections resolved.
         bool shares_probe_face_budget = true;
 
+        /// Large meshes draw from clusters (graphics.cluster_rendering): in the G-buffer of camera runs (cluster_pass) and
+        /// in every run's shadow maps (shadow::shadow_cluster_draws). apply_feature_support clears it where the device cannot.
+        /// Off in a view on the engine's defaults: a thumbnail would build the clusters of its mesh for one picture.
+        bool draws_clusters = false;
+        /// The error a cluster may have in the G-buffer, in pixels of a view UNSEEN_ERROR_VIEW_HEIGHT high
+        /// (graphics.cluster_pixel_error). A shadow map goes by its own texels.
+        float cluster_pixel_error = UNSEEN_CLUSTER_PIXEL_ERROR;
+
         /// Camera runs: called with the lit scene after temporal AA and the scene history the next frame's
         /// reflections read, before the exposure, bloom and tone curve. The image it returns, of the lit scene's
         /// size and pre-exposed alike, is what those show; null keeps the lit scene. What it draws runs in views
@@ -512,8 +525,8 @@ public:
     }
 
     /// Readback scale for the radiance-valued debug views: the indirect-diffuse view (tone
-    /// mapped) takes it as an exposure factor ahead of the tone map. The cluster views take it as the pixels an error may
-    /// cover before it shows.
+    /// mapped) takes it as an exposure factor ahead of the tone map. The cluster views allow the clusters this many times the error
+    /// the image is drawn with.
     /// An instrument for debug-view tooling (viewport_set_debug_view "scale");
     /// 1 = the views as shipped. The lit path never reads it.
     virtual void set_debug_view_scale(float scale)
@@ -529,6 +542,11 @@ public:
     {
         (void)from;
         (void)to;
+    }
+    /// Whether the last run drew anything that such a depth hides.
+    virtual auto reads_culling_depth() const -> bool
+    {
+        return false;
     }
 
     /// The pre-exposure @p rview rendered its last frame with (1 when the pipeline has none).

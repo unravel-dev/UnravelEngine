@@ -308,7 +308,7 @@ void deferred::submit_terrain(gfx::render_pass& pass, const camera& camera)
     {
         const auto& draw = terrain_draws_[index];
         const auto* graph = draw.surface ? get_terrain_graph(*draw.surface) : nullptr;
-        stats_.terrain_draws += terrain_renderer_.submit_g_buffer(pass.id, draw, graph, set_values);
+        stats_.terrain_draws += terrain_renderer_.submit_g_buffer(pass.id, draw, graph, g_buffer_stencil_, set_values);
         stats_.drawn_terrain_patches += uint32_t(draw.patches.size());
     }
 }
@@ -414,7 +414,7 @@ void deferred::render_foliage_ground(const run_context& run)
     {
         const auto& draw = terrain_ground_draws_[index];
         const auto* graph = draw.surface ? get_terrain_graph(*draw.surface) : nullptr;
-        draws += terrain_renderer_.submit_g_buffer(capture_pass.id, draw, graph, set_values);
+        draws += terrain_renderer_.submit_g_buffer(capture_pass.id, draw, graph, BGFX_STENCIL_NONE, set_values);
     }
     if(draws == 0)
     {

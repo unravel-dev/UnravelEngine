@@ -1,8 +1,10 @@
 [variants]
 // default: each texel the nearest depth under it, for the screen traces that march the pyramid.
 default
-// farthest: each texel the farthest depth under it, for occlusion tests (foliage_gpu_culler).
+// farthest: each texel the farthest depth under it, for occlusion tests (occlusion.sh).
 farthest                  HIZ_FARTHEST
+// farthest_depth: as farthest, from the depth buffer: the first mip, which has half its size.
+farthest_depth            HIZ_FARTHEST HIZ_FROM_DEPTH
 
 [code]
 /*
@@ -19,10 +21,14 @@ farthest                  HIZ_FARTHEST
 #include "../bgfx_compute.sh"
 #include "../common.sh"
 
+#if HIZ_FROM_DEPTH
+SAMPLER2D(s_depth, 0);
+#else
 // Input Hi-Z buffer (previous mip level - set via gfx::set_image with mip-1). Read-write although only read:
 // bound read-only beside the write of another mip of the same texture, D3D12 would transition the whole
 // resource between the two views; hiz_pass binds it bgfx::Access::ReadWrite.
 IMAGE2D_RW(s_hiz_input, r32f, 0);
+#endif
 
 // Output Hi-Z buffer (current mip level - set via gfx::set_image with mip)
 IMAGE2D_WO(s_hiz_output, r32f, 1);
@@ -30,6 +36,15 @@ IMAGE2D_WO(s_hiz_output, r32f, 1);
 // Uniforms for mip generation
 // x: current_mip_width, y: current_mip_height, z: input_mip_width, w: input_mip_height
 uniform vec4 u_hiz_params;
+
+float loadInput(ivec2 _texel)
+{
+#if HIZ_FROM_DEPTH
+	return texelFetch(s_depth, _texel, 0).x;
+#else
+	return imageLoad(s_hiz_input, _texel).r;
+#endif
+}
 
 NUM_THREADS(8, 8, 1)
 void main()
@@ -63,9 +78,9 @@ void main()
             {
                 ivec2 texel = min(inputCoord + ivec2(x, y), lastInput);
 #if HIZ_FARTHEST
-                reduced = fartherDepth(reduced, imageLoad(s_hiz_input, texel).r);
+                reduced = fartherDepth(reduced, loadInput(texel));
 #else
-                reduced = nearerDepth(reduced, imageLoad(s_hiz_input, texel).r);
+                reduced = nearerDepth(reduced, loadInput(texel));
 #endif
             }
         }

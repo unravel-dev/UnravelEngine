@@ -42,6 +42,8 @@ auto reflected_rows() -> const std::vector<reflected_row>&
         {"app", "version"},
         {"graphics", "static_mesh_batching"},
         {"graphics", "skinned_mesh_batching"},
+        {"graphics", "cluster_rendering"},
+        {"graphics", "cluster_pixel_error"},
         {"graphics", "shadow_map_caching"},
         {"graphics", "reflection_probe_faces_per_frame"},
         {"graphics", "render_scale"},

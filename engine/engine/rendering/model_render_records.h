@@ -80,6 +80,8 @@ struct model_draw_material
     bool splits_mirrored{false};
     /// The translucency pass draws the surface, not the G-buffer (graph_material::is_forward).
     bool is_forward{false};
+    /// The material moves the vertices (graph_material::uses_world_position_offset).
+    bool moves_vertices{false};
 };
 
 /// What a pass needs to know of a model before it draws any of it.
@@ -109,6 +111,8 @@ struct model_draw
     uint32_t model_lod{0};
     bool is_skinned{false};
     bool is_mirrored{false};
+    /// mesh::submesh::dense_lods.
+    uint8_t dense_lods{0};
 
     /// What the G-buffer batches it by.
     auto get_key() const -> batch_key_view
@@ -143,11 +147,13 @@ struct alignas(64) model_draw_record
     bool casts_shadow{false};
     /// The submesh's own box is tighter than the model's (model_render_records::draw_bounds_).
     bool has_tighter_bounds{false};
+    /// mesh::submesh::dense_lods.
+    uint8_t dense_lods{0};
 
     /// The model at level of detail @p lod_index.
     auto get_draw(uint32_t lod_index) const -> model_draw
     {
-        return {mesh_ptr, &material, &world, prev_world, 0, lod_index, lod_index, false, is_mirrored};
+        return {mesh_ptr, &material, &world, prev_world, 0, lod_index, lod_index, false, is_mirrored, dense_lods};
     }
 };
 static_assert(sizeof(model_draw_record) == 128, "All but the matrix fits one cache line, the only one collecting draws reads.");
@@ -308,6 +314,18 @@ public:
         return parts_ != nullptr;
     }
 
+    /// Its levels of detail are meshes of their own, or have other submeshes each (model_draw_parts::has_levels).
+    auto has_levels() const -> bool
+    {
+        return parts_ != nullptr && parts_->has_levels;
+    }
+
+    /// Whether settings of its own pick its level of detail: an override, a bias, or screen sizes.
+    auto has_set_level() const -> bool;
+
+    /// The handle of the mesh @p draw, one of its own, draws.
+    auto get_mesh(const model_draw& draw) const -> const asset_handle<mesh>&;
+
     /// How a pass that batches rigid submeshes (@p is_batching) and skinned ones (@p is_batching_skinned) draws it.
     auto pick_ways(bool is_batching, bool is_batching_skinned) const -> model_draw_ways
     {
@@ -402,7 +420,8 @@ private:
                 lod_index,
                 model_lod,
                 part.is_skinned,
-                part.is_mirrored};
+                part.is_mirrored,
+                part.dense_lods};
     }
 
     /// It waits for its materials or for the mesh of level @p model_lod.

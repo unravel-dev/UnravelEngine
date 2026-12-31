@@ -51,10 +51,12 @@ struct cluster_record
     float own_error = 0.0f;
     /// cluster_endless_error for one that nothing coarser replaces.
     float coarser_error = cluster_endless_error;
-    /// Its vertices, a row each (a position, a word unused), then its triangles, a word each (a byte a corner).
-    uint32_t first_row = 0;
+    /// In cluster_mesh::words: its vertices, a word each, then its triangles, a word each (a byte a corner).
+    uint32_t first_word = 0;
     /// Its triangles in the low byte, its vertices in the next, its level in the next.
     uint32_t counts = 0;
+    /// What its triangles face.
+    cluster_cone cone;
 
     auto get_triangle_count() const -> uint32_t
     {
@@ -79,6 +81,8 @@ struct cluster_chunk
 {
     uint32_t first_cluster = 0;
     uint32_t cluster_count = 0;
+    /// Of all its clusters.
+    uint32_t triangle_count = 0;
     /// Holds the bounds of its clusters.
     cluster_sphere bounds;
     /// Holds both groups of each of its clusters.
@@ -101,8 +105,9 @@ struct cluster_mesh
     std::vector<clustered_submesh> submeshes;
     std::vector<cluster_chunk> chunks;
     std::vector<cluster_record> clusters;
-    /// What cluster_record::first_row counts in.
-    std::vector<cluster_row> rows;
+    /// What cluster_record::first_word counts in. A vertex is its index in the mesh's own vertex buffer: every level of
+    /// detail uses the vertices of the full one.
+    std::vector<uint32_t> words;
 
     auto get_chunks(uint32_t submesh) const -> hpp::span<const cluster_chunk>
     {
@@ -111,12 +116,16 @@ struct cluster_mesh
     }
 };
 
-/// Whether @p view draws @p cluster of a mesh that stands at @p placement.
+/// Whether @p view draws @p cluster of a mesh that stands at @p placement, whichever way it faces (cluster_facing).
 ENGINE_EXPORT auto is_cluster_drawn(const cluster_view& view, const cluster_placement& placement, const cluster_record& cluster)
     -> bool;
 
-/// Whether @p view may draw a cluster of @p chunk: true whenever is_cluster_drawn is for one of them.
-ENGINE_EXPORT auto may_draw_chunk(const cluster_view& view, const cluster_placement& placement, const cluster_chunk& chunk) -> bool;
+/// Whether @p view may draw a cluster of @p chunk: true whenever is_cluster_drawn is for one of them, also when the view allows
+/// errors up to @p most_coarsening times as large.
+ENGINE_EXPORT auto may_draw_chunk(const cluster_view& view,
+                                  const cluster_placement& placement,
+                                  const cluster_chunk& chunk,
+                                  float most_coarsening = 1.0f) -> bool;
 
 /// The file beside the compiled mesh at @p compiled_mesh_path that keeps its clusters (load_or_build_cluster_mesh).
 ENGINE_EXPORT auto get_cluster_mesh_file(const std::string& compiled_mesh_path) -> std::string;

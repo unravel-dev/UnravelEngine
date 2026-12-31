@@ -1433,6 +1433,7 @@ void pipeline::apply_feature_support(run_params& params, const render_feature_su
     {
         params.fill_auto_exposure_params = {};
     }
+    params.draws_clusters = params.draws_clusters && support.is_available(render_feature::cluster_rendering);
 }
 
 void pipeline::hand_view_over_to_gi(run_params& params)
@@ -2618,6 +2619,8 @@ void pipeline_stats::add_stats(const pipeline_stats& stats)
     foliage_draws += stats.foliage_draws;
     visible_foliage_cells += stats.visible_foliage_cells;
     drawn_foliage_gpu_triangles += stats.drawn_foliage_gpu_triangles;
+    clusters.add(stats.clusters);
+    shadow_clusters.add(stats.shadow_clusters);
 
     add_batch_stats(stats.batching_stats);
 }

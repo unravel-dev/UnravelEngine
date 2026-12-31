@@ -996,10 +996,10 @@ auto make_project_settings_categories(rtti::context& ctx, settings_edit_target& 
         {"Graphics",
          ICON_MDI_CHIP,
          "The renderer backend of each platform, the render scale, the features scenes may use, particle budgets, "
-         "static mesh batching, and how GPU memory is paged.",
+         "static mesh batching, clusters, and how GPU memory is paged.",
          "renderer backend directx vulkan opengl metal render scale resolution allowed features limits global "
          "illumination reflections ambient occlusion bloom anti-aliasing fxaa taa shadows soft contact particles "
-         "static mesh batching instancing draw calls gpu memory eviction paging budget mobile quality",
+         "static mesh batching clusters instancing draw calls gpu memory eviction paging budget mobile quality",
          draws(&draw_graphics_settings),
          counts("graphics")},
         {"Global Illumination",

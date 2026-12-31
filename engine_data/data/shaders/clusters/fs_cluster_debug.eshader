@@ -3,70 +3,19 @@ vec2 v_texcoord0
 
 [code]
 /*
- * The cluster views (cluster_pass::draw_debug): what each pixel shows of the clusters, in a color a triangle, a cluster or a
- * level of detail. The scene shows darkened where there are none. The levels' colors are the legend's
- * (visualization_modes.cpp).
+ * The cluster views (cluster_pass::draw_debug): the colors fs_cluster.eshader drew, over the scene darkened where it drew
+ * none.
  */
 
 #include "../common.sh"
-#include <bgfx_compute.sh>
-#include "../packed_color.sh"
-#include "clusters.sh"
 
-/// The numbers fs_cluster.eshader packs.
-SAMPLER2D(s_cluster_ids, 0);
-BUFFER_RO(s_cluster_drawn, uvec4, 1);
-
-/// x = cluster_pass::debug_view.
-uniform vec4 u_cluster_debug;
-#define CLUSTER_VIEW_TRIANGLES 0
-#define CLUSTER_VIEW_CLUSTERS 1
+SAMPLER2D(s_cluster_colors, 0);
 
 /// How dark the scene is where no cluster is drawn.
 #define CLUSTER_DARKEN 0.8
-/// The level the ramp ends at, and the hue it ends in.
-#define CLUSTER_LAST_LEVEL 12.0
-#define CLUSTER_LAST_HUE 0.8
-
-vec3 cluster_hue(float _hue)
-{
-	return saturate(abs(fract(vec3(_hue, _hue + 2.0 / 3.0, _hue + 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
-}
-
-/// A color that differs between neighboring numbers.
-vec3 cluster_random_color(uint _number)
-{
-	uint hash = _number * 2654435769u;
-	hash = (hash ^ (hash >> 15u)) * 2246822519u;
-	hash = hash ^ (hash >> 13u);
-	float shade = 0.45 + 0.55 * float((hash >> 16u) & 255u) / 255.0;
-	return mix(vec3_splat(1.0), cluster_hue(float(hash & 1023u) / 1023.0), 0.75) * shade;
-}
 
 void main()
 {
-	uint id = packColorRGBA8(texture2DLod(s_cluster_ids, v_texcoord0, 0.0));
-	vec4 color = vec4(0.0, 0.0, 0.0, CLUSTER_DARKEN);
-	if(id != 0u)
-	{
-		uint slot = id / uint(CLUSTER_MAX_TRIANGLES) - 1u;
-		uvec4 drawn = s_cluster_drawn[slot];
-		uint cluster = drawn.w + drawn.z * 7919u;
-		int view = int(u_cluster_debug.x);
-		if(view == CLUSTER_VIEW_TRIANGLES)
-		{
-			uint triangle_index = id % uint(CLUSTER_MAX_TRIANGLES);
-			color = vec4(cluster_random_color(cluster * uint(CLUSTER_MAX_TRIANGLES) + triangle_index), 1.0);
-		}
-		else if(view == CLUSTER_VIEW_CLUSTERS)
-		{
-			color = vec4(cluster_random_color(cluster), 1.0);
-		}
-		else
-		{
-			float level = min(float(ClusterLevel(drawn.y)), CLUSTER_LAST_LEVEL);
-			color = vec4(cluster_hue(level / CLUSTER_LAST_LEVEL * CLUSTER_LAST_HUE), 1.0);
-		}
-	}
-	gl_FragColor = color;
+	vec4 color = texture2DLod(s_cluster_colors, v_texcoord0, 0.0);
+	gl_FragColor = color.a > 0.5 ? color : vec4(0.0, 0.0, 0.0, CLUSTER_DARKEN);
 }

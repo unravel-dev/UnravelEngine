@@ -54,6 +54,8 @@ struct batch_group_t
     /// Mixed hash of @ref key, cached by the owning collector: probing compares it before the
     /// key itself, and growing the index never hashes a key again.
     size_t key_hash = 0;
+    /// The first of its indirect draws, one an instance, where the graphics card writes them (cluster_pass).
+    uint32_t first_draw = 0;
 
     batch_group_t() = default;
     explicit batch_group_t(const Key& key);

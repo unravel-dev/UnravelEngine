@@ -1,0 +1,22 @@
+[code]
+/*
+ * Copies two counts that lie one after the other in a uint buffer into an image of two texels, a byte a channel, which the
+ * CPU reads back (gpu_count_readback).
+ */
+
+#include "bgfx_compute.sh"
+#include "packed_color.sh"
+
+BUFFER_RO(b_copy_counters, uint, 0);
+IMAGE2D_WO(i_copied_counts, rgba8, 1);
+
+/// x = the first of the two.
+uniform vec4 u_copy_counts;
+
+NUM_THREADS(1, 1, 1)
+void main()
+{
+	uint first = uint(u_copy_counts.x);
+	imageStore(i_copied_counts, ivec2(0, 0), unpackColorRGBA8(b_copy_counters[first]));
+	imageStore(i_copied_counts, ivec2(1, 0), unpackColorRGBA8(b_copy_counters[first + 1u]));
+}

@@ -193,8 +193,8 @@ struct deferred::run_context
     {
         return deferred_detail::is_camera_run(params);
     }
-    /// Whether the run draws what its own camera sees. Its depth then decides what hides a plant this frame
-    /// (deferred::make_foliage_occlusion_views); another camera's cull has that camera's depth alone.
+    /// Whether the run draws what its own camera sees. Its depth then decides what is hidden this frame
+    /// (deferred::begin_occlusion_test); another camera's cull has that camera's depth alone.
     auto culls_for_render_camera() const -> bool
     {
         return &culling.cam == &render_cam;

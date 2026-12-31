@@ -131,6 +131,7 @@ public:
     void set_debug_pass(int pass) override;
     void set_debug_view_scale(float scale) override;
     void hold_culling_depth(gfx::render_view& from, gfx::render_view& to) const override;
+    auto reads_culling_depth() const -> bool override;
     auto get_pre_exposure(gfx::render_view& rview) const -> pre_exposure_state override;
 
     /// Bitmask for @c pipeline::run_params::pflags (deferred path only).
@@ -183,7 +184,9 @@ public:
     /// Renders the particle overdraw (debug view @c debug_pass_particle_overdraw): the particle layers each
     /// pixel shaded as a heat ramp over the darkened image.
     void run_particle_overdraw_debug_pass(gfx::render_view& rview, const gfx::frame_buffer::ptr& output);
-    /// Draws the layer count @p overdraw (particles or decal boxes per pixel) as a heat ramp over @p output.
+    /// Draws what the G-buffer's draws counted into the stencil of the run's depth as a heat ramp over @p output.
+    void run_surface_overdraw_debug_pass(gfx::render_view& rview, const gfx::frame_buffer::ptr& output);
+    /// Draws the layer count @p overdraw (particles, decal boxes or surfaces per pixel) as a heat ramp over @p output.
     void run_overdraw_debug_pass(const gfx::texture::ptr& overdraw, const gfx::frame_buffer::ptr& output, const char* pass_name);
 
     void run_assao_pass(const camera& camera,
@@ -255,11 +258,7 @@ public:
                                gfx::render_view& rview,
                                const feature_limits& limits);
 
-    /// The texture a pyramid of the farthest depth of a @p size depth is built into (@ref build_farthest_depth): R32F
-    /// for the depth's precision, a full mip chain, compute-written and read texel by texel.
-    static auto get_farthest_depth_desc(usize32_t size) -> gfx::texture_desc;
-
-    /// Builds @p pyramid (@ref get_farthest_depth_desc) from @p depth in @p views: mip 0, then the coarser mips.
+    /// Builds @p pyramid (hiz_pass::get_farthest_desc) from @p depth in @p views: mip 0, then the coarser mips.
     /// @return False when it could not.
     auto build_farthest_depth(gfx::render_view& rview,
                               const gfx::texture::ptr& depth,
@@ -267,7 +266,7 @@ public:
                               const std::array<bgfx::ViewId, 2>& views) -> bool;
 
     /// The run's @p depth as a pyramid of the farthest depth under each texel, for the GI fog volume's cells behind
-    /// every surface of their tile: the plants' occlusion pyramid when this run built one, else a pyramid borrowed for
+    /// every surface of their tile: the pyramid that hides plants and clusters when this run built one, else a pyramid borrowed for
     /// the run and built in @p views. Null without a depth or when it could not be built.
     auto find_farthest_depth(gfx::render_view& rview,
                              const gfx::texture::ptr& depth,
@@ -407,8 +406,16 @@ public:
     {
         return pass >= debug_pass_cluster_triangles && pass <= debug_pass_cluster_levels;
     }
+    /// How often the G-buffer shaded each pixel, and how many surfaces it was sent there, hidden ones too: counted in the
+    /// stencil of the scene's depth.
+    static constexpr int debug_pass_surface_overdraw = 68;
+    static constexpr int debug_pass_surface_layers = 69;
+    static constexpr auto is_surface_overdraw_debug_pass(int pass) -> bool
+    {
+        return pass == debug_pass_surface_overdraw || pass == debug_pass_surface_layers;
+    }
     /// Draws the selected cluster debug view over @p output.
-    void run_cluster_debug_pass(gfx::render_view& rview, const gfx::frame_buffer::ptr& output);
+    void run_cluster_debug_pass(const camera& camera, gfx::render_view& rview, const gfx::frame_buffer::ptr& output);
     /// Draws the Terrain Sun Shadow debug view over @p output from the run's map (terrain_sun_shadow_).
     void run_terrain_sun_shadow_debug_pass(const camera& camera, gfx::render_view& rview, const gfx::frame_buffer::ptr& output);
     void run_exposure_debug_pass(gfx::render_view& rview,
@@ -586,10 +593,12 @@ private:
     /// Draws the visible models into the G-buffer; without subsurface in the run's limits (feature_limits::subsurface),
     /// with every subsurface color black.
     /// @param records The records of the models' scene.
+    /// @param is_last_phase Whether the G-buffer is whole after this phase.
     void run_g_buffer_pass(const run_context& run,
                            hpp::span<const visibility_data> visibility_set,
                            model_render_records& records,
-                           g_buffer_phase phase = g_buffer_phase::first);
+                           g_buffer_phase phase,
+                           bool is_last_phase);
     /// Produces the per-pixel velocity (motion vector) buffer ("VELOCITY", RGBA16F, uv delta
     /// uv_curr - uv_prev): a fullscreen camera-motion pass reconstructed from depth, then the
     /// movers (has_motion models) drawn over it with true per-object motion, depth-tested
@@ -622,15 +631,23 @@ private:
     /// The post-process mask (CUSTOM_MASK and its depth) of the renderers with a Post Process Mask among @p
     /// visible, while a post-process material of the run reads it. Camera runs only.
     void run_post_process_mask_pass(const run_context& run, hpp::span<const visibility_data> visible);
-    /// Draws the visible models from clusters, while a view that shows them is selected.
-    void run_cluster_pass(const run_context& run, hpp::span<const visibility_data> visible);
+    /// Makes cluster_pass_ when @p run draws from clusters, and lets go of it otherwise.
+    void update_cluster_pass(const run_context& run);
+    /// What the G-buffer and the shadow maps of @p run draw large meshes from; null for their levels of detail.
+    auto find_cluster_store(const run_context& run) const -> cluster_store*;
+    /// Starts drawing from clusters in a phase of the G-buffer, before the phase makes its view. Null when the run draws
+    /// none.
+    auto begin_cluster_phase(const run_context& run, g_buffer_phase phase) -> cluster_pass*;
+    /// Counts what the run drew from clusters into its statistics.
+    void count_clusters();
     /// Adds to the batches of the G-buffer what @p ways gives them of the visible model @p drawn, at each level of detail
-    /// it shows: the submeshes @p culling_cam sees.
+    /// it shows: the submeshes @p culling_cam sees. Those that @p clusters takes (null: none) go to it instead, at no level.
     /// @return Whether anything was added.
     auto collect_model_batches(const visibility_data& element,
                                const drawn_model& drawn,
                                const model_draw_ways& ways,
-                               const camera& culling_cam) -> bool;
+                               const camera& culling_cam,
+                               cluster_pass* clusters) -> bool;
     /// A visible model that has submeshes no batch takes: a pass draws those one by one from its component.
     struct lone_model
     {
@@ -933,41 +950,58 @@ private:
     };
     /// The run's Foliage components in view and their plants this view draws (foliage_draws_).
     void collect_foliage(const run_context& run);
-    /// Draws foliage_draws_ into the G-buffer @p pass binds. A camera run's GPU cull tests occlusion against the
-    /// pyramid the view's last frame left, and its draws' twins of the second pass go into the views made for it
-    /// (foliage_occlusion_views_).
-    void submit_foliage(gfx::render_pass& pass, const run_context& run);
     /**
-     * @brief After the G-buffer's phases: a camera run keeps the occlusion pyramid of the depth drawn, which next
-     * frame's first pass tests against, and runs the second pass of the culls whose first tested occlusion, against
-     * it; then the plants drawn are counted.
+     * @brief How a phase of the G-buffer leaves out the plants and clusters that are hidden. Its first pass draws what the
+     * pyramid of the last frame's depth does not hide and puts the rest aside. Once the phase is drawn, the pyramid is built
+     * anew, and a second pass draws what it does not hide of that, so what came into sight is there in the same frame.
      */
-    void finish_foliage_g_buffer(const run_context& run);
+    struct occlusion_test
+    {
+        /// What the first pass tests against, and whether a second follows.
+        occlusion_input input;
+        /// The views that build the pyramid, made in order right after the phase's own so that they run before every view made
+        /// later: UINT16_MAX when it builds none.
+        bgfx::ViewId pyramid_generate = UINT16_MAX;
+        bgfx::ViewId pyramid_downsample = UINT16_MAX;
+        /// The second pass's cull and its draws, which are submitted with the first's: UINT16_MAX without one.
+        bgfx::ViewId cull = UINT16_MAX;
+        bgfx::ViewId draws = UINT16_MAX;
+
+        auto builds_pyramid() const -> bool
+        {
+            return pyramid_generate != UINT16_MAX;
+        }
+    };
+    /// Draws foliage_draws_ into the G-buffer @p pass binds. A camera run's GPU cull leaves out what @p occlusion hides.
+    void submit_foliage(gfx::render_pass& pass, const run_context& run, const occlusion_test& occlusion);
+    /// Whether the plants the run draws can be tested for occlusion: some are culled on the GPU, on a device that does it.
+    auto can_test_foliage_occlusion() const -> bool;
+    /// Whether the GPU culled plants of the run so far.
+    auto has_culled_foliage() const -> bool;
+    /// Dispatches the second pass of this run's culls that tested occlusion into @p view, against @p pyramid (null: every
+    /// plant put aside is drawn).
+    void dispatch_foliage_second_pass(const run_context& run, bgfx::ViewId view, const occlusion_pyramid* pyramid);
+
     /// The pyramid the last camera run into @p rview left, or null.
-    static auto find_foliage_occlusion(const gfx::render_view& rview) -> const foliage_occlusion*;
-    /// Whether @p run tests its plants' occlusion this frame: a camera run with plants culled on the GPU on a
-    /// device that tests occlusion, with view ids left for foliage_occlusion_views_ before the frame's run out.
-    auto can_test_foliage_occlusion(const run_context& run) const -> bool;
+    static auto find_occlusion_pyramid(const gfx::render_view& rview) -> const occlusion_pyramid*;
     /**
-     * @brief Makes the views @p run's occlusion test runs in after the G-buffer view it draws foliage in, when it can
-     * test occlusion (can_test_foliage_occlusion): the pyramid's two, and when the last frame left a pyramid the
-     * second pass's cull and its draws, bound to the G-buffer. A run culled for another camera makes none: the depth
-     * it draws says nothing of what hides a plant from that one, so it draws what the first pass leaves.
-     * @return The pyramid the first pass tests against, the culling view's, or null. Another camera's is null too once
-     * that camera stopped rendering: no second pass would bring back what its old depth hides.
+     * @brief Makes the views in which a phase tests occlusion, after the phase's own and before anything is drawn in it. A run
+     * culled for another camera makes none: the depth it draws says nothing of what hides a thing from that one, whose own
+     * pyramid hides nothing any more once it stopped rendering.
+     * @param clusters What the phase draws from clusters, or null.
      */
-    auto make_foliage_occlusion_views(const run_context& run) -> const foliage_occlusion*;
-    /**
-     * @brief Builds the current camera run's pyramid from its G-buffer's depth in foliage_occlusion_views_ and keeps
-     * it with how the depth was drawn. Without the views, or when it cannot be built, the run keeps none, so next
-     * frame's first pass tests nothing; the texture is left to release_unused, so plants coming back into view soon
-     * find it.
-     * @return The pyramid built, or null.
-     */
-    auto keep_foliage_occlusion(const run_context& run) -> const foliage_occlusion*;
-    /// Dispatches the second pass of this run's culls that tested occlusion, against @p occlusion (null: every plant
-    /// put aside is drawn), into the view made for it.
-    void dispatch_foliage_second_pass(const run_context& run, const foliage_occlusion* occlusion);
+    auto begin_occlusion_test(const run_context& run, const cluster_pass* clusters, bool draws_foliage) -> occlusion_test;
+    /// Builds the pyramid of what the phase drew and dispatches the second pass. That of the last phase holds all that the run
+    /// draws, and serves the next frame.
+    void finish_occlusion_test(const run_context& run, const occlusion_test& test, cluster_pass* clusters, bool is_last_phase);
+    /// Lets @p pass draw into the run's G-buffer as its camera sees it.
+    void bind_g_buffer_view(const run_context& run, gfx::render_pass& pass) const;
+    /// Builds the pyramid of the G-buffer's depth in the views of @p test, into @p texture, with how that depth was drawn. Its
+    /// texture is null when it cannot be built.
+    auto build_occlusion_pyramid(const run_context& run, const occlusion_test& test, const gfx::texture::ptr& texture) -> occlusion_pyramid;
+    /// Drops the pyramid of an earlier frame when @p run kept none. Its texture is left to release_unused, so one that is built
+    /// again soon finds it.
+    void drop_stale_occlusion(const run_context& run) const;
     /// Adds the plants the GPU drew to the statistics and reads this run's count back while they ask.
     void count_gpu_foliage();
     /// Whether any of this run's entries of foliage_draws_ answers @p predicate.
@@ -1208,8 +1242,22 @@ private:
         std::unique_ptr<gpu_program> program;
     } particle_overdraw_debug_program_;
 
-    /// The models drawn from clusters: null unless a cluster debug view is selected on a device that runs them.
+    /// Draws the large meshes: null while the runs draw none from clusters (update_cluster_pass).
     std::unique_ptr<cluster_pass> cluster_pass_;
+
+    /// Writes a number (fs_surface_overdraw.eshader) where the stencil lets it, for the surface overdraw views: built while
+    /// one is selected.
+    struct surface_overdraw_debug_program : uniforms_cache
+    {
+        void cache_uniforms()
+        {
+            cache_uniform(program.get(), u_surface_overdraw, "u_surface_overdraw", bgfx::UniformType::Vec4);
+        }
+
+        gfx::program::uniform_ptr u_surface_overdraw;
+
+        std::unique_ptr<gpu_program> program;
+    } surface_overdraw_debug_program_;
 
     /// The Terrain Sun Shadow debug view (terrain/fs_terrain_sun_shadow_debug.eshader): built while it is selected.
     struct terrain_sun_shadow_debug_program : uniforms_cache
@@ -1529,6 +1577,10 @@ private:
 
     /// Scratch of submit_particle_lights.
     std::vector<ps_soa::particle_light> particle_lights_;
+    /// Whether @p run counts its surfaces for a debug view: a camera run, on a device with a depth that has a stencil.
+    auto counts_surface_overdraw(const run_context& run) const -> bool;
+    /// Sets @p state for the next draw of the G-buffer, and what the draw does to the stencil (g_buffer_stencil_).
+    void set_g_buffer_state(uint64_t state) const;
     /**
      * @brief Binds @p mat for the next draw of @p program's geometry and returns the program to submit it with: a
      * graph material's own (graph_material_programs_, with @p program's variants). A material whose shader is not
@@ -1574,19 +1626,20 @@ private:
     auto begin_model_offset_velocity_program(const material& mat, bool skinned, bool morphed, const math::vec3& camera_position)
         -> gpu_program*;
     /**
-     * @brief Prepares the batches of @p collector and draws them instanced into the G-buffer: the batches whose
-     * instances carry material values with @p material_program and MaterialLayout, the others with @p plain_program
-     * and PlainLayout. @p on_draw(program, instance_count) counts each draw and sets what the program reads besides
-     * the material, right before its submit.
+     * @brief Draws the prepared batches of @p collector instanced into the G-buffer: the batches whose instances carry
+     * material values with @p material_program and MaterialLayout, the others with @p plain_program and PlainLayout.
+     * @p submit(program, handle, batch, instance_count) counts each draw, sets what the program reads besides the material
+     * and submits it.
      */
-    template<typename PlainLayout, typename MaterialLayout, typename OnDraw>
-    void submit_prepared_geometry(batch_collector& collector,
-                                  gfx::render_pass& pass,
+    template<typename PlainLayout, typename MaterialLayout, typename Submit>
+    void submit_prepared_geometry(const batch_collector& collector,
                                   const camera& camera,
                                   geom_program& plain_program,
                                   geom_program& material_program,
-                                  OnDraw&& on_draw);
+                                  Submit&& submit);
     void submit_batched_geometry(gfx::render_pass& pass, const camera& camera);
+    /// Draws what the current phase of the G-buffer drew into cluster_pass_, the second pass of @p occlusion in its view.
+    void submit_cluster_geometry(gfx::render_pass& pass, const camera& camera, const occlusion_test& occlusion);
     /// Velocity for batched movers: draws the mover instances of this frame's prepared
     /// batches (instance stream doubled with the previous world matrix) into the velocity
     /// target, depth-tested EQUAL. Batches without movers cost nothing.
@@ -1826,28 +1879,10 @@ private:
     void submit_cpu_foliage(const foliage_view_draw& draw, const foliage_bucket_submit& how);
     /// Reads back what the GPU-culled entries of foliage_draws_ drew this frame, into foliage_gpu_counts_.
     void read_back_gpu_foliage_counts();
-    /// What this pipeline's GPU-culled views drew: the last complete count, and the one being read back.
-    struct foliage_count_sample
-    {
-        uint32_t pending = 0;
-        foliage_gpu_drawn total;
-        foliage_gpu_drawn last;
-    };
-    /// Shared with the readbacks in flight, which may land after the pipeline is gone.
-    std::shared_ptr<foliage_count_sample> foliage_gpu_counts_ = std::make_shared<foliage_count_sample>();
+    /// What this pipeline's GPU-culled views drew.
+    gpu_count_sample<foliage_gpu_drawn> foliage_gpu_counts_;
     /// Whether this run's GPU-culled views count the plants they draw (pipeline_stats::are_view_counts_requested).
     bool foliage_counts_drawn_ = false;
-    /// The views of a camera run's occlusion test, made in order right after the G-buffer view that draws foliage, so
-    /// that they run before every view made later: the second pass's draws are submitted with the first's.
-    struct foliage_occlusion_views
-    {
-        bgfx::ViewId pyramid_generate = 0;
-        bgfx::ViewId pyramid_downsample = 0;
-        /// The second pass's cull and draws: UINT16_MAX while the last frame left no pyramid to test against.
-        bgfx::ViewId cull = UINT16_MAX;
-        bgfx::ViewId draws = UINT16_MAX;
-    };
-    hpp::optional<foliage_occlusion_views> foliage_occlusion_views_;
     /// The impostor bake's second step (foliage/fs_foliage_impostor_bake.eshader) and the capture targets it reads.
     std::unique_ptr<gpu_program> impostor_bake_program_;
     gfx::program::uniform_ptr s_impostor_capture_color_;
@@ -1964,6 +1999,8 @@ private:
 
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
     int debug_pass_{-1};
+    /// What the G-buffer's draws do to the stencil: nothing, but in a run that counts_surface_overdraw().
+    uint32_t g_buffer_stencil_ = BGFX_STENCIL_NONE;
     /// See pipeline::set_debug_view_scale.
     float debug_view_scale_{1.0f};
     /// The position the global SDF clipmap centres on: the camera's, or the one it had when the

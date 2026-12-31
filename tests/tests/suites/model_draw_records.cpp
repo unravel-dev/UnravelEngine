@@ -18,7 +18,8 @@
  *   - the parts of a model at rest stay as they are, and are made again after any change, also of the model in their slot;
  *   - a turned model's record says that its submesh's own box is tighter, and holds that box;
  *   - the mark of a rendered model waits in its record until something asks: the walk, or an animation before it;
- *   - which submeshes a pass batches and which it draws one by one, for every setting of the batching.
+ *   - which submeshes a pass batches and which it draws one by one, for every setting of the batching;
+ *   - what decides whether a submesh is drawn from clusters reaches its draws.
  */
 
 #include "../tests.h"
@@ -183,6 +184,17 @@ auto make_see_through_material() -> std::shared_ptr<material>
     material_graph graph;
     ensure_material_graph_output(graph);
     set_material_graph_blend_mode(graph, material_blend_mode::translucent);
+    auto result = std::make_shared<graph_material>();
+    result->set_graph(graph);
+    return result;
+}
+
+auto make_waving_material() -> std::shared_ptr<material>
+{
+    material_graph graph;
+    ensure_material_graph_output(graph);
+    auto& output = graph.nodes[size_t(find_material_graph_output(graph))];
+    get_or_add_material_graph_input(output, "world_position_offset", {}).value = math::vec4(0.0f, 0.5f, 0.0f, 0.0f);
     auto result = std::make_shared<graph_material>();
     result->set_graph(graph);
     return result;
@@ -1009,6 +1021,68 @@ void test_batch_stands_where_the_walk_saw_it()
     }
 }
 
+/// What cluster_pass::takes reads: the levels with many triangles, a material that moves vertices, and a level of detail the
+/// model's own settings pick.
+void test_draws_tell_what_clusters_need()
+{
+    std::printf("test_draws_tell_what_clusters_need\n");
+    draw_scene drawn;
+    const auto plain = publish("plain", make_standard_material({}));
+    const auto waving = publish("waving", make_waving_material());
+    const auto cube = publish("dense_cube", make_shape_data(mesh_shape_kind::cube));
+    const auto prop = publish("dense_prop", make_prop(mesh_shape_kind::cube));
+    // As if these had many triangles at their first levels.
+    cube.get()->get_submeshes(0)[0]->dense_lods = 3;
+    prop.get()->get_submeshes(0)[1]->dense_lods = 2;
+    auto pinned = make_drawn_model(cube, plain);
+    pinned.set_lod_override_enabled(true);
+    auto biased = make_drawn_model(cube, plain);
+    biased.set_lod_selection_bias(1.0f);
+    auto sized = make_drawn_model(cube, plain);
+    sized.set_lod_screen_sizes({1.0f, 0.1f});
+    const auto sole = drawn.add("a cube", make_drawn_model(cube, plain));
+    const auto parts = drawn.add("a prop", make_prop_model(prop, plain, waving), recorded::parts);
+    const std::vector<entt::handle> set{drawn.add("a cube at a level of its own", pinned),
+                                        drawn.add("a cube with a bias", biased),
+                                        drawn.add("a cube with sizes of its own", sized)};
+    drawn.walk_drawn();
+    auto& records = model_render_records::get_current(*drawn.scn.registry);
+    const auto for_each_draw = [&](entt::handle entity, const auto& visit)
+    {
+        uint32_t count = 0;
+        const auto opened = records.open(drawn.find_slot(entity), 0);
+        opened.for_each_drawn(0,
+                              make_view(math::vec3(0.0f)),
+                              [&](const model_draw& draw)
+                              {
+                                  ++count;
+                                  visit(opened, draw);
+                              });
+        check(count > 0, "the view sees the model");
+    };
+    for_each_draw(sole,
+                  [&](const drawn_model& opened, const model_draw& draw)
+                  {
+                      check(draw.dense_lods == 3 && !draw.material->moves_vertices, "a draw record tells the dense levels of its submesh");
+                      check(!opened.has_set_level(), "the size on screen picks the level of a model without settings");
+                  });
+    for_each_draw(parts,
+                  [&](const drawn_model& /*opened*/, const model_draw& draw)
+                  {
+                      const bool is_second = draw.submesh_index == 1;
+                      check(draw.dense_lods == (is_second ? 2 : 0), "so does a part");
+                      check(draw.material->moves_vertices == is_second, "a draw tells whether its material moves vertices");
+                  });
+    for(auto entity : set)
+    {
+        for_each_draw(entity,
+                      [&](const drawn_model& opened, const model_draw& /*draw*/)
+                      {
+                          check(opened.has_set_level(), "a level override, a bias and sizes of its own are settings of the model");
+                      });
+    }
+}
+
 /// A model that no view draws keeps the pose it had: its boxes are not where its nodes are now.
 void test_undrawn_models_are_not_culled_by_old_boxes()
 {
@@ -1097,6 +1171,7 @@ void run_model_draw_records_suite(rtti::context& ctx)
     RUN_CASE(test_marks_reach_the_component());
     RUN_CASE(test_animation_follows_the_mark());
     RUN_CASE(test_batch_stands_where_the_walk_saw_it());
+    RUN_CASE(test_draws_tell_what_clusters_need());
     RUN_CASE(test_undrawn_models_are_not_culled_by_old_boxes());
     RUN_CASE(test_views_wait_for_what_is_loading());
     RUN_CASE(test_passes_pick_one_way_for_each_submesh());

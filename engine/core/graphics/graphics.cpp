@@ -479,6 +479,14 @@ void submit_indirect(bgfx::ViewId _id,
         bgfx::discard(_flags);
         return;
     }
+    if(!get_device_caps().has_reliable_multi_draw)
+    {
+        // Every draw but the last keeps what is set for the next.
+        for(; _num > 1; --_num, ++_start)
+        {
+            bgfx::submit(_id, _program, _indirectHandle, _start, 1, _depth, BGFX_DISCARD_NONE);
+        }
+    }
     bgfx::submit(_id, _program, _indirectHandle, _start, _num, _depth, _flags);
 }
 

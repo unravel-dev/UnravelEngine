@@ -14,13 +14,14 @@
 
 #include <engine/engine.h>
 #include <engine/rendering/ecs/systems/particle_system.h>
+#include <engine/rendering/pipeline/passes/gpu_count_readback.h>
+#include <engine/rendering/render_feature_support.h>
 #include <engine/settings/settings.h>
 #include <graphics/eviction.h>
 #include <graphics/graphics.h>
 
 #include <algorithm>
 #include <array>
-#include <engine/foliage/foliage_gpu_cull.h>
 
 #include <cstdint>
 #include <numeric>
@@ -616,8 +617,8 @@ auto get_scene_draw_counts() -> scene_draw_counts
     const std::uint32_t ui_primitives = std::min(static_cast<std::uint32_t>(io.MetricsRenderIndices / 3), total_primitives);
     const std::uint32_t total_calls = stats->numDraw;
     const std::uint32_t editor_calls = std::min(static_cast<std::uint32_t>(ImGui::GetDrawCalls()), total_calls);
-    // The device counts no triangles for indirect draws: the GPU counts those of the plants it culls.
-    return {total_primitives - ui_primitives + get_foliage_gpu_triangles(), total_calls - editor_calls};
+    // The device counts no triangles for indirect draws: the GPU counts those of the plants and the clusters it culls.
+    return {total_primitives - ui_primitives + get_gpu_counted_triangles(), total_calls - editor_calls};
 }
 
 namespace
@@ -939,30 +940,44 @@ void draw_decals_section(const rendering::pipeline_stats& pstats)
               "Full-screen passes of post-process materials this camera ran, one per material entry."});
 }
 
+/// A line of muted text in place of a section's rows.
+void draw_note(const char* text)
+{
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + panel_section::get_row_indent());
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(imgui_style::get_muted_text_color_u32()), "%s", text);
+    ImGui::PopTextWrapPos();
+}
+
+/// Draws the header of a section, with a switch that turns the project setting @p is_on on and off.
+/// @return Whether the section is open.
+auto draw_switch_header(rtti::context& ctx, const char* id, const char* icon, const char* title, bool& is_on, const char* tooltip) -> bool
+{
+    const ImVec2 switch_size(to_pixels(SWITCH_WIDTH), to_pixels(SWITCH_HEIGHT));
+    const panel_section::header header = panel_section::draw_header(id, icon, title, true, switch_size.x + to_pixels(ITEM_GAP));
+    const ImVec2 switch_min(header.row.Max.x - switch_size.x, header.row.GetCenter().y - switch_size.y * 0.5f);
+    ImGui::PushID(id);
+    if(draw_switch("##switch", ImRect(switch_min, switch_min + switch_size), is_on, tooltip))
+    {
+        is_on = !is_on;
+        ctx.get_cached<project_manager>().save_project_settings(ctx);
+    }
+    ImGui::PopID();
+    return header.is_open;
+}
+
 /// Batching statistics, under a header whose switch turns the project's static mesh batching on
 /// and off, with a row switching the skinned mesh batching: the numbers above show what they save.
 void draw_batching_section(rtti::context& ctx, const batch_stats& batch)
 {
-    auto& pm = ctx.get_cached<project_manager>();
-    settings::graphics_settings& graphics = pm.get_settings().graphics;
-    const float switch_width = to_pixels(SWITCH_WIDTH);
-    const panel_section::header header = panel_section::draw_header("##batching",
-                                                      ICON_MDI_LAYERS_TRIPLE_OUTLINE,
-                                                      "Batching",
-                                                      true,
-                                                      switch_width + to_pixels(ITEM_GAP));
-    const ImVec2 switch_size(switch_width, to_pixels(SWITCH_HEIGHT));
-    const ImVec2 switch_min(header.row.Max.x - switch_size.x, header.row.GetCenter().y - switch_size.y * 0.5f);
-    if(draw_switch("##static_mesh_batching",
-                   ImRect(switch_min, switch_min + switch_size),
-                   graphics.static_mesh_batching,
-                   "Static mesh batching: meshes that share a mesh and a material are drawn with\n"
-                   "one instanced draw call. A project setting, also under Project Settings > Graphics."))
-    {
-        graphics.static_mesh_batching = !graphics.static_mesh_batching;
-        pm.save_project_settings(ctx);
-    }
-    if(!header.is_open)
+    settings::graphics_settings& graphics = ctx.get_cached<project_manager>().get_settings().graphics;
+    if(!draw_switch_header(ctx,
+                           "##batching",
+                           ICON_MDI_LAYERS_TRIPLE_OUTLINE,
+                           "Batching",
+                           graphics.static_mesh_batching,
+                           "Static mesh batching: meshes that share a mesh and a material are drawn with\n"
+                           "one instanced draw call. A project setting, also under Project Settings > Graphics."))
     {
         return;
     }
@@ -973,14 +988,11 @@ void draw_batching_section(rtti::context& ctx, const batch_stats& batch)
                        "one instanced draw call. A project setting, also under Project Settings > Graphics."))
     {
         graphics.skinned_mesh_batching = !graphics.skinned_mesh_batching;
-        pm.save_project_settings(ctx);
+        ctx.get_cached<project_manager>().save_project_settings(ctx);
     }
     if(!graphics.static_mesh_batching)
     {
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + panel_section::get_row_indent());
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(imgui_style::get_muted_text_color_u32()), "%s", "Off: every static mesh is a draw call of its own.");
-        ImGui::PopTextWrapPos();
+        draw_note("Off: every static mesh is a draw call of its own.");
         return;
     }
     draw_row({"Batches",
@@ -993,6 +1005,76 @@ void draw_batching_section(rtti::context& ctx, const batch_stats& batch)
     draw_row({"Draw Calls Saved",
               fmt::format("{}", batch.draw_calls_saved),
               "Draw calls the batches replace: instances minus batches."});
+}
+
+/// What the camera drew from clusters, under a header whose switch turns them on and off for the project.
+void draw_clusters_section(rtti::context& ctx, const rendering::pipeline_stats& pstats)
+{
+    settings::graphics_settings& graphics = ctx.get_cached<project_manager>().get_settings().graphics;
+    if(!draw_switch_header(ctx,
+                           "##clusters",
+                           ICON_MDI_VECTOR_TRIANGLE,
+                           "Clusters",
+                           graphics.cluster_rendering,
+                           "Clusters: large static meshes are drawn from clusters of triangles, each at the level of detail\n"
+                           "its distance needs. A project setting, also under Project Settings > Graphics."))
+    {
+        return;
+    }
+    const std::string hint = get_render_feature_support().get_hint(render_feature::cluster_rendering);
+    if(!graphics.cluster_rendering)
+    {
+        draw_note("Off: large meshes are drawn whole, at one level of detail each.");
+    }
+    else if(!hint.empty())
+    {
+        draw_note(hint.c_str());
+    }
+    else if(!graphics.static_mesh_batching)
+    {
+        draw_note("Clusters are drawn in batches, and Static Mesh Batching is off.");
+    }
+    else
+    {
+        draw_row({"Meshes",
+                  fmt::format("{}", pstats.clusters.submeshes),
+                  "Submeshes drawn from clusters. The others keep their levels of detail: those with few triangles,\n"
+                  "skinned and morphed ones, those whose material is translucent or moves its vertices, and models\n"
+                  "with a level of detail override, bias or screen sizes of their own."});
+        draw_row({"Clusters",
+                  fmt::format("{} / {}", pstats.clusters.drawn_clusters, pstats.clusters.tested_clusters),
+                  "Clusters drawn, of those the graphics card tested."});
+        draw_row({"Triangles", fmt::format("{}", pstats.clusters.drawn_triangles), "Triangles of the drawn clusters."});
+        if(pstats.shadow_clusters.submeshes > 0)
+        {
+            draw_row({"Shadow Clusters",
+                      fmt::format("{} / {}", pstats.shadow_clusters.drawn_clusters, pstats.shadow_clusters.tested_clusters),
+                      "Clusters drawn into the shadow maps rendered this frame, of those the graphics card tested."});
+            draw_row({"Shadow Triangles",
+                      fmt::format("{}", pstats.shadow_clusters.drawn_triangles),
+                      "Triangles of the clusters drawn into the shadow maps rendered this frame."});
+        }
+        if(pstats.clusters.opening_meshes > 0)
+        {
+            draw_row({"Building",
+                      fmt::format("{}", pstats.clusters.opening_meshes),
+                      "Meshes whose clusters are being read or built. They keep their levels of detail until\n"
+                      "they are there."});
+        }
+        if(const float coarsening = (std::max)(pstats.clusters.coarsening, pstats.shadow_clusters.coarsening); coarsening > 1.0f)
+        {
+            draw_row({"Error Raised",
+                      fmt::format("{:.1f}x", coarsening),
+                      "How many times larger than usual the allowed error of the clusters is, in the view or a shadow map.\n"
+                      "It rises when a picture needs more triangles than there is room for."});
+        }
+        if(const uint32_t lost_triangles = pstats.clusters.lost_triangles + pstats.shadow_clusters.lost_triangles; lost_triangles > 0)
+        {
+            draw_row({"Lost Triangles",
+                      fmt::format("{}", lost_triangles),
+                      "Triangles the view or a shadow map had no room for: the meshes they belong to are missing from it."});
+        }
+    }
 }
 
 void draw_content(rtti::context& ctx, const rendering::pipeline_stats& pstats, state& overlay_state)
@@ -1019,6 +1101,7 @@ void draw_content(rtti::context& ctx, const rendering::pipeline_stats& pstats, s
     draw_particles_section(pstats);
     draw_decals_section(pstats);
     draw_batching_section(ctx, pstats.batching_stats);
+    draw_clusters_section(ctx, pstats);
     ImGui::PopStyleVar();
 }
 

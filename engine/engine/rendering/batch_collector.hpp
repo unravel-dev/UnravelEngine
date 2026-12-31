@@ -29,6 +29,7 @@ void batch_group_t<Key>::reset()
     camera_distance = 0.0f;
     is_split_batch = false;
     has_material_overrides = false;
+    first_draw = 0;
 }
 
 template<typename Key>

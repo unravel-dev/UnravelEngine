@@ -155,7 +155,9 @@ auto pipeline_stats_json(const rendering::pipeline_stats& stats) -> std::string
     return fmt::format(
         R"({{"models":{},"submeshes":{},"skinned_models":{},"skinned_submeshes":{},"translucent_models":{},)"
         R"("translucent_submeshes":{},"lines_trails":{{"drawn":{},"draws":{}}},)"
-        R"("foliage":{{"drawn":{},"draws":{},"cells":{},"gpu_triangles":{}}},"shadow_models":{},)"
+        R"("foliage":{{"drawn":{},"draws":{},"cells":{},"gpu_triangles":{}}},)"
+        R"("clusters":{{"submeshes":{},"tested":{},"drawn":{},"triangles":{},"lost_triangles":{},"error_raised":{:.2f},"opening_meshes":{}}},)"
+        R"("shadow_clusters":{{"submeshes":{},"tested":{},"drawn":{},"triangles":{},"lost_triangles":{},"error_raised":{:.2f}}},"shadow_models":{},)"
         R"("shadow_submeshes":{},"lights":{},"culling":{{"models":{{"drawn":{},"culled":{}}},"submeshes":{{"drawn":{},"culled":{}}},)"
         R"("shadow_casters":{{"drawn":{},"culled":{}}},"lights":{{"drawn":{},"culled":{}}}}},"shadow_lights":{},"shadow_maps":{{"rendered":{},"reused":{},"restored":{}}},)"
         R"("gi":{{"cards":{},"captures":{},"material_changes":{},"direct_dirty_pages":{},"pages_used":{},)"
@@ -176,6 +178,19 @@ auto pipeline_stats_json(const rendering::pipeline_stats& stats) -> std::string
         stats.foliage_draws,
         stats.visible_foliage_cells,
         stats.drawn_foliage_gpu_triangles,
+        stats.clusters.submeshes,
+        stats.clusters.tested_clusters,
+        stats.clusters.drawn_clusters,
+        stats.clusters.drawn_triangles,
+        stats.clusters.lost_triangles,
+        stats.clusters.coarsening,
+        stats.clusters.opening_meshes,
+        stats.shadow_clusters.submeshes,
+        stats.shadow_clusters.tested_clusters,
+        stats.shadow_clusters.drawn_clusters,
+        stats.shadow_clusters.drawn_triangles,
+        stats.shadow_clusters.lost_triangles,
+        stats.shadow_clusters.coarsening,
         stats.drawn_shadow_casters,
         stats.drawn_submeshes_for_shadows + stats.drawn_skinned_submeshes_for_shadows,
         stats.drawn_lights,

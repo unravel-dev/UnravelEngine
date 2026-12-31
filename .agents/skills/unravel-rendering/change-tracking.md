@@ -92,7 +92,9 @@ key changes.
   view and projection matrices, a local light's radius, atlas placement serial) or `compute_caster_facts` (entity, LOD, the
   model's last change in `render_interest::shadow_caster`, which a loaded or reloaded mesh moves). A new per-object
   input goes through render change tracking; a global one calls `shadow::invalidate_cached_maps()` (the renderer does at
-  play start, play end and return to foreground).
+  play start, play end and return to foreground). Whether casters draw from clusters is in the settings key, with a number
+  that grows when a mesh's clusters arrive (`shadow_cluster_draws::get_content_key`). A kept map keeps the clusters of its
+  casters in the store (`shadow_cluster_draws::keep`).
 - An atlas tile placed again, even on the same square, has a new placement serial: another light may have drawn
   there in between.
 - The sun's reach test follows the camera per submesh, so its cascade keys also take the collected batches'

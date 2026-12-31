@@ -40,7 +40,8 @@ void add_rigid_parts(const mesh::submesh& submesh,
                                              data_group,
                                              false,
                                              place.is_mirrored,
-                                             place.casts_shadow});
+                                             place.casts_shadow,
+                                             submesh.dense_lods});
                         });
 }
 

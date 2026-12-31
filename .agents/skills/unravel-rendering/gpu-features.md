@@ -13,7 +13,11 @@ WebGPU change, and the shader buffers that keep vertex shaders within the weakes
   without them gets a message box. On OpenGL ES (WebGL 2) compute is a feature, not a minimum
   (`gfx::is_compute_required`).
 - Many phones on Vulkan have no `has_draw_indirect` (it takes multi-draw indirect and a first instance in the
-  arguments): an indirect path keeps a CPU fallback.
+  arguments): an indirect path keeps a CPU fallback. OpenGL ES, and a WebGPU device without the feature, draw indirectly
+  from the first instance alone: `has_indirect_first_instance` tells.
+- Indirect draws go through `gfx::submit_indirect`, never `bgfx::submit`: Intel's Vulkan driver on Linux loses draws of a
+  call that takes several, and can hang the GPU, when compute wrote the arguments in the same frame. There it submits them
+  one by one (`has_reliable_multi_draw`).
 - Video decoding: [video-clips.md](../unravel-assets/video-clips.md) (skill `unravel-assets`).
 
 ## Feature requirements
@@ -47,7 +51,7 @@ WebGPU change, and the shader buffers that keep vertex shaders within the weakes
   (`format:rg11b10f:write`) and one rendering feature alone (`feature:foliage_occlusion`). Compute programs fail to
   build under `compute`, as on a real device.
 - Device profiles: D3D11 feature level 11_0 is `bindings8,image_rw,typed_image_loads`; a phone without
-  multi-draw is `draw_indirect`; WebGL-like vertex shaders are `vertex_storage_buffers` (also with `-r opengl`).
+  multi-draw is `draw_indirect`, one that takes a single indirect draw a call `multi_draw`; WebGL-like vertex shaders are `vertex_storage_buffers` (also with `-r opengl`).
 - Run the Scene and Game views and the debug views with the mask, and check the unavailable features show their
   reason.
 

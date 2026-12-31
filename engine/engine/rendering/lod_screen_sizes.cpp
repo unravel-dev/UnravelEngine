@@ -10,8 +10,8 @@ namespace
 /// The default sizes of levels 0 and 1; every further level has half the size of the one before.
 constexpr float LOD0_SCREEN_SIZE = 1.0f;
 constexpr float LOD1_SCREEN_SIZE = 0.3f;
-/// The share of a view's height an error may cover unseen: a pixel of 1080.
-constexpr float UNSEEN_VIEW_SHARE = 1.0f / 1080.0f;
+/// The share of a view's height an error may cover unseen: a pixel.
+constexpr float UNSEEN_VIEW_SHARE = 1.0f / UNSEEN_ERROR_VIEW_HEIGHT;
 
 auto get_default_lod_screen_size(const lod_unseen_sizes& unseen_sizes, uint32_t level) -> float
 {

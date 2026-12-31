@@ -13,6 +13,7 @@
 #include <engine/rendering/feature_limits.h>
 #include <engine/rendering/render_scale.h>
 #include <engine/rendering/gi/gi_project_settings.h>
+#include <engine/rendering/lod_screen_sizes.h>
 #include <engine/rendering/material_graph/material_graph_quality.h>
 #include <engine/rendering/particles/ps/particle_types.h>
 #include <engine/rendering/probe_face_budget.h>
@@ -110,6 +111,23 @@ struct settings
         /// Draws the skinned meshes that share a mesh and a material with one instanced draw call instead of a
         /// draw call each; off, the batching programs are not built. The renderer applies it every frame.
         bool skinned_mesh_batching{true};
+        /// Draws the large static meshes of cameras and shadow maps from clusters of triangles, which the graphics card culls
+        /// and picks the level of detail of one by one, on a device that can (render_feature::cluster_rendering). It draws them in
+        /// batches, so it needs static_mesh_batching.
+        bool cluster_rendering{false};
+        /// The range of cluster_pixel_error: a smaller one shows no difference, a larger one moves edges by whole pixels.
+        static constexpr float min_cluster_pixel_error = UNSEEN_CLUSTER_PIXEL_ERROR;
+        static constexpr float max_cluster_pixel_error = 1.0f;
+        /// The error a cluster may have on a camera's screen, in pixels of a view UNSEEN_ERROR_VIEW_HEIGHT high
+        /// (min_cluster_pixel_error to max_cluster_pixel_error). A larger one draws fewer triangles.
+        float cluster_pixel_error{min_cluster_pixel_error};
+
+        /// cluster_pixel_error in its range; the default for one that is not a number (a settings file edited by hand).
+        auto get_cluster_pixel_error() const -> float
+        {
+            return std::isfinite(cluster_pixel_error) ? std::clamp(cluster_pixel_error, min_cluster_pixel_error, max_cluster_pixel_error)
+                                                      : min_cluster_pixel_error;
+        }
         /// Keeps a light's shadow map, or a cascade of the sun, across frames while nothing it shows changed,
         /// instead of rendering it again every frame. The renderer applies it every frame.
         bool shadow_map_caching{true};

@@ -21,13 +21,18 @@ public:
     {
         gfx::texture::ptr depth_buffer;   ///< Source depth buffer
         gfx::texture::ptr output_hiz;     ///< Output Hi-Z texture (must be R32F or R16F format with mips)
-        /// Each texel of the coarser mips holds the farthest depth under it instead of the nearest: a surface behind
-        /// it is hidden everywhere there (occlusion tests), where the nearest is what a marched ray may hit.
+        /// Each texel holds the farthest depth under it instead of the nearest: a surface behind it is hidden everywhere
+        /// there (occlusion tests), where the nearest is what a marched ray may hit. The output is one of
+        /// get_farthest_desc().
         bool farthest = false;
         /// The views to build mip 0 and then the coarser mips in, made earlier so that the views made in between run
         /// after them; without them the pass makes its own.
         hpp::optional<std::array<bgfx::ViewId, 2>> views;
     };
+
+    /// The output with run_params::farthest for a depth buffer of @p depth_size: half its size, rounded down, as if that were a
+    /// mip above it. R32F for the depth's precision, a full mip chain, compute-written and read texel by texel.
+    static auto get_farthest_desc(usize32_t depth_size) -> gfx::texture_desc;
 
     /// Must be called once (after bgfx::init() and after `asset_manager` is registered in context).
     auto init(rtti::context& ctx) -> bool;
@@ -64,6 +69,7 @@ private:
     };
 
     hiz_generate_program hiz_generate_;     ///< Initial Hi-Z generation compute program
+    hiz_generate_program hiz_generate_farthest_; ///< Its counterpart for run_params::farthest
     hiz_downsample_program hiz_downsample_; ///< Hi-Z downsampling compute program
     hiz_downsample_program hiz_downsample_farthest_; ///< Its farthest-depth variant (run_params::farthest)
 };

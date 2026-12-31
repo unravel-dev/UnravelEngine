@@ -21,7 +21,7 @@ namespace
 //   engine_data/data/shaders/gi/fs_gi_scene_debug.eshader           (GI views)
 //   engine_data/data/shaders/particles/fs_particle_overdraw_debug.eshader (particle overdraw)
 //   engine_data/data/shaders/terrain/fs_terrain_sun_shadow_debug.eshader (terrain sun shadow)
-//   engine_data/data/shaders/clusters/fs_cluster_debug.eshader      (cluster levels)
+//   engine_data/data/shaders/clusters/fs_cluster.eshader            (cluster levels)
 // Continuous readouts (roughness, depth, ...) carry no legend; their range is stated in the
 // description instead.
 // -----------------------------------------------------------------------------
@@ -59,15 +59,40 @@ constexpr std::array<visualization_swatch, 8> k_legend_particle_overdraw = {{
     {{0.0f, 0.0f, 0.0f}, "No particle: the image darkened to a fifth"},
 }};
 
-constexpr std::array<visualization_swatch, 7> k_legend_decal_overdraw = {{
-    {{0.0f, 0.25f, 1.0f}, "1 decal box"},
-    {{0.0f, 0.8f, 0.8f}, "2 boxes"},
-    {{0.2f, 0.9f, 0.1f}, "4 boxes"},
-    {{1.0f, 0.85f, 0.0f}, "8 boxes"},
-    {{1.0f, 0.15f, 0.0f}, "16 boxes"},
-    {{1.0f, 1.0f, 1.0f}, "32 boxes or more"},
-    {{0.0f, 0.0f, 0.0f}, "No decal: the image darkened to a fifth"},
-}};
+/// The legend of a view drawn with the overdraw heat ramp (fs_particle_overdraw_debug.eshader) that counts whole things:
+/// @p labels for 1, 2, 4, 8, 16 and 32 of them, then for none.
+constexpr auto make_overdraw_legend(const std::array<const char*, 7>& labels) -> std::array<visualization_swatch, 7>
+{
+    return {{
+        {{0.0f, 0.25f, 1.0f}, labels[0]},
+        {{0.0f, 0.8f, 0.8f}, labels[1]},
+        {{0.2f, 0.9f, 0.1f}, labels[2]},
+        {{1.0f, 0.85f, 0.0f}, labels[3]},
+        {{1.0f, 0.15f, 0.0f}, labels[4]},
+        {{1.0f, 1.0f, 1.0f}, labels[5]},
+        {{0.0f, 0.0f, 0.0f}, labels[6]},
+    }};
+}
+
+constexpr auto k_legend_decal_overdraw = make_overdraw_legend({{
+    "1 decal box",
+    "2 boxes",
+    "4 boxes",
+    "8 boxes",
+    "16 boxes",
+    "32 boxes or more",
+    "No decal: the image darkened to a fifth",
+}});
+
+constexpr auto k_legend_surface_overdraw = make_overdraw_legend({{
+    "1 surface",
+    "2 surfaces",
+    "4 surfaces",
+    "8 surfaces",
+    "16 surfaces",
+    "32 surfaces or more",
+    "No surface: the image darkened to a fifth",
+}});
 
 constexpr std::array<visualization_swatch, 3> k_legend_terrain_sun_shadow = {{
     {{1.0f, 1.0f, 1.0f}, "Lit by the sun past every terrain"},
@@ -209,11 +234,10 @@ constexpr std::array<visualization_group_entry, 7> k_visualization_groups = {{
      "clusters",
      ICON_MDI_VECTOR_TRIANGLE,
      "Clusters",
-     "The opaque models drawn from clusters of up to 128 triangles, which the GPU culls and picks the level of detail "
-     "of. The scene itself is drawn as always. A mesh is cut into clusters the first time a view shows it, and the "
-     "result is kept beside its compiled file. The pictures show the counts of the frame. Skinned meshes are left out, "
-     "opacity masks and vertex offsets do not apply, two-sided surfaces show from the front, and nothing else hides "
-     "what lies behind it."},
+     "The meshes drawn from clusters of up to 128 triangles, which the GPU culls and picks the level of detail of, while "
+     "the project's Clusters setting is on. A mesh is cut into clusters the first time a view shows it, and the result is "
+     "kept beside its compiled file. The pictures show the counts of the frame. The rest of the scene does not hide what "
+     "lies behind it, and opacity masks do not apply."},
 }};
 
 // -----------------------------------------------------------------------------
@@ -297,6 +321,24 @@ constexpr auto k_visualization_modes = std::to_array<visualization_mode_entry>({
      "box's faces before it tests whether the surface there lies inside it. A box much deeper or wider than its "
      "picture, or decals stacked on one spot, cost more. Fade Screen Size and Max Distance drop far decals.",
      k_legend_decal_overdraw},
+    {visualization_mode::surface_overdraw,
+     visualization_group::surface,
+     "surface_overdraw",
+     "Surface Overdraw",
+     "How many times each pixel was shaded into the G-Buffer this frame, over the darkened image. A surface counts where "
+     "nothing nearer was drawn before it, so the order of the draws matters. Models drawn from clusters flicker here, "
+     "because the GPU draws their clusters in another order each frame: the finished image does not depend on it. Pixels "
+     "that a material cuts out are shaded too, but this view cannot count them, and it does not show what very small "
+     "triangles cost.",
+     k_legend_surface_overdraw},
+    {visualization_mode::surface_layers,
+     visualization_group::surface,
+     "surface_layers",
+     "Surface Layers",
+     "How many surfaces were drawn at each pixel this frame, those hidden behind nearer ones included, over the darkened "
+     "image. Hidden surfaces are not shaded, but the GPU still transforms and rasterizes their triangles. Many layers "
+     "show where culling hidden objects would save the most.",
+     k_legend_surface_overdraw},
 
     // -- Ambient Occlusion ----------------------------------------------------
     {visualization_mode::ambient_occlusion,
@@ -660,6 +702,10 @@ static_assert(static_cast<int>(visualization_mode::particle_overdraw) ==
               "visualization_mode drifted from deferred::debug_pass_particle_overdraw");
 static_assert(static_cast<int>(visualization_mode::decal_overdraw) == rendering::deferred::debug_pass_decal_overdraw,
               "visualization_mode drifted from deferred::debug_pass_decal_overdraw");
+static_assert(static_cast<int>(visualization_mode::surface_overdraw) == rendering::deferred::debug_pass_surface_overdraw,
+              "visualization_mode drifted from deferred::debug_pass_surface_overdraw");
+static_assert(static_cast<int>(visualization_mode::surface_layers) == rendering::deferred::debug_pass_surface_layers,
+              "visualization_mode drifted from deferred::debug_pass_surface_layers");
 static_assert(static_cast<int>(visualization_mode::cluster_triangles) == rendering::deferred::debug_pass_cluster_triangles,
               "visualization_mode drifted from deferred::debug_pass_cluster_triangles");
 static_assert(static_cast<int>(visualization_mode::clusters) == rendering::deferred::debug_pass_clusters,

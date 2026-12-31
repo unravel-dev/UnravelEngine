@@ -245,6 +245,7 @@ void test_settings_round_trip()
     std::printf("test_settings_round_trip\n");
     settings saved;
     saved.graphics.render_scale = 0.75f;
+    saved.graphics.cluster_pixel_error = 0.75f;
     saved.graphics.limits.bloom = false;
     saved.graphics.limits.volumetric_fog = false;
     saved.graphics.limits.max_anti_aliasing = anti_aliasing_limit::fxaa;
@@ -262,6 +263,24 @@ void test_settings_round_trip()
     check(serialization::load_from_document(document, LIMITS_DOCUMENT_ROOT, loaded), "a settings document loads");
     check(loaded.graphics.render_scale == 0.75f && loaded.graphics.limits == saved.graphics.limits,
                  "the render scale and the limits round trip");
+    check(loaded.graphics.cluster_pixel_error == 0.75f, "the error clusters may have round trips");
+}
+
+void test_cluster_pixel_error()
+{
+    std::printf("test_cluster_pixel_error\n");
+    using graphics_settings = settings::graphics_settings;
+    const auto limit = [](float wanted)
+    {
+        graphics_settings graphics;
+        graphics.cluster_pixel_error = wanted;
+        return graphics.get_cluster_pixel_error();
+    };
+    check(graphics_settings().get_cluster_pixel_error() == UNSEEN_CLUSTER_PIXEL_ERROR, "a project starts with an error nobody sees");
+    check(limit(0.5f) == 0.5f, "an error within the limits is kept");
+    check(limit(0.0f) == UNSEEN_CLUSTER_PIXEL_ERROR && limit(-1.0f) == UNSEEN_CLUSTER_PIXEL_ERROR, "no smaller one than nobody sees");
+    check(limit(50.0f) == graphics_settings::max_cluster_pixel_error, "a large one stops at the most");
+    check(limit(std::numeric_limits<float>::quiet_NaN()) == UNSEEN_CLUSTER_PIXEL_ERROR, "one that is not a number gives the unseen one");
 }
 
 void test_render_size()
@@ -298,6 +317,7 @@ void run_feature_limits_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_limited_lights());
     RUN_CASE(test_shadow_filtering_limit());
     RUN_CASE(test_settings_round_trip());
+    RUN_CASE(test_cluster_pixel_error());
     RUN_CASE(test_render_size());
     RUN_CASE(test_view_render_size());
 }

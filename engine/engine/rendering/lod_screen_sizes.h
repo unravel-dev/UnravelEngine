@@ -14,9 +14,19 @@ constexpr uint32_t MAX_KEPT_LOD_SIZES = 8;
 /// (get_unseen_error_screen_size); 0 where that is not known.
 using lod_unseen_sizes = std::array<float, MAX_KEPT_LOD_SIZES>;
 
+/// The height of a view, in pixels, in which an error of a pixel or more shows. A higher view allows the same share of its
+/// height, so it draws no more triangles.
+constexpr float UNSEEN_ERROR_VIEW_HEIGHT = 1080.0f;
+/// How much the distance most of a simplified surface keeps from full detail weighs against its other errors. A surface that
+/// moved leans too, and light shows that from a third of the distance on; a few points that moved farther show no lit patch.
+constexpr float COMMON_SHAPE_ERROR_WEIGHT = 3.0f;
+/// The error of a cluster, in pixels of a view UNSEEN_ERROR_VIEW_HEIGHT high, that nobody sees: what the levels of detail keep
+/// most of their surface within, so a mesh looks the same drawn from either.
+constexpr float UNSEEN_CLUSTER_PIXEL_ERROR = 1.0f / COMMON_SHAPE_ERROR_WEIGHT;
+
 /**
  * @brief The screen size below which an error of @p error, a share of the diameter of the bounding sphere, covers less
- * than a pixel of a view 1080 pixels high. It holds for the side of the sphere closest to the camera, in views of up to
+ * than a pixel of a view UNSEEN_ERROR_VIEW_HEIGHT high. It holds for the side of the sphere closest to the camera, in views of up to
  * 90 degrees. 1 without an error, 0 for one that is no number.
  */
 auto get_unseen_error_screen_size(float error) -> float;

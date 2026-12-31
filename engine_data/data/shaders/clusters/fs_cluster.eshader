@@ -3,16 +3,71 @@ flat vec4 v_cluster
 
 [code]
 /*
- * Which triangle a pixel shows (cluster_pass), as a number of 32 bits in the four bytes of a color: the cluster's slot
- * plus one, times CLUSTER_MAX_TRIANGLES, plus the triangle. 0 where there is none.
+ * What a pixel shows of the clusters (cluster_pass::draw_debug), in a color a triangle, a cluster or a level of detail. The
+ * levels' colors are the legend's (visualization_modes.cpp).
  */
 
 #include "../common.sh"
-#include "../packed_color.sh"
+#include <bgfx_compute.sh>
 #include "clusters.sh"
+
+BUFFER_RO(s_cluster_counters, uint, 0);
+/// What cs_cluster_indices.eshader's triangles variant writes.
+BUFFER_RO(s_cluster_triangles, uint, 1);
+BUFFER_RO(s_cluster_drawn, uvec4, 2);
+
+/// x = cluster_pass::debug_view, y = the draws of a pass: those of the second follow the first's, a mesh for a mesh.
+uniform vec4 u_cluster_debug;
+#define CLUSTER_VIEW_TRIANGLES 0
+#define CLUSTER_VIEW_CLUSTERS 1
+
+#if BGFX_SHADER_LANGUAGE_WGSL
+// The language has no primitive index without an extension, so no such device draws this view (draw_debug).
+#define CLUSTER_PRIMITIVE 0u
+#else
+#define CLUSTER_PRIMITIVE uint(gl_PrimitiveID)
+#endif
+
+/// The level the ramp ends at, and the hue it ends in.
+#define CLUSTER_LAST_LEVEL 12.0
+#define CLUSTER_LAST_HUE 0.8
+
+vec3 cluster_hue(float _hue)
+{
+	return saturate(abs(fract(vec3(_hue, _hue + 2.0 / 3.0, _hue + 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
+}
+
+/// A color that differs between neighboring numbers.
+vec3 cluster_random_color(uint _number)
+{
+	uint hash = _number * 2654435769u;
+	hash = (hash ^ (hash >> 15u)) * 2246822519u;
+	hash = hash ^ (hash >> 13u);
+	float shade = 0.45 + 0.55 * float((hash >> 16u) & 255u) / 255.0;
+	return mix(vec3_splat(1.0), cluster_hue(float(hash & 1023u) / 1023.0), 0.75) * shade;
+}
 
 void main()
 {
-	uint id = uint(v_cluster.x + 0.5) * uint(CLUSTER_MAX_TRIANGLES) + uint(v_cluster.y + 0.5);
-	gl_FragColor = unpackColorRGBA8(id);
+	uint draw = uint(v_cluster.x + 0.5);
+	uint id = s_cluster_triangles[s_cluster_counters[uint(CLUSTER_COUNTER_DRAWS) + draw] + CLUSTER_PRIMITIVE];
+	uvec4 drawn = s_cluster_drawn[id / uint(CLUSTER_MAX_TRIANGLES)];
+	// Its words are a cluster's own, and its draw, the same in both passes, tells the places of a mesh apart.
+	uint cluster = drawn.x + draw % uint(u_cluster_debug.y) * 7919u;
+	vec3 color;
+	int view = int(u_cluster_debug.x);
+	if(view == CLUSTER_VIEW_TRIANGLES)
+	{
+		color = cluster_random_color(cluster * uint(CLUSTER_MAX_TRIANGLES) + id % uint(CLUSTER_MAX_TRIANGLES));
+	}
+	else if(view == CLUSTER_VIEW_CLUSTERS)
+	{
+		color = cluster_random_color(cluster);
+	}
+	else
+	{
+		float level = min(float(ClusterLevel(drawn.y)), CLUSTER_LAST_LEVEL);
+		color = cluster_hue(level / CLUSTER_LAST_LEVEL * CLUSTER_LAST_HUE);
+	}
+	gl_FragColor = vec4(color, 1.0);
 }

@@ -10,19 +10,28 @@
  *   - from any point and for any allowed error, what is drawn of a closed mesh is closed: no crack, no triangle twice, with
  *     several levels in one image, over the seam of the texture coordinates too;
  *   - fewer triangles are drawn from farther away, and few from far enough;
- *   - a chunk is left out only when no cluster of it is drawn, for skewed and scaled placements too;
+ *   - a chunk is left out only when no cluster of it is drawn, for skewed and scaled placements too, and a view lists the
+ *     others of each draw, and nothing for a batch whose mesh the store does not hold;
+ *   - a cluster counts as facing away only when no triangle of it shows the side that is drawn, for skewed, mirrored and scaled
+ *     placements, with and without perspective, and never when both sides are drawn;
  *   - a skinned submesh has no clusters, and the submeshes of a mesh keep theirs apart;
  *   - a mesh's file gives back what was written, and nothing for another mesh's, a damaged or a missing file;
- *   - the counts and sizes in clusters/clusters.sh are those of cluster_mesh.h.
+ *   - the counts and sizes in clusters/clusters.sh are those of cluster_mesh.h and cluster_draw_list.h.
  */
 
 #include "../tests.h"
 #include "shader_constants.h"
 
+#include <engine/rendering/camera.h>
+#include <engine/rendering/clusters/cluster_draw_buffers.h>
+#include <engine/rendering/clusters/cluster_draw_list.h>
 #include <engine/rendering/clusters/cluster_mesh.h>
-#include <engine/rendering/clusters/cluster_scene.h>
+#include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/mesh_triangles.h>
+#include <engine/rendering/pipeline/passes/pass_helpers.h>
+
+#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 #include <array>
@@ -55,9 +64,8 @@ struct position_less
     }
 };
 
-/// A closed, bumpy ball of about unit radius in rings of @p segments quads. The first and the last vertex of a ring lie at one
-/// place with different texture coordinates, and so do all the vertices of each pole.
-auto make_rock_data(uint32_t rings, uint32_t segments) -> mesh::load_data
+/// Data of @p vertex_count vertices with a position, a normal and texture coordinates.
+auto make_mesh_data(uint32_t vertex_count) -> mesh::load_data
 {
     mesh::load_data data;
     data.vertex_format.begin(bgfx::RendererType::Noop)
@@ -65,9 +73,30 @@ auto make_rock_data(uint32_t rings, uint32_t segments) -> mesh::load_data
         .add(bgfx::Attrib::Normal, 3, bgfx::AttribType::Float)
         .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
         .end();
-    data.vertex_count = (rings + 1) * (segments + 1);
+    data.vertex_count = vertex_count;
     data.vertex_data.assign(size_t(data.vertex_count) * data.vertex_format.getStride(), 0u);
     data.bbox.reset();
+    data.material_count = 1;
+    return data;
+}
+
+void set_vertex(mesh::load_data& data, uint32_t index, const math::vec3& position, const math::vec3& normal, const math::vec2& uv)
+{
+    const auto pack = [&](bgfx::Attrib::Enum attribute, const math::vec4& value)
+    {
+        bgfx::vertexPack(&value.x, false, attribute, data.vertex_format, data.vertex_data.data(), index);
+    };
+    pack(bgfx::Attrib::Position, math::vec4(position, 0.0f));
+    pack(bgfx::Attrib::Normal, math::vec4(normal, 0.0f));
+    pack(bgfx::Attrib::TexCoord0, math::vec4(uv, 0.0f, 0.0f));
+    data.bbox.add_point(position);
+}
+
+/// A closed, bumpy ball of about unit radius in rings of @p segments quads. The first and the last vertex of a ring lie at one
+/// place with different texture coordinates, and so do all the vertices of each pole.
+auto make_rock_data(uint32_t rings, uint32_t segments) -> mesh::load_data
+{
+    mesh::load_data data = make_mesh_data((rings + 1) * (segments + 1));
     for(uint32_t ring = 0; ring <= rings; ++ring)
     {
         for(uint32_t segment = 0; segment <= segments; ++segment)
@@ -78,14 +107,11 @@ auto make_rock_data(uint32_t rings, uint32_t segments) -> mesh::load_data
             const float across = is_pole ? 0.0f : std::sin(down);
             const math::vec3 direction(across * std::cos(around), std::cos(down), across * std::sin(around));
             const float height = 1.0f + 0.05f * std::sin(9.0f * direction.x) * std::cos(11.0f * direction.y + 7.0f * direction.z);
-            const float position[4] = {direction.x * height, direction.y * height, direction.z * height, 0.0f};
-            const float normal[4] = {direction.x, direction.y, direction.z, 0.0f};
-            const float uv[4] = {float(segment) / float(segments), float(ring) / float(rings), 0.0f, 0.0f};
-            const uint32_t index = ring * (segments + 1) + segment;
-            bgfx::vertexPack(position, false, bgfx::Attrib::Position, data.vertex_format, data.vertex_data.data(), index);
-            bgfx::vertexPack(normal, false, bgfx::Attrib::Normal, data.vertex_format, data.vertex_data.data(), index);
-            bgfx::vertexPack(uv, false, bgfx::Attrib::TexCoord0, data.vertex_format, data.vertex_data.data(), index);
-            data.bbox.add_point(math::vec3(position[0], position[1], position[2]));
+            set_vertex(data,
+                       ring * (segments + 1) + segment,
+                       direction * height,
+                       direction,
+                       {float(segment) / float(segments), float(ring) / float(rings)});
         }
     }
     for(uint32_t ring = 0; ring < rings; ++ring)
@@ -105,7 +131,6 @@ auto make_rock_data(uint32_t rings, uint32_t segments) -> mesh::load_data
         }
     }
     data.triangle_count = uint32_t(data.triangle_data.size());
-    data.material_count = 1;
     return data;
 }
 
@@ -126,6 +151,33 @@ void add_submeshes(mesh::load_data& data, const std::vector<uint32_t>& face_coun
     }
 }
 
+/// The leaves of a crown of about unit radius: loose cards of two triangles.
+auto make_crown_data(uint32_t leaf_count, float leaf_size) -> mesh::load_data
+{
+    mesh::load_data data = make_mesh_data(leaf_count * 4);
+    std::mt19937 random(5u);
+    std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
+    for(uint32_t leaf = 0; leaf < leaf_count; ++leaf)
+    {
+        const math::vec3 center(unit(random), unit(random), unit(random));
+        const math::vec3 along = math::normalize(math::vec3(unit(random), unit(random), unit(random) + 0.01f));
+        const math::vec3 across = math::normalize(math::cross(along, math::vec3(unit(random), unit(random) + 1.5f, unit(random))));
+        const math::vec3 facing = math::cross(along, across);
+        const uint32_t first = leaf * 4;
+        for(uint32_t corner = 0; corner < 4; ++corner)
+        {
+            const bool is_along = (corner & 1u) != 0;
+            const bool is_across = (corner & 2u) != 0;
+            const math::vec3 place = center + (along * (is_along ? 0.5f : -0.5f) + across * (is_across ? 0.5f : -0.5f)) * leaf_size;
+            set_vertex(data, first + corner, place, facing, {is_along ? 1.0f : 0.0f, is_across ? 1.0f : 0.0f});
+        }
+        data.triangle_data.emplace_back().indices = {first, first + 1, first + 2};
+        data.triangle_data.emplace_back().indices = {first + 2, first + 1, first + 3};
+    }
+    data.triangle_count = uint32_t(data.triangle_data.size());
+    return data;
+}
+
 /// A rock of one submesh.
 void load_rock(uint32_t rings, uint32_t segments, mesh& out)
 {
@@ -140,20 +192,19 @@ auto get_position(mesh& source, uint32_t vertex) -> math::vec3
     return math::vec3(reader.read(bgfx::Attrib::Position, vertex, math::vec4(0.0f)));
 }
 
-/// The triangles of @p cluster, read out of the rows as clusters/vs_cluster.eshader does.
-auto get_triangles(const cluster_mesh& clusters, const cluster_record& cluster) -> std::vector<cluster_corners>
+/// The triangles of @p cluster, one of @p source, read out of the words as clusters/cs_cluster_indices.eshader does.
+auto get_triangles(mesh& source, const cluster_mesh& clusters, const cluster_record& cluster) -> std::vector<cluster_corners>
 {
     std::vector<cluster_corners> triangles;
     for(uint32_t triangle = 0; triangle < cluster.get_triangle_count(); ++triangle)
     {
-        const cluster_row& words = clusters.rows[cluster.first_row + cluster.get_vertex_count() + triangle / 4u];
+        const uint32_t word = clusters.words[cluster.first_word + cluster.get_vertex_count() + triangle];
         cluster_corners& corners = triangles.emplace_back();
         for(uint32_t corner = 0; corner < 3; ++corner)
         {
-            const uint32_t vertex = (words[triangle % 4u] >> (corner * 8u)) & 0xFFu;
+            const uint32_t vertex = (word >> (corner * 8u)) & 0xFFu;
             require(vertex < cluster.get_vertex_count(), "a corner is one of the cluster's vertices");
-            const cluster_row& row = clusters.rows[cluster.first_row + vertex];
-            corners[corner] = {math::uintBitsToFloat(row[0]), math::uintBitsToFloat(row[1]), math::uintBitsToFloat(row[2])};
+            corners[corner] = get_position(source, clusters.words[cluster.first_word + vertex]);
         }
     }
     return triangles;
@@ -164,7 +215,7 @@ auto make_open_view(const math::vec3& eye, float error_scale) -> cluster_view
 {
     cluster_view view;
     view.planes.fill(math::vec4(0.0f, 0.0f, 0.0f, -1.0e30f));
-    view.eye = eye;
+    view.viewpoint = math::vec4(eye, 1.0f);
     view.error_scale = error_scale;
     view.near_distance = 0.01f;
     return view;
@@ -175,18 +226,20 @@ struct drawn_clusters
 {
     std::vector<cluster_corners> triangles;
     std::set<uint32_t> levels;
+    float largest_error = 0.0f;
 };
 
-auto draw_clusters(const cluster_mesh& clusters, const cluster_view& view) -> drawn_clusters
+auto draw_clusters(mesh& source, const cluster_mesh& clusters, const cluster_view& view) -> drawn_clusters
 {
     drawn_clusters drawn;
     for(const cluster_record& cluster : clusters.clusters)
     {
         if(is_cluster_drawn(view, {}, cluster))
         {
-            const auto triangles = get_triangles(clusters, cluster);
+            const auto triangles = get_triangles(source, clusters, cluster);
             drawn.triangles.insert(drawn.triangles.end(), triangles.begin(), triangles.end());
             drawn.levels.insert(cluster.get_level());
+            drawn.largest_error = std::max(drawn.largest_error, cluster.own_error);
         }
     }
     return drawn;
@@ -257,7 +310,7 @@ void test_clusters_hold_the_mesh()
     uint32_t shrinking = 0;
     for(const cluster_record& cluster : clusters.clusters)
     {
-        const auto triangles = get_triangles(clusters, cluster);
+        const auto triangles = get_triangles(source, clusters, cluster);
         const math::vec3 center(cluster.bounds.center[0], cluster.bounds.center[1], cluster.bounds.center[2]);
         for(const cluster_corners& corners : triangles)
         {
@@ -293,7 +346,7 @@ void test_what_is_drawn_is_closed()
     {
         const math::vec3 direction = math::normalize(math::vec3(unit(random), unit(random), unit(random) + 0.01f));
         const float distance = 1.06f + 6.0f * std::pow(std::abs(unit(random)), 3.0f);
-        const drawn_clusters drawn = draw_clusters(clusters, make_open_view(direction * distance, 30.0f + 900.0f * std::abs(unit(random))));
+        const drawn_clusters drawn = draw_clusters(source, clusters, make_open_view(direction * distance, 30.0f + 900.0f * std::abs(unit(random))));
         most_levels = std::max(most_levels, drawn.levels.size());
         open_views += drawn.triangles.empty() || count_open_edges(drawn.triangles) != 0 ? 1u : 0u;
     }
@@ -314,13 +367,69 @@ void test_far_views_draw_less()
     bool is_falling = true;
     for(const float distance : {1.2f, 3.0f, 8.0f, 20.0f, 60.0f, 200.0f, 1000.0f})
     {
-        const size_t drawn = draw_clusters(clusters, make_open_view({0.0f, 0.0f, distance}, 1000.0f)).triangles.size();
+        const size_t drawn = draw_clusters(source, clusters, make_open_view({0.0f, 0.0f, distance}, 1000.0f)).triangles.size();
         std::printf("  %6.1f: %zu of %zu triangles\n", double(distance), drawn, full);
         is_falling = is_falling && drawn <= nearer;
         nearer = drawn;
     }
     check(is_falling, "no more triangles are drawn from farther away");
     check(nearer * 50 < full, "few are from far away");
+}
+
+auto get_area(const std::vector<cluster_corners>& triangles) -> float
+{
+    float area = 0.0f;
+    for(const cluster_corners& corners : triangles)
+    {
+        area += get_triangle_area(corners[0], corners[1], corners[2]);
+    }
+    return area;
+}
+
+void test_a_crown_keeps_its_leaves()
+{
+    std::printf("test_a_crown_keeps_its_leaves\n");
+    constexpr float leaf_size = 0.02f;
+    mesh source;
+    mesh::load_data data = make_crown_data(20000, leaf_size);
+    add_submeshes(data, {data.triangle_count});
+    require(source.load_mesh(std::move(data), false), "the crown loads");
+    const cluster_mesh clusters = build_cluster_mesh(source);
+    const drawn_clusters full = draw_clusters(source, clusters, make_open_view({0.0f, 0.0f, 10.0f}, 1.0e9f));
+    // An error as large as a leaf is allowed, and the crown is still a hundred times that wide.
+    const drawn_clusters leaves = draw_clusters(source, clusters, make_open_view({0.0f, 0.0f, 10.0f}, 10.0f / leaf_size));
+    const drawn_clusters far_away = draw_clusters(source, clusters, make_open_view({0.0f, 0.0f, 10.0f}, 1.0f));
+    const float kept = get_area(leaves.triangles) / get_area(full.triangles);
+    std::printf("  %zu of %zu triangles hold %.0f %% of the area, %zu from far away\n",
+                leaves.triangles.size(),
+                full.triangles.size(),
+                double(kept) * 100.0,
+                far_away.triangles.size());
+    check_eq(full.triangles.size(), size_t(source.get_lod_face_count(0)), "a close view draws every leaf");
+    check(kept >= 0.69f, "leaves that would not be missed one by one stay while the crown is wide");
+    check(far_away.triangles.size() * 20 < full.triangles.size(), "a crown of a few pixels loses most");
+}
+
+auto make_random_vector(std::mt19937& random) -> math::vec3
+{
+    std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
+    const float x = unit(random);
+    const float y = unit(random);
+    return {x, y, unit(random)};
+}
+
+/// A skewed placement near the origin, mirrored about every other time, whose axes are scaled by up to
+/// 10 ^ @p most_scale_power, or down by as much.
+auto make_random_placement(std::mt19937& random, float most_scale_power) -> math::mat4
+{
+    std::uniform_real_distribution<float> power(-most_scale_power, most_scale_power);
+    math::mat4 world(1.0f);
+    for(int axis = 0; axis < 3; ++axis)
+    {
+        world[axis] = math::vec4(make_random_vector(random) * std::pow(10.0f, power(random)), 0.0f);
+    }
+    world[3] = math::vec4(make_random_vector(random) * 5.0f, 1.0f);
+    return world;
 }
 
 void test_chunks_leave_out_nothing_drawn()
@@ -331,28 +440,22 @@ void test_chunks_leave_out_nothing_drawn()
     const cluster_mesh clusters = build_cluster_mesh(source);
     std::mt19937 random(11u);
     std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
-    const auto random_vector = [&]() { return math::vec3(unit(random), unit(random), unit(random)); };
     uint32_t lost = 0;
     uint32_t left_out = 0;
     uint32_t outside_scale = 0;
     for(uint32_t i = 0; i < 200; ++i)
     {
-        math::mat4 world(1.0f);
-        for(int axis = 0; axis < 3; ++axis)
-        {
-            world[axis] = math::vec4(random_vector() * std::pow(10.0f, unit(random)), 0.0f);
-        }
-        world[3] = math::vec4(random_vector() * 5.0f, 1.0f);
-        const math::vec3 origin = random_vector() * 100.0f;
+        math::mat4 world = make_random_placement(random, 1.0f);
+        const math::vec3 origin = make_random_vector(random) * 100.0f;
         world[3] += math::vec4(origin, 0.0f);
         const cluster_placement placement = cluster_placement::make(world, origin);
-        const math::vec3 direction = math::normalize(random_vector() + math::vec3(0.0f, 0.0f, 0.001f));
+        const math::vec3 direction = math::normalize(make_random_vector(random) + math::vec3(0.0f, 0.0f, 0.001f));
         outside_scale += math::length(math::vec3(world * math::vec4(direction, 0.0f))) > placement.scale * 1.0001f ? 1u : 0u;
 
-        cluster_view view = make_open_view(random_vector() * 20.0f, 1000.0f * std::abs(unit(random)));
+        cluster_view view = make_open_view(make_random_vector(random) * 20.0f, 1000.0f * std::abs(unit(random)));
         for(size_t plane = 0; plane < 2; ++plane)
         {
-            view.planes[plane] = math::vec4(math::normalize(random_vector() + math::vec3(0.001f)), 5.0f * unit(random));
+            view.planes[plane] = math::vec4(math::normalize(make_random_vector(random) + math::vec3(0.001f)), 5.0f * unit(random));
         }
         for(const cluster_chunk& chunk : clusters.chunks)
         {
@@ -361,12 +464,286 @@ void test_chunks_leave_out_nothing_drawn()
                                               [&](const cluster_record& cluster) { return is_cluster_drawn(view, placement, cluster); });
             const bool is_kept = may_draw_chunk(view, placement, chunk);
             lost += is_drawn && !is_kept ? 1u : 0u;
+            // What a larger allowance draws is kept by a view that may take one.
+            cluster_view raised = view;
+            raised.error_scale /= std::pow(cluster_most_coarsening, float(i % 10) / 9.0f);
+            const bool is_drawn_raised =
+                std::any_of(clusters.clusters.begin() + chunk.first_cluster,
+                            clusters.clusters.begin() + chunk.first_cluster + chunk.cluster_count,
+                            [&](const cluster_record& cluster) { return is_cluster_drawn(raised, placement, cluster); });
+            lost += is_drawn_raised && !may_draw_chunk(view, placement, chunk, cluster_most_coarsening) ? 1u : 0u;
             left_out += is_kept ? 0u : 1u;
         }
     }
     check_eq(lost, 0u, "chunks with a drawn cluster are left out");
     check(left_out > 0, "some chunks are left out");
     check_eq(outside_scale, 0u, "a placement stretches a direction by more than its scale");
+}
+
+/// The view of a map without perspective, as a cascade of the sun is.
+void test_a_flat_map_keeps_one_detail()
+{
+    std::printf("test_a_flat_map_keeps_one_detail\n");
+    mesh source;
+    load_rock(120, 200, source);
+    const cluster_mesh clusters = build_cluster_mesh(source);
+    const math::vec3 origin(50.0f, 0.0f, 0.0f);
+    const math::frustum around(math::bbox(-10.0f, -10.0f, -10.0f, 10.0f, 10.0f, 10.0f));
+    const auto make_map_view = [&](const math::vec3& from, float texel)
+    {
+        return cluster_view::make(around, from, {0.0f, 1.0f, 0.0f, 0.0f}, 1.0f / texel, 0.0f);
+    };
+    const cluster_view fine = make_map_view(origin, 0.001f);
+    check(fine.sees(math::vec3(-50.0f, 0.0f, 0.0f), 1.0f) && !fine.sees(math::vec3(0.0f), 1.0f),
+          "a map sees what is in its frustum, whose planes are moved to the origin");
+
+    size_t finer = source.get_lod_face_count(0);
+    bool is_falling = true;
+    bool is_closed = true;
+    bool is_within = true;
+    for(const float texel : {0.001f, 0.01f, 0.05f, 0.2f})
+    {
+        const cluster_view view = make_map_view(math::vec3(0.0f), texel);
+        const drawn_clusters drawn = draw_clusters(source, clusters, view);
+        is_falling = is_falling && drawn.triangles.size() <= finer;
+        is_closed = is_closed && !drawn.triangles.empty() && count_open_edges(drawn.triangles) == 0;
+        is_within = is_within && drawn.largest_error <= texel;
+        finer = drawn.triangles.size();
+    }
+    check(is_falling, "a map of larger texels draws no more triangles");
+    check(is_closed, "what it draws has no holes");
+    check(is_within, "nothing it draws is off by more than the texels allow");
+}
+
+void test_a_mesh_loaded_again_is_left_out()
+{
+    std::printf("test_a_mesh_loaded_again_is_left_out\n");
+    const cluster_store store;
+    const math::mat4 world(1.0f);
+    batch_group batch;
+    batch.key.mesh_ptr = std::make_shared<mesh>();
+    batch.add_instance(batch_instance(&world));
+    cluster_draw_list list;
+    list.add_batch(store, batch, cull_type::none);
+    check(batch.instances.empty() && list.get_draws().empty(), "a batch whose mesh the store does not hold draws nothing");
+}
+
+void test_a_view_lists_what_it_may_draw()
+{
+    std::printf("test_a_view_lists_what_it_may_draw\n");
+    mesh source;
+    load_rock(120, 200, source);
+    stored_clusters stored;
+    stored.clusters = std::make_shared<const cluster_mesh>(build_cluster_mesh(source));
+    stored.first_cluster = 1000;
+    const cluster_mesh& clusters = *stored.clusters;
+    const math::vec3 origin(50.0f, 0.0f, 0.0f);
+    const cluster_view view = make_open_view({0.0f, 0.0f, 4.0f}, 500.0f);
+    cluster_draw_list list;
+    list.fill(view,
+              origin,
+              {UINT32_MAX, UINT32_MAX},
+              [&]()
+              {
+                  for(uint32_t i = 0; i < 3; ++i)
+                  {
+                      const math::mat4 world = math::translate(math::mat4(1.0f), origin + math::vec3(0.0f, 0.0f, -20.0f * float(i)));
+                      list.add(stored, 0, world, 7 + i, cull_type::none);
+                  }
+              });
+    require(list.get_draws().size() == 3, "every draw is listed");
+    uint32_t cluster_count = 0;
+    uint64_t triangle_count = 0;
+    std::array<uint64_t, 3> listed{};
+    bool are_chunks = true;
+    for(const cluster_chunk_draw& drawn : list.get_chunks())
+    {
+        const auto chunk = std::find_if(clusters.chunks.begin(),
+                                        clusters.chunks.end(),
+                                        [&](const cluster_chunk& candidate)
+                                        {
+                                            return candidate.first_cluster + stored.first_cluster == drawn.first_cluster;
+                                        });
+        require(chunk != clusters.chunks.end() && drawn.draw < 3, "a listed chunk is one of the mesh's, of a listed draw");
+        uint32_t triangles = 0;
+        for(uint32_t i = 0; i < chunk->cluster_count; ++i)
+        {
+            triangles += clusters.clusters[chunk->first_cluster + i].get_triangle_count();
+        }
+        are_chunks = are_chunks && drawn.cluster_count == chunk->cluster_count && chunk->triangle_count == triangles;
+        cluster_count += chunk->cluster_count;
+        triangle_count += triangles;
+        listed[drawn.draw] += triangles;
+    }
+    check(are_chunks, "a chunk knows its clusters and their triangles");
+    check_eq(list.get_cluster_count(), cluster_count, "the list counts the clusters of its chunks");
+    check(list.get_triangle_count() == triangle_count, "and their triangles");
+    for(uint32_t i = 0; i < 3; ++i)
+    {
+        cluster_view moved = view;
+        moved.viewpoint.z += 20.0f * float(i);
+        const size_t drawn = draw_clusters(source, clusters, moved).triangles.size();
+        const cluster_instance& instance = list.get_draws()[i];
+        check_eq(instance.first_instance, 7 + i, "a draw keeps its place in the instance data");
+        check(instance.world[2].w == -20.0f * float(i), "a draw stands where it is, seen from the origin");
+        check(drawn > 0 && drawn <= listed[i], "a draw has room for what is drawn of it");
+    }
+    list.clear();
+    check(list.get_draws().empty() && list.get_chunks().empty() && list.get_cluster_count() == 0 && list.get_triangle_count() == 0,
+          "a cleared list is empty");
+}
+
+void test_a_list_too_large_takes_coarser_clusters()
+{
+    std::printf("test_a_list_too_large_takes_coarser_clusters\n");
+    mesh source;
+    load_rock(120, 200, source);
+    stored_clusters stored;
+    stored.clusters = std::make_shared<const cluster_mesh>(build_cluster_mesh(source));
+    const cluster_view view = make_open_view({0.0f, 0.0f, 4.0f}, 5000.0f);
+    cluster_draw_list list;
+    uint32_t calls = 0;
+    const auto add = [&]()
+    {
+        ++calls;
+        list.add(stored, 0, math::mat4(1.0f), 0, cull_type::none);
+    };
+    list.fill(view, math::vec3(0.0f), {UINT32_MAX, UINT32_MAX}, add);
+    const uint32_t clusters = list.get_cluster_count();
+    const uint64_t triangles = list.get_triangle_count();
+    check(calls == 1 && list.get_most_coarsening() == 1.0f && clusters > 0, "a list with room is made once");
+    list.fill(view, math::vec3(0.0f), {clusters, uint32_t(triangles)}, add);
+    check(calls == 2 && list.get_most_coarsening() == 1.0f, "one that just fits too");
+    list.fill(view, math::vec3(0.0f), {clusters, uint32_t(triangles) - 1}, add);
+    check(calls == 4 && list.get_most_coarsening() > 1.0f, "one with too many triangles may take a larger error");
+    check(list.get_draws().size() == 1 && list.get_cluster_count() > clusters, "it lists each draw once, with its coarser clusters");
+    list.fill(view, math::vec3(0.0f), {clusters - 1, UINT32_MAX}, add);
+    check(calls == 6 && list.get_most_coarsening() > 1.0f, "so may one with too many clusters");
+    list.fill(view, math::vec3(0.0f), {UINT32_MAX, UINT32_MAX}, add);
+    check(list.get_most_coarsening() == 1.0f && list.get_cluster_count() == clusters, "the next list starts anew");
+}
+
+void test_a_jittered_view_stands_still()
+{
+    std::printf("test_a_jittered_view_stands_still\n");
+    constexpr uint32_t samples = 8;
+    const usize32_t size{640, 360};
+    camera cam;
+    cam.set_viewport_size(size);
+    cam.set_aspect_ratio(float(size.width) / float(size.height));
+    cam.look_at({3.0f, 2.0f, -5.0f}, {0.0f, 0.0f, 0.0f});
+    cam.set_aa_data(size, 1, samples, 1.5f);
+    const auto first = cluster_view::make(cam, cam.get_position(), float(size.height), 1.0f);
+    uint32_t moved = 0;
+    uint32_t cut = 0;
+    for(uint32_t frame = 0; frame < samples; ++frame)
+    {
+        cam.set_aa_data(size, frame, samples, 1.5f);
+        const auto view = cluster_view::make(cam, cam.get_position(), float(size.height), 1.0f);
+        for(size_t i = 0; i < view.planes.size(); ++i)
+        {
+            moved += math::length(view.planes[i] - first.planes[i]) > 1.0e-4f ? 1u : 0u;
+        }
+        // The corners of the picture, halfway to the far plane, are seen wherever the jitter moves them.
+        const math::mat4 to_world = glm::inverse(cam.get_view_projection_relative().get_matrix());
+        for(uint32_t corner = 0; corner < 4; ++corner)
+        {
+            const math::vec4 at = to_world * math::vec4(corner & 1u ? 1.0f : -1.0f, corner & 2u ? 1.0f : -1.0f, 0.01f, 1.0f);
+            cut += view.sees(math::vec3(at) / at.w, 0.0f) ? 0u : 1u;
+        }
+    }
+    check_eq(moved, 0u, "the jitter does not move what the clusters are culled by");
+    check_eq(cut, 0u, "and none of the picture is cut off");
+}
+
+/// How views see the clusters of a mesh from behind.
+struct clusters_from_behind
+{
+    uint32_t clusters = 0;
+    /// Those no triangle of which shows the side that is drawn.
+    uint32_t hidden = 0;
+    /// Those cluster_facing leaves out, and the ones of them with a triangle that shows.
+    uint32_t left_out = 0;
+    uint32_t lost = 0;
+};
+
+/// Whether @p view sees a triangle of @p triangles, placed at @p world, from the side that a draw culling @p cull shows.
+auto shows_triangle(const std::vector<cluster_corners>& triangles, const cluster_view& view, const math::mat4& world, cull_type cull)
+    -> bool
+{
+    const float turn = cull == cull_type::counter_clockwise ? 1.0f : -1.0f;
+    return std::any_of(triangles.begin(),
+                       triangles.end(),
+                       [&](const cluster_corners& corners)
+                       {
+                           std::array<math::vec3, 3> placed;
+                           for(size_t corner = 0; corner < 3; ++corner)
+                           {
+                               placed[corner] = math::vec3(world * math::vec4(corners[corner], 1.0f));
+                           }
+                           const math::vec3 normal = math::cross(placed[1] - placed[0], placed[2] - placed[0]) * turn;
+                           const math::vec3 back = math::vec3(view.viewpoint) - placed[0] * view.viewpoint.w;
+                           return math::dot(normal, back) > 1.0e-4f * math::length(normal) * math::length(back);
+                       });
+}
+
+void test_clusters_that_face_away()
+{
+    std::printf("test_clusters_that_face_away\n");
+    mesh source;
+    load_rock(120, 200, source);
+    const cluster_mesh clusters = build_cluster_mesh(source);
+    std::vector<std::vector<cluster_corners>> triangles;
+    for(const cluster_record& cluster : clusters.clusters)
+    {
+        triangles.push_back(get_triangles(source, clusters, cluster));
+    }
+    std::mt19937 random(23u);
+    std::map<cull_type, clusters_from_behind> seen;
+    uint32_t mirrored = 0;
+    uint32_t left_out_of_both = 0;
+    for(uint32_t i = 0; i < 90; ++i)
+    {
+        const math::mat4 world = make_random_placement(random, 0.5f);
+        mirrored += math::is_mirrored(world) ? 1u : 0u;
+        cluster_view view = make_open_view(make_random_vector(random) * 8.0f, 1000.0f);
+        if(i % 3 == 0)
+        {
+            view.viewpoint = math::vec4(make_random_vector(random), 0.0f);
+        }
+        const auto both = cluster_facing::make(view, world, cull_type::none);
+        for(const cluster_record& cluster : clusters.clusters)
+        {
+            left_out_of_both += both.is_away(cluster.bounds, cluster.cone) ? 1u : 0u;
+        }
+        for(const cull_type cull : {cull_type::counter_clockwise, cull_type::clockwise})
+        {
+            const auto facing = cluster_facing::make(view, world, cull);
+            clusters_from_behind& side = seen[cull];
+            for(size_t cluster = 0; cluster < triangles.size(); ++cluster)
+            {
+                const bool is_shown = shows_triangle(triangles[cluster], view, world, cull);
+                const bool is_left_out = facing.is_away(clusters.clusters[cluster].bounds, clusters.clusters[cluster].cone);
+                ++side.clusters;
+                side.hidden += is_shown ? 0u : 1u;
+                side.left_out += is_left_out ? 1u : 0u;
+                side.lost += is_left_out && is_shown ? 1u : 0u;
+            }
+        }
+    }
+    check(mirrored > 20 && mirrored < 70, "some placements mirror the mesh and some do not");
+    check_eq(left_out_of_both, 0u, "a draw of both sides leaves out a cluster");
+    for(const auto& [cull, side] : seen)
+    {
+        std::printf("  %u clusters, %u show nothing, %u of them left out\n", side.clusters, side.hidden, side.left_out);
+        check_eq(side.lost, 0u, "clusters are left out that show a triangle");
+        check(side.left_out * 2 > side.hidden, "most of the clusters that show nothing are left out");
+    }
+
+    math::mat4 flattened(1.0f);
+    flattened[2] = math::vec4(0.0f);
+    const auto none = cluster_facing::make(make_open_view({0.0f, 0.0f, 4.0f}, 1.0f), flattened, cull_type::counter_clockwise);
+    check(none.viewpoint == math::vec4(0.0f), "a flattened mesh has no side to leave out");
 }
 
 void test_submeshes_stay_apart()
@@ -411,7 +788,7 @@ auto are_same_bytes(const std::vector<T>& a, const std::vector<T>& b) -> bool
 auto are_same_clusters(const cluster_mesh& a, const cluster_mesh& b) -> bool
 {
     return are_same_bytes(a.submeshes, b.submeshes) && are_same_bytes(a.chunks, b.chunks) &&
-           are_same_bytes(a.clusters, b.clusters) && are_same_bytes(a.rows, b.rows);
+           are_same_bytes(a.clusters, b.clusters) && are_same_bytes(a.words, b.words);
 }
 
 void test_cluster_files()
@@ -461,9 +838,19 @@ void test_shader_constants_match()
                             {"CLUSTER_CHUNK_SIZE", cluster_chunk_size},
                             {"CLUSTER_RECORD_ROWS", cluster_record_rows},
                             {"CLUSTER_INSTANCE_ROWS", cluster_instance_rows},
-                            {"CLUSTER_MAX_DRAWN", cluster_max_drawn},
-                            {"CLUSTER_COUNTER_CLUSTERS", 0u},
-                            {"CLUSTER_COUNTER_TRIANGLES", 1u}});
+                            {"CLUSTER_COUNTER_CLUSTERS", cluster_counter_clusters},
+                            {"CLUSTER_COUNTER_TRIANGLES", 1u},
+                            {"CLUSTER_COARSENING_STEPS", cluster_coarsening_steps},
+                            {"CLUSTER_COUNTER_COARSENING", cluster_counter_coarsening},
+                            {"CLUSTER_COUNTER_STEPS", cluster_counter_steps},
+                            {"CLUSTER_COUNTER_HIDDEN", cluster_counter_hidden},
+                            {"CLUSTER_COUNTER_FIRST_REVEALED", cluster_counter_first_revealed},
+                            {"CLUSTER_COUNTER_DRAWS", cluster_counter_draws},
+                            {"CLUSTER_NO_ROOM", UINT32_MAX},
+                            {"CLUSTER_DISPATCH_INDICES", cluster_dispatch_indices},
+                            {"CLUSTER_DISPATCH_REVEALED", cluster_dispatch_revealed},
+                            {"CLUSTER_DISPATCH_REVEALED_INDICES", cluster_dispatch_revealed_indices},
+                            {"CLUSTER_ROW_GROUPS", MAX_DISPATCH_GROUPS_PER_AXIS}});
 }
 
 void run_cluster_meshes_suite(rtti::context& ctx)
@@ -472,7 +859,14 @@ void run_cluster_meshes_suite(rtti::context& ctx)
     RUN_CASE(test_clusters_hold_the_mesh());
     RUN_CASE(test_what_is_drawn_is_closed());
     RUN_CASE(test_far_views_draw_less());
+    RUN_CASE(test_a_crown_keeps_its_leaves());
+    RUN_CASE(test_a_flat_map_keeps_one_detail());
     RUN_CASE(test_chunks_leave_out_nothing_drawn());
+    RUN_CASE(test_a_view_lists_what_it_may_draw());
+    RUN_CASE(test_a_list_too_large_takes_coarser_clusters());
+    RUN_CASE(test_a_jittered_view_stands_still());
+    RUN_CASE(test_a_mesh_loaded_again_is_left_out());
+    RUN_CASE(test_clusters_that_face_away());
     RUN_CASE(test_submeshes_stay_apart());
     RUN_CASE(test_cluster_files());
     RUN_CASE(test_shader_constants_match());

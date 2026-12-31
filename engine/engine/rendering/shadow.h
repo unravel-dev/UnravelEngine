@@ -190,6 +190,8 @@ struct shadow_map_settings
     sm_depth depth = sm_depth::invz;
     /// Where the depth the maps hold ends: a spot or point light's range, a directional light's Shadow Distance.
     float far_plane = 1.0f;
+    /// Where it starts, for a spot or point light.
+    float near_plane = 0.0f;
     /// Whether the map is blurred once it rendered (VSM and ESM, by the light's choice).
     bool is_blurred = false;
     /// A directional light's.
@@ -528,6 +530,9 @@ private:
     /// content was rendered under.
     auto can_reuse_all_views(uint64_t casters_key) const -> bool;
 
+    /// Notes in cluster_meshes_ the meshes that the casters collected with @p filter asked clusters of.
+    void note_cluster_meshes(caster_filter filter);
+
     /// Marks the casters the last collection drew as rendered this frame, as collecting them would.
     void mark_reused_casters(const shadow_map_models_t& models, model_render_records& records, uint64_t frame) const;
 
@@ -614,11 +619,17 @@ private:
 
     /// @param skinned The collector holds skinned instances (gathered_casters::skinned_batches): drawn with the
     ///        instanced skinned programs, the bones from the skinning palette buffer.
+    /// @param clusters The view of the map, for the casters drawn from clusters (gathered_casters::cluster_batches); null
+    ///        for the others.
     void submit_batched_shadow_geometry_cascade(shadow_batch_collector& collector,
                                                bgfx::ViewId view_id,
                                                const caster_render_state& render_state,
                                                bool skinned,
-                                               ::unravel::rendering::pipeline_stats* stats = nullptr);
+                                               const cluster_view* clusters,
+                                               ::unravel::rendering::pipeline_stats* stats);
+
+    /// What view @p view sees, and how large an error shows in it: by the size of the map's texels.
+    auto make_cluster_view(uint8_t view) const -> cluster_view;
 
     /// Draws @p caster into shadow view @p view_id (face @p face; @p drawn_faces, a bit a face, are the faces it draws
     /// into this frame) with the material's own shadow program, or the plain one for a material that needs none. False
@@ -737,6 +748,8 @@ private:
     /// kept as cached.
     uint8_t missed_geometry_views_ = 0;
     std::vector<caster_facts> caster_facts_;
+    /// The meshes whose clusters the maps and the static copy are drawn from, or will be once those are there.
+    std::vector<const mesh*> cluster_meshes_;
     /// Forgets every view key (new or lost render targets).
     void invalidate_view_keys();
     /// The tile in atlas uv (shadow_uniforms::u_shadow_atlas_rect).

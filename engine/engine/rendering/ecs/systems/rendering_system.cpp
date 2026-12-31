@@ -5,6 +5,7 @@
 #include "particle_system.h"
 
 #include <engine/ui/ecs/systems/ui_system.h>
+#include <engine/rendering/clusters/cluster_store.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
 #include <engine/rendering/pipeline/pipeline.h>
@@ -63,6 +64,8 @@ void apply_view_params(rtti::context& ctx,
         const auto& graphics = ctx.get<settings>().graphics;
         limits = intersect_feature_limits(graphics.limits, limits);
         params.render_scale = graphics.render_scale;
+        params.draws_clusters = graphics.cluster_rendering;
+        params.cluster_pixel_error = graphics.get_cluster_pixel_error();
     }
     // A camera's own Allowed Features only lower what the project and the device allow.
     if(camera_comp.get_limits_features())
@@ -127,6 +130,7 @@ auto rendering_system::deinit(rtti::context& ctx) -> bool
     baked_animations_.destroy();
     morph_deformer_.reset();
     shadow_resources_.reset();
+    cluster_store_.reset();
     material_instances_.clear();
     render_textures_.clear();
     debug_draws_.clear();
@@ -176,6 +180,7 @@ void rendering_system::on_frame_end(rtti::context& ctx, const frame_times& times
 {
     APP_SCOPE_PERF("Rendering/On Frame End");
     instanced_draws_.end_frame();
+    update_cluster_store(ctx);
 }
 
 auto rendering_system::get_instanced_draws() -> instanced_draw_list&
@@ -196,6 +201,33 @@ auto rendering_system::get_baked_animations() -> baked_animation_store&
 auto rendering_system::get_shadow_resources() const -> const std::shared_ptr<shadow::shadow_resources>&
 {
     return shadow_resources_;
+}
+
+auto rendering_system::get_cluster_store() -> cluster_store&
+{
+    if(!cluster_store_)
+    {
+        cluster_store_ = std::make_shared<cluster_store>();
+    }
+    return *cluster_store_;
+}
+
+void rendering_system::update_cluster_store(rtti::context& ctx)
+{
+    if(!cluster_store_)
+    {
+        return;
+    }
+    if(ctx.get<settings>().graphics.cluster_rendering)
+    {
+        // For the meshes that were drawn by views which do not run any more.
+        cluster_store_->update();
+    }
+    else
+    {
+        cluster_store_.reset();
+        shadow_resources_->release_cluster_draws();
+    }
 }
 
 auto rendering_system::create_material_instance(const asset_handle<material>& shared) -> uint32_t

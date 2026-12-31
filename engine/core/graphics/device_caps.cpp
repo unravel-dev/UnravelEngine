@@ -16,6 +16,12 @@ EM_JS(int, unravel_get_webgpu_storage_textures_per_stage, (), {
     const device = Module.preinitializedWebGPUDevice;
     return device ? device.limits.maxStorageTexturesPerShaderStage : 0;
 });
+
+// Whether that device takes a first instance in the arguments of indirect draws.
+EM_JS(int, unravel_has_webgpu_indirect_first_instance, (), {
+    const device = Module.preinitializedWebGPUDevice;
+    return device && device.features.has('indirect-first-instance') ? 1 : 0;
+});
 #endif
 
 namespace gfx
@@ -235,9 +241,10 @@ auto parse_mask_name(hpp::string_view name, device_caps_mask& mask) -> bool
     {
         return parse_bindings_name(name, mask);
     }
-    const std::array<std::pair<const char*, bool*>, 10> flags = {{
+    const std::array<std::pair<const char*, bool*>, 11> flags = {{
         {"compute", &mask.drops_compute},
         {"draw_indirect", &mask.drops_draw_indirect},
+        {"multi_draw", &mask.drops_multi_draw},
         {"dispatch_indirect", &mask.drops_dispatch_indirect},
         {"image_rw", &mask.drops_image_read_write},
         {"blend_independent", &mask.drops_blend_independent},
@@ -379,7 +386,7 @@ auto get_video_format_caps(std::uint8_t bit_depth, std::uint8_t chroma) -> std::
 
 auto device_caps_mask::is_empty() const -> bool
 {
-    return !drops_compute && !drops_draw_indirect && !drops_dispatch_indirect && !drops_image_read_write &&
+    return !drops_compute && !drops_draw_indirect && !drops_multi_draw && !drops_dispatch_indirect && !drops_image_read_write &&
            !drops_blend_independent && !drops_typed_image_loads && !drops_extended_storage_formats &&
            !drops_vertex_storage_buffers && !drops_depth_blit && !drops_video_decode && max_compute_bindings == 0 &&
            dropped_format_caps.empty() && dropped_features.empty();
@@ -414,11 +421,16 @@ auto make_device_caps(const bgfx::Caps& caps) -> device_caps
     result.device_id = caps.deviceId;
     result.has_compute = 0 != (caps.supported & BGFX_CAPS_COMPUTE);
     result.has_draw_indirect = 0 != (caps.supported & BGFX_CAPS_DRAW_INDIRECT);
+    result.has_indirect_first_instance = result.has_draw_indirect && caps.rendererType != bgfx::RendererType::OpenGLES;
+    const bool prepares_draws_ahead = UNRAVEL_PLATFORM_LINUX != 0 && caps.rendererType == bgfx::RendererType::Vulkan &&
+                                      caps.vendorId == BGFX_PCI_ID_INTEL;
+    result.has_reliable_multi_draw = result.has_draw_indirect && !prepares_draws_ahead;
     // bgfx has no cap of its own for this: every backend with compute dispatches indirectly.
     result.has_dispatch_indirect = result.has_compute;
     result.has_image_read_write = 0 != (caps.supported & BGFX_CAPS_IMAGE_RW);
     result.has_blend_independent = 0 != (caps.supported & BGFX_CAPS_BLEND_INDEPENDENT);
     result.has_vertex_storage_buffers = caps.rendererType != bgfx::RendererType::OpenGLES;
+    result.has_primitive_id = 0 != (caps.supported & BGFX_CAPS_PRIMITIVE_ID);
     result.has_depth_blit = caps.rendererType != bgfx::RendererType::OpenGLES;
     result.renders_in_tiles = UNRAVEL_PLATFORM_ANDROID != 0;
     result.max_compute_bindings =
@@ -438,6 +450,8 @@ auto apply_device_caps_mask(device_caps caps, const device_caps_mask& mask) -> d
 {
     caps.has_compute = caps.has_compute && !mask.drops_compute;
     caps.has_draw_indirect = caps.has_draw_indirect && !mask.drops_draw_indirect;
+    caps.has_indirect_first_instance = caps.has_indirect_first_instance && caps.has_draw_indirect;
+    caps.has_reliable_multi_draw = caps.has_reliable_multi_draw && caps.has_draw_indirect && !mask.drops_multi_draw;
     caps.has_dispatch_indirect = caps.has_dispatch_indirect && caps.has_compute && !mask.drops_dispatch_indirect;
     caps.has_image_read_write = caps.has_image_read_write && !mask.drops_image_read_write;
     caps.has_blend_independent = caps.has_blend_independent && !mask.drops_blend_independent;
@@ -489,10 +503,11 @@ void init_device_caps()
 {
     real_device_caps_ = make_device_caps(*bgfx::getCaps());
 #if UNRAVEL_PLATFORM_EMSCRIPTEN
-    // The page may have created its WebGPU device and still chosen WebGL 2: its limit holds for WebGPU only.
-    const int browser_limit = real_device_caps_.renderer == bgfx::RendererType::WebGPU
-                                  ? unravel_get_webgpu_storage_textures_per_stage()
-                                  : 0;
+    // The page may have created its WebGPU device and still chosen WebGL 2: what it says holds for WebGPU only.
+    const bool is_webgpu = real_device_caps_.renderer == bgfx::RendererType::WebGPU;
+    real_device_caps_.has_indirect_first_instance = real_device_caps_.has_indirect_first_instance && is_webgpu &&
+                                                    unravel_has_webgpu_indirect_first_instance() != 0;
+    const int browser_limit = is_webgpu ? unravel_get_webgpu_storage_textures_per_stage() : 0;
     if(browser_limit > 0)
     {
         real_device_caps_.max_storage_textures_per_stage =
@@ -599,10 +614,13 @@ auto describe_device_caps(const device_caps& caps) -> std::string
                        std::to_string(caps.max_storage_buffer_size / (1024u * 1024u)) + " MiB, storage images per stage " +
                        std::to_string(caps.max_storage_textures_per_stage) + ", read-write images " +
                        (caps.has_image_read_write ? "yes" : "no") + ", indirect draws " +
-                       (caps.has_draw_indirect ? "yes" : "no") + ", indirect dispatches " +
+                       (caps.has_draw_indirect ? "yes" : "no") + ", several in a call " +
+                       (caps.has_reliable_multi_draw ? "yes" : "no") + ", first instances in them " +
+                       (caps.has_indirect_first_instance ? "yes" : "no") + ", indirect dispatches " +
                        (caps.has_dispatch_indirect ? "yes" : "no") + ", independent blend " +
                        (caps.has_blend_independent ? "yes" : "no") + ", vertex storage buffers " +
-                       (caps.has_vertex_storage_buffers ? "yes" : "no") + ", depth blits " +
+                       (caps.has_vertex_storage_buffers ? "yes" : "no") + ", primitive ids " +
+                       (caps.has_primitive_id ? "yes" : "no") + ", depth blits " +
                        (caps.has_depth_blit ? "yes" : "no") + ", tiled rendering " + (caps.renders_in_tiles ? "yes" : "no") +
                        ", video decode " + describe_video_codecs(caps) + ".";
     return text;

@@ -41,6 +41,11 @@ struct mesh_attribute_reader
     }
 };
 
+inline auto get_triangle_area(const math::vec3& a, const math::vec3& b, const math::vec3& c) -> float
+{
+    return 0.5f * math::length(math::cross(b - a, c - a));
+}
+
 /// The corners of LOD @p lod of submesh @p index of @p source, as its vertices; none when the submesh is skinned, whose
 /// triangles move every frame, or the mesh does not hold it whole.
 auto get_submesh_corners(mesh& source, uint32_t index, uint32_t lod) -> std::vector<uint32_t>;

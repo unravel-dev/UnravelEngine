@@ -146,6 +146,7 @@ void shadow_programs::apply(const wishes& wanted)
 
 gathered_casters::gathered_casters()
     : batches(shadow_uniforms::MAP_COUNT)
+    , cluster_batches(shadow_uniforms::MAP_COUNT)
     , skinned_batches(shadow_uniforms::MAP_COUNT)
     , runs(shadow_uniforms::MAP_COUNT)
 {
@@ -156,9 +157,11 @@ void gathered_casters::clear()
     for(std::size_t view = 0; view < shadow_uniforms::MAP_COUNT; ++view)
     {
         batches[view].clear();
+        cluster_batches[view].clear();
         skinned_batches[view].clear();
         runs[view].clear();
     }
+    cluster_meshes.clear();
     individuals.clear();
     geometry.clear();
     taken.clear();
@@ -189,10 +192,18 @@ auto shadow_resources::get_casters() -> gathered_casters&
     return casters_;
 }
 
-void shadow_resources::begin_run(const feature_limits& limits, const casting_lights& lights)
+void shadow_resources::begin_run(const feature_limits& limits, const casting_lights& lights, cluster_store* clusters, bool counts_clusters)
 {
     // What the last light left holds on to its meshes.
     casters_.clear();
+    if(clusters != nullptr && lights.has_any && !cluster_draws_)
+    {
+        cluster_draws_ = std::make_unique<shadow_cluster_draws>(engine::context());
+    }
+    if(cluster_draws_)
+    {
+        cluster_draws_->begin_run(clusters, counts_clusters);
+    }
     if(!programs_ && !lights.has_any)
     {
         return;
@@ -200,6 +211,16 @@ void shadow_resources::begin_run(const feature_limits& limits, const casting_lig
     auto& programs = get_programs();
     programs.request(limits.soft_shadows, lights.has_soft, batch_collector::is_skinned_mesh_batching_enabled());
     programs.graph_materials.release_unused();
+}
+
+auto shadow_resources::get_cluster_draws() const -> shadow_cluster_draws*
+{
+    return cluster_draws_ && cluster_draws_->is_running() ? cluster_draws_.get() : nullptr;
+}
+
+void shadow_resources::release_cluster_draws()
+{
+    cluster_draws_.reset();
 }
 
 } // namespace shadow

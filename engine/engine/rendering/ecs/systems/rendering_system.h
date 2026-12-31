@@ -30,6 +30,7 @@
 namespace unravel
 {
 
+class cluster_store;
 namespace shadow
 {
 class shadow_resources;
@@ -280,6 +281,10 @@ public:
     /// The uniforms and programs the shadow maps of every light share.
     auto get_shadow_resources() const -> const std::shared_ptr<shadow::shadow_resources>&;
 
+    /// The clusters of the meshes, which every view shares: made for the first run that draws from clusters, and gone at the
+    /// end of a frame in which the project does not (graphics.cluster_rendering).
+    auto get_cluster_store() -> cluster_store&;
+
     /**
      * @brief Creates a material instance of @p shared that belongs to no renderer (new MaterialInstance(material) in
      * scripts), for instanced draws to draw in place of @p shared. Released by its script, or when play mode ends.
@@ -395,11 +400,15 @@ private:
     /// Clears @p screen to black, under the cameras that draw into parts of it.
     static void clear_screen(const gfx::frame_buffer::ptr& screen);
 
+    /// Brings the cluster store up to date for the next frame, or lets go of it (get_cluster_store).
+    void update_cluster_store(rtti::context& ctx);
+
     debug_draw_list debug_draws_;
     debug_draw_renderer debug_draw_renderer_;
     instanced_draw_list instanced_draws_;
     baked_animation_store baked_animations_;
     std::shared_ptr<shadow::shadow_resources> shadow_resources_;
+    std::shared_ptr<cluster_store> cluster_store_;
     /// Writes the morphed vertices of the models whose morph weights move their meshes, once a frame per scene.
     std::unique_ptr<morph_deformer> morph_deformer_;
     /// The material instances of create_material_instance(), by id.

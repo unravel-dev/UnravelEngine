@@ -289,6 +289,7 @@ auto deferred::render_reflection_probe_face(scene& scn,
     // The camera's limits: its shadow maps are shared with the captures, so both render
     // every light the same way.
     apply_feature_limits(params, limits);
+    params.draws_clusters = current_run_->params.draws_clusters;
     strip_post_effects_for_reflection_probe_capture(params);
 
     clear_reflection_probe_face(face_target);
@@ -1631,47 +1632,6 @@ auto deferred::run_fog_pass(const run_context& run, const gfx::frame_buffer::ptr
         }
     }
     return fog_pass_.run(camera, rview, params);
-}
-
-auto deferred::get_farthest_depth_desc(usize32_t size) -> gfx::texture_desc
-{
-    return {.size = size,
-            .format = bgfx::TextureFormat::R32F,
-            .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP,
-            .has_mips = true};
-}
-
-auto deferred::build_farthest_depth(gfx::render_view& rview,
-                                    const gfx::texture::ptr& depth,
-                                    const gfx::texture::ptr& pyramid,
-                                    const std::array<bgfx::ViewId, 2>& views) -> bool
-{
-    hiz_pass::run_params params;
-    params.depth_buffer = depth;
-    params.output_hiz = pyramid;
-    params.farthest = true;
-    params.views = views;
-    return hiz_pass_.run(rview, params);
-}
-
-auto deferred::find_farthest_depth(gfx::render_view& rview,
-                                   const gfx::texture::ptr& depth,
-                                   const std::array<bgfx::ViewId, 2>& views) -> gfx::texture::ptr
-{
-    // The plants drawn after their pyramid only bring the depth nearer, so a cell behind its farthest depth is
-    // behind the final depth too.
-    if(const auto* occlusion = find_foliage_occlusion(rview))
-    {
-        return occlusion->pyramid;
-    }
-    if(!depth)
-    {
-        return {};
-    }
-    const auto& pyramid = rview.tex_acquire_transient(
-        "FARTHEST_DEPTH",
-        get_farthest_depth_desc(usize32_t(depth->info.width, depth->info.height)));
-    return build_farthest_depth(rview, depth, pyramid, views) ? pyramid : gfx::texture::ptr{};
 }
 
 void deferred::run_ssr_pass(const camera& camera,

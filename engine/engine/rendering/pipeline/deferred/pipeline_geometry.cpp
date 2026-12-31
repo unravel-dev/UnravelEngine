@@ -1,8 +1,11 @@
 #include "pipeline_internal.h"
 
+#include <engine/rendering/lod_screen_sizes.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/ecs/systems/reflection_probe_system.h>
+#include <engine/rendering/ecs/systems/rendering_system.h>
 #include <engine/rendering/particles/ps/particle_system_soa.h>
+#include <engine/rendering/pipeline/passes/cluster_pass.h>
 #include <engine/rendering/pipeline/passes/gi_radiance_cache.h>
 
 #include <limits>
@@ -67,6 +70,12 @@ auto deferred::get_terrain_graph(const material& mat) -> const graph_material*
     return graph != nullptr && !graph->is_forward() ? graph : nullptr;
 }
 
+void deferred::set_g_buffer_state(uint64_t state) const
+{
+    bgfx::setState(state);
+    bgfx::setStencil(g_buffer_stencil_);
+}
+
 auto deferred::submit_geometry_material(geom_program& program, const material& mat, bool is_mirrored)
     -> gfx::program::handle_type_t
 {
@@ -80,7 +89,7 @@ auto deferred::submit_geometry_material(geom_program& program, const material& m
         }
     }
     // The stand-in (fs_deferred_geom.eshader) draws the default surface with the material's sidedness.
-    bgfx::setState(mat.get_render_states(is_mirrored));
+    set_g_buffer_state(mat.get_render_states(is_mirrored));
     return program.program->native_handle();
 }
 
@@ -97,7 +106,7 @@ void deferred::submit_graph_material(geom_program& program, const graph_material
     {
         bind_terrain_blend();
     }
-    bgfx::setState(mat.get_render_states(is_mirrored));
+    set_g_buffer_state(mat.get_render_states(is_mirrored));
 }
 
 auto deferred::begin_offset_velocity_program(const material& mat, const std::string& vertex_variant, const math::vec3& camera_position)
@@ -156,6 +165,18 @@ auto has_animated_offset(const model& mdl) -> bool
     return is_animated;
 }
 
+/// What a draw of the G-buffer does to the stencil that surface overdraw view @p debug_pass shows: one more where it is in
+/// front of what is drawn, and for the layers where it is behind it too.
+auto get_surface_count_stencil(int debug_pass) -> uint32_t
+{
+    const uint32_t behind =
+        debug_pass == deferred::debug_pass_surface_layers ? BGFX_STENCIL_OP_FAIL_Z_INCRSAT : BGFX_STENCIL_OP_FAIL_Z_KEEP;
+    return BGFX_STENCIL_TEST_ALWAYS | BGFX_STENCIL_FUNC_RMASK(0xff) | BGFX_STENCIL_OP_FAIL_S_KEEP | behind | BGFX_STENCIL_OP_PASS_Z_INCRSAT;
+}
+
+/// u_lod_params of the draws whose instances say themselves how far they fade.
+const math::vec3 WHOLE_LOD_PARAMS{0.0f, -1.0f, 1.0f};
+
 /// Whether a model is drawn at both of its levels of detail: it fades from one to the other.
 auto is_lod_fading(const lod_data& data) -> bool
 {
@@ -197,7 +218,8 @@ auto deferred::collect_visible_models(const run_context& run) -> visibility_set_
 auto deferred::collect_model_batches(const visibility_data& element,
                                      const drawn_model& drawn,
                                      const model_draw_ways& ways,
-                                     const camera& culling_cam) -> bool
+                                     const camera& culling_cam,
+                                     cluster_pass* clusters) -> bool
 {
     if(!ways.draws_batched())
     {
@@ -209,6 +231,8 @@ auto deferred::collect_model_batches(const visibility_data& element,
         palette_rows = drawn.acquire_palette_rows(velocity_run_active_);
     }
     bool is_drawn = false;
+    const auto& lods = element.lod_data;
+    const uint32_t finest_lod = is_lod_fading(lods) ? std::min(lods.current_lod_index, lods.target_lod_index) : lods.current_lod_index;
     // What the model draws at the level of detail @p model_lod, faded by @p fade_param.
     const auto collect_level = [&](uint32_t model_lod, float fade_param)
     {
@@ -236,6 +260,16 @@ auto deferred::collect_model_batches(const visibility_data& element,
                 // the batch again with the same instanced matrix math, so its EQUAL depth test holds.
                 instance.prev_world_transform_ptr = draw.prev_world;
             }
+            if(clusters != nullptr && clusters->takes(drawn, draw, finest_lod))
+            {
+                // Its clusters pick their detail themselves, so it does not fade from one level to another.
+                if(model_lod == lods.current_lod_index)
+                {
+                    instance.lod_params.x = 1.0f;
+                    is_drawn = clusters->add(drawn, draw, instance) || is_drawn;
+                }
+                return;
+            }
             auto& collector = draw.is_skinned ? skinned_batch_collector_ : batch_collector_;
             const auto key = draw.get_key();
             auto* batch = collector.find_or_add_batch(key,
@@ -252,7 +286,7 @@ auto deferred::collect_model_batches(const visibility_data& element,
         };
         drawn.for_each_drawn(model_lod, culling_cam, collect);
     };
-    for_each_shown_lod(element.lod_data, collect_level);
+    for_each_shown_lod(lods, collect_level);
     return is_drawn;
 }
 
@@ -334,28 +368,60 @@ void deferred::draw_lone_model(gfx::render_pass& pass, const lone_model& lone, c
     terrain_blend_point_.reset();
 }
 
+auto deferred::begin_cluster_phase(const run_context& run, g_buffer_phase phase) -> cluster_pass*
+{
+    // The batches of a probe capture, which runs inside a camera's run, are levels of detail.
+    if(!cluster_pass_ || !run.is_camera_run())
+    {
+        return nullptr;
+    }
+    cluster_store* store = phase == g_buffer_phase::first ? find_cluster_store(run) : nullptr;
+    if(store != nullptr)
+    {
+        // The debug views may allow an error that shows.
+        const float allowed_pixels = run.params.cluster_pixel_error * std::max(1.0f, float(run.render_size.height) / UNSEEN_ERROR_VIEW_HEIGHT) *
+                                     (is_cluster_debug_pass(debug_pass_) ? debug_view_scale_ : 1.0f);
+        cluster_pass_->begin_run(*store, run.render_cam, run.culling, run.render_size, allowed_pixels);
+    }
+    if(!cluster_pass_->is_running())
+    {
+        return nullptr;
+    }
+    cluster_pass_->begin_phase();
+    return cluster_pass_.get();
+}
+
+void deferred::bind_g_buffer_view(const run_context& run, gfx::render_pass& pass) const
+{
+    // Offsets from the camera (camera::set_pass_view_proj); the velocity pass draws these meshes again from the same.
+    run.render_cam.set_pass_view_proj(pass, run.render_cam.get_projection());
+    pass.bind(run.rview.fbo_get(run.params.limits.subsurface ? "GBUFFER" : "GBUFFER_NO_SUBSURFACE").get());
+}
+
 void deferred::run_g_buffer_pass(const run_context& run,
                                  hpp::span<const visibility_data> visibility_set,
                                  model_render_records& records,
-                                 g_buffer_phase phase)
+                                 g_buffer_phase phase,
+                                 bool is_last_phase)
 {
     APP_SCOPE_PERF("Rendering/G-Buffer Pass");
 
     const camera& camera = run.render_cam;
-    const auto& proj = camera.get_projection();
     const bool has_subsurface = run.params.limits.subsurface;
 
-    const auto& gbuffer = run.rview.fbo_get(has_subsurface ? "GBUFFER" : "GBUFFER_NO_SUBSURFACE");
-
     const bool is_first_phase = phase == g_buffer_phase::first;
+    // Its dispatches run before the draws of this pass.
+    cluster_pass* clusters = begin_cluster_phase(run, phase);
     gfx::render_pass pass(is_first_phase ? "G-Buffer/Pass" : "G-Buffer/After Decals");
     if(is_first_phase)
     {
         pass.clear(BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL, 0x000000FF, gfx::camera_far_depth, 0);
     }
-    // Offsets from the camera (camera::set_pass_view_proj); the velocity pass draws these meshes again from the same.
-    camera.set_pass_view_proj(pass, proj);
-    pass.bind(gbuffer.get());
+    bind_g_buffer_view(run, pass);
+    // Lines and trails draw after the decals, which they keep none of, and so do plants.
+    const bool draws_undecaled = phase == g_buffer_phase::after_decals || !decal_pass_.has_decals();
+    const occlusion_test occlusion = begin_occlusion_test(run, clusters, draws_undecaled);
+    g_buffer_stencil_ = counts_surface_overdraw(run) ? get_surface_count_stencil(debug_pass_) : BGFX_STENCIL_NONE;
 
     if(is_first_phase)
     {
@@ -401,7 +467,7 @@ void deferred::run_g_buffer_pass(const run_context& run,
         const auto ways = drawn.pick_ways(is_batching, skinned_batching_run_);
         records.mark_rendered(element.slot, frame);
         // A model whose every submesh was culled draws nothing.
-        if(collect_model_batches(element, drawn, ways, run.culling.cam))
+        if(collect_model_batches(element, drawn, ways, run.culling.cam, clusters))
         {
             (traits.is_skinned ? stats_.drawn_skinned_models : stats_.drawn_models)++;
             has_batched_movers_ = has_batched_movers_ || traits.is_moving;
@@ -444,16 +510,20 @@ void deferred::run_g_buffer_pass(const run_context& run,
     {
         submit_batched_geometry(pass, camera);
     }
+    if(clusters != nullptr)
+    {
+        clusters->dispatch_phase(occlusion.input);
+        submit_cluster_geometry(pass, camera, occlusion);
+    }
     if(skinned_batching_run_)
     {
         submit_batched_skinned_geometry(pass, camera);
     }
     submit_source_runs(pass, camera);
-    // Lines and trails draw after the decals, which they keep none of, and so do plants.
-    if(phase == g_buffer_phase::after_decals || !decal_pass_.has_decals())
+    if(draws_undecaled)
     {
         submit_dynamic_geometry(pass, camera);
-        submit_foliage(pass, run);
+        submit_foliage(pass, run, occlusion);
         // The far canopy's shell stands for plants, and takes no decal either. It rises over the terrains, whichever
         // draws first.
         submit_foliage_far_canopy(pass, run);
@@ -463,6 +533,8 @@ void deferred::run_g_buffer_pass(const run_context& run,
     {
         submit_terrain(pass, camera);
     }
+    g_buffer_stencil_ = BGFX_STENCIL_NONE;
+    finish_occlusion_test(run, occlusion, clusters, is_last_phase);
     bgfx::discard();
 }
 
@@ -489,8 +561,9 @@ auto make_instance_data(const batch_instance& instance, const material& batch_ma
  * selected ones DIRECTLY into a transient bgfx instance buffer as @p InstanceData
  * (which supplies packed_size() and a batch_instance conversion - two passes, count
  * then pack, so the all-instances case stays zero-copy and the filtered case allocates
- * exactly what it draws), binds the submesh buffers, and hands the draw to
- * @p submit_batch - program, uniform, state and stats differences live in the callers.
+ * exactly what it draws), and hands the draw to @p submit_batch - program, uniform, state
+ * and stats differences live in the callers, and so do the buffers of the mesh
+ * (bind_batch_mesh, or a cluster draw's own).
  * The instance count is clamped to what bgfx actually allocated, so a short transient
  * pool can never be overrun.
  */
@@ -556,11 +629,18 @@ void submit_prepared_batches_instanced(const BatchList& prepared_batches,
             }
         }
 
-        mesh_ptr->bind_render_buffers_for_submesh(submesh, batch->key.lod_index);
         bgfx::setInstanceDataBuffer(&instance_buffer);
 
         submit_batch(*batch, *material_ptr, instance_count);
     }
+}
+
+/// Binds the vertices and the indices of the submesh that @p batch, which submit_prepared_batches_instanced hands out, draws
+/// at its level of detail.
+void bind_batch_mesh(const batch_group& batch)
+{
+    auto& shape = *batch.key.mesh_ptr;
+    shape.bind_render_buffers_for_submesh(shape.get_submesh(batch.key.submesh_index, batch.key.lod_index), batch.key.lod_index);
 }
 } // namespace
 
@@ -577,21 +657,13 @@ void deferred::set_terrain_blend_point(const batch_group& batch)
     }
 }
 
-template<typename PlainLayout, typename MaterialLayout, typename OnDraw>
-void deferred::submit_prepared_geometry(batch_collector& collector,
-                                        gfx::render_pass& pass,
+template<typename PlainLayout, typename MaterialLayout, typename Submit>
+void deferred::submit_prepared_geometry(const batch_collector& collector,
                                         const camera& camera,
                                         geom_program& plain_program,
                                         geom_program& material_program,
-                                        OnDraw&& on_draw)
+                                        Submit&& submit)
 {
-    submit_context context;
-    context.view_id = pass.id;
-    context.camera_position = camera.get_position();
-    // Opaque geometry needs no distance sorting.
-    context.enable_distance_sorting = false;
-    context.enable_profiling = true;
-    collector.prepare_batches(context);
     const auto& prepared_batches = collector.get_prepared_batches();
     if(prepared_batches.empty())
     {
@@ -626,8 +698,7 @@ void deferred::submit_prepared_geometry(batch_collector& collector,
             {
                 set_terrain_blend_point(batch);
                 const auto program_handle = submit_geometry_material(program, mat, batch.key.is_mirrored);
-                on_draw(program, instance_count);
-                bgfx::submit(pass.id, program_handle, 0, BGFX_DISCARD_ALL);
+                submit(program, program_handle, batch, instance_count);
             });
         terrain_blend_point_.reset();
         program.program->end();
@@ -640,23 +711,41 @@ void deferred::submit_prepared_geometry(batch_collector& collector,
 void deferred::submit_batched_geometry(gfx::render_pass& pass, const camera& camera)
 {
     APP_SCOPE_PERF("Rendering/Submit Batched Geometry");
+    // Opaque geometry needs no distance sorting.
+    batch_collector_.prepare_batches({});
     submit_prepared_geometry<instance_vertex_data, instance_material_vertex_data>(
         batch_collector_,
-        pass,
         camera,
         geom_program_instanced_,
         geom_program_instanced_material_,
-        [&](geom_program& program, uint32_t instance_count)
+        [&](geom_program& program, bgfx::ProgramHandle handle, const batch_group& batch, uint32_t instance_count)
         {
             stats_.drawn_static_submeshes += instance_count;
-            // No LOD transition: batched instances draw their LOD fully.
-            const auto lod_params = math::vec3{0.0f, -1.0f, 1.0f};
-            gfx::set_uniform(program.u_lod_params, lod_params);
+            bind_batch_mesh(batch);
+            gfx::set_uniform(program.u_lod_params, WHOLE_LOD_PARAMS);
+            bgfx::submit(pass.id, handle, 0, BGFX_DISCARD_ALL);
         });
 
     // NOT cleared here: the velocity pass reuses the prepared batches (mover instances
     // carry their previous transforms) in the same frame. run_pipeline_impl clears the
     // collector at the end of the run, which also invalidates the transform pointers.
+}
+
+void deferred::submit_cluster_geometry(gfx::render_pass& pass, const camera& camera, const occlusion_test& occlusion)
+{
+    APP_SCOPE_PERF("Rendering/Submit Cluster Geometry");
+    const size_t phase = cluster_pass_->get_phase_count() - 1;
+    submit_prepared_geometry<instance_vertex_data, instance_material_vertex_data>(
+        cluster_pass_->get_batches(phase),
+        camera,
+        geom_program_instanced_,
+        geom_program_instanced_material_,
+        [&](geom_program& program, bgfx::ProgramHandle handle, const batch_group& batch, uint32_t instance_count)
+        {
+            stats_.drawn_static_submeshes += instance_count;
+            gfx::set_uniform(program.u_lod_params, WHOLE_LOD_PARAMS);
+            cluster_pass_->submit(pass.id, occlusion.draws, handle, phase, batch, instance_count);
+        });
 }
 
 auto deferred::is_skinned_batching_active() const -> bool
@@ -670,16 +759,18 @@ void deferred::submit_batched_skinned_geometry(gfx::render_pass& pass, const cam
 {
     APP_SCOPE_PERF("Rendering/Submit Batched Skinned Geometry");
     auto& skinning_palettes = engine::context().get_cached<renderer>().get_skinning_palettes();
+    skinned_batch_collector_.prepare_batches({});
     submit_prepared_geometry<skinned_instance_vertex_data, skinned_instance_material_vertex_data>(
         skinned_batch_collector_,
-        pass,
         camera,
         geom_program_skinned_instanced_,
         geom_program_skinned_instanced_material_,
-        [&](geom_program& /*program*/, uint32_t instance_count)
+        [&](geom_program& /*program*/, bgfx::ProgramHandle handle, const batch_group& batch, uint32_t instance_count)
         {
             stats_.drawn_skinned_submeshes += instance_count;
+            bind_batch_mesh(batch);
             skinning_palettes.bind();
+            bgfx::submit(pass.id, handle, 0, BGFX_DISCARD_ALL);
         });
     // NOT cleared here: the velocity pass draws these batches again (submit_batched_skinned_velocity).
 }
@@ -723,8 +814,6 @@ void deferred::submit_source_runs(gfx::render_pass& pass, const camera& camera)
     auto& baked_animations = engine::context().get_cached<rendering_system>().get_baked_animations();
     const auto camera_pos = camera.get_position();
     const auto clip_planes = pipeline::get_material_clip_planes(camera);
-    // No LOD transition: packed instances draw their LOD fully.
-    const auto lod_params = math::vec3{0.0f, -1.0f, 1.0f};
     const auto draw_runs = [&](geom_program& program, bool is_baked)
     {
         program.program->begin();
@@ -750,7 +839,7 @@ void deferred::submit_source_runs(gfx::render_pass& pass, const camera& camera)
             else
             {
                 stats_.drawn_static_submeshes += instance_count;
-                gfx::set_uniform(program.u_lod_params, lod_params);
+                gfx::set_uniform(program.u_lod_params, WHOLE_LOD_PARAMS);
             }
             bgfx::submit(pass.id, program_handle, 0, BGFX_DISCARD_ALL);
         }
@@ -957,7 +1046,9 @@ void deferred::submit_batched_velocity(gfx::render_pass& pass, const math::trans
 
     // The batches (and their prepare_batches sorting) are the ones submit_batched_geometry
     // built this frame, in both G-buffer phases; the collectors are not cleared until the end of the run.
-    if(!split_velocity_batches(decal_receiver_batches_, batch_collector_))
+    const bool draws_batches = split_velocity_batches(decal_receiver_batches_, batch_collector_);
+    const size_t cluster_phases = cluster_pass_ && has_batched_movers_ ? cluster_pass_->get_phase_count() : 0;
+    if(!draws_batches && cluster_phases == 0)
     {
         return;
     }
@@ -966,26 +1057,43 @@ void deferred::submit_batched_velocity(gfx::render_pass& pass, const math::trans
 
     velocity_program_instanced_.program->begin();
     gfx::set_uniform(velocity_program_instanced_.u_prev_view_proj, prev_vp.get_matrix());
-    const auto submit_batch = [&](const auto& batch, const material& mat, uint32_t /*instance_count*/)
+    const bgfx::ProgramHandle plain_program = velocity_program_instanced_.program->native_handle();
+    const auto set_batch_state = [](const batch_group& batch, const material& mat)
     {
-        auto* offset_program = begin_offset_velocity_program(mat, "instanced", camera_position);
         // Match the material's cull (two-sided coverage), own the depth/write bits:
         // EQUAL test against the G-buffer depth, no depth write, color only.
         const uint64_t cull_state = mat.get_cull_state(batch.key.is_mirrored);
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_EQUAL | cull_state);
-        const auto program = offset_program != nullptr ? offset_program->native_handle() : velocity_program_instanced_.program->native_handle();
-        bgfx::submit(pass.id, program, 0, BGFX_DISCARD_ALL);
     };
-    submit_prepared_batches_instanced<velocity_instance_vertex_data>(
-        mover_batches_,
-        // Only mover instances carry a previous transform; batches without any skip free.
-        [](const batch_instance& instance) { return instance.prev_world_transform_ptr != nullptr; },
-        submit_batch);
+    const auto submit_batch = [&](const batch_group& batch, const material& mat, uint32_t /*instance_count*/)
+    {
+        auto* offset_program = begin_offset_velocity_program(mat, "instanced", camera_position);
+        bind_batch_mesh(batch);
+        set_batch_state(batch, mat);
+        bgfx::submit(pass.id, offset_program != nullptr ? offset_program->native_handle() : plain_program, 0, BGFX_DISCARD_ALL);
+    };
+    // Only mover instances carry a previous transform; batches without any skip free.
+    const auto is_mover = [](const batch_instance& instance)
+    {
+        return instance.prev_world_transform_ptr != nullptr;
+    };
+    submit_prepared_batches_instanced<velocity_instance_vertex_data>(mover_batches_, is_mover, submit_batch);
     // Still instances draw at their transform of both frames (velocity_instance_vertex_data).
     submit_prepared_batches_instanced<velocity_instance_vertex_data>(
         offset_batches_,
         [](const batch_instance&) { return true; },
         submit_batch);
+    for(size_t phase = 0; phase < cluster_phases; ++phase)
+    {
+        submit_prepared_batches_instanced<velocity_instance_vertex_data>(
+            cluster_pass_->get_batches(phase).get_prepared_batches(),
+            is_mover,
+            [&](const batch_group& batch, const material& mat, uint32_t instance_count)
+            {
+                set_batch_state(batch, mat);
+                cluster_pass_->submit(pass.id, pass.id, plain_program, phase, batch, instance_count);
+            });
+    }
 
     velocity_program_instanced_.program->end();
 }
@@ -1036,6 +1144,7 @@ void deferred::submit_batched_skinned_velocity(gfx::render_pass& pass, const mat
         auto* offset_program = begin_offset_velocity_program(mat, "skinned_instanced", camera_position);
         const uint64_t cull_state = mat.get_cull_state(batch.key.is_mirrored);
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_EQUAL | cull_state);
+        bind_batch_mesh(batch);
         skinning_palettes.bind();
         bgfx::submit(pass.id,
                      offset_program != nullptr ? offset_program->native_handle() : program.program->native_handle(),

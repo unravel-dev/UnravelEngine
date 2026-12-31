@@ -3,7 +3,9 @@
 
 #include <engine/foliage/foliage_culling.h>
 #include <engine/rendering/gpu_program.h>
+#include <engine/rendering/occlusion_pyramid.h>
 #include <engine/rendering/pipeline/passes/buffer_clear.h>
+#include <engine/rendering/pipeline/passes/gpu_count_readback.h>
 
 #include <context/context.hpp>
 #include <graphics/texture.h>
@@ -20,15 +22,7 @@ namespace unravel
 
 struct foliage_view_draw;
 
-/// Adds the triangles a view's GPU-culled plants drew, as last read back, to this frame's total
-/// (get_foliage_gpu_triangles).
-ENGINE_EXPORT void add_foliage_gpu_triangles(uint32_t triangles);
-
-/// The triangles the GPU-culled plants of the last frame's views drew, as read back while counts are requested: the
-/// device's statistics count none for their indirect draws. Like those statistics, the last frame's, of every view.
-ENGINE_EXPORT auto get_foliage_gpu_triangles() -> uint32_t;
-
-/// What a GPU cull's draws drew (foliage_gpu_culler::read_drawn): the plants, counted once a draw as the CPU path counts
+/// What a GPU cull's draws drew (foliage_gpu_culler::buffers::drawn): the plants, counted once a draw as the CPU path counts
 /// them, and the triangles they make.
 struct foliage_gpu_drawn
 {
@@ -100,18 +94,6 @@ struct foliage_gpu_cull_layout
     }
 };
 
-/// The farthest-depth pyramid a camera's cull tests its plants against (hiz_pass with run_params::farthest), and how
-/// the depth it was built from was drawn.
-struct foliage_occlusion
-{
-    gfx::texture::ptr pyramid;
-    /// The view-projection of offsets from @ref eye the depth was drawn with.
-    math::mat4 view_proj{1.0f};
-    math::vec3 eye{0.0f};
-    /// The render frame it was drawn in.
-    uint64_t frame = 0;
-};
-
 /**
  * @class foliage_gpu_culler
  * @brief The GPU path of foliage culling (render_feature::gpu_foliage_culling): for a planned view, clears the runs'
@@ -149,7 +131,8 @@ public:
         bgfx::IndirectBufferHandle args = BGFX_INVALID_HANDLE;
         /// The plants the first pass put aside, by index (occlusion).
         bgfx::DynamicIndexBufferHandle hidden = BGFX_INVALID_HANDLE;
-        /// What the draws drew (read_drawn), a byte a channel of its two texels: the plants, then the triangles.
+        /// What the draws drew, an image of gpu_count_readback: the plants, then the triangles. Written only where the use
+        /// counts them (cull_view::counts_drawn).
         bgfx::TextureHandle drawn = BGFX_INVALID_HANDLE;
         /// Capacities in uints, records and draws.
         uint32_t chunk_capacity = 0;
@@ -173,10 +156,8 @@ public:
         bool is_shadow = false;
         /// Whether the use counts the plants it draws (rendering::pipeline_stats::request_view_counts).
         bool counts_drawn = false;
-        /// The pyramid of the view's last frame a camera's first pass tests against, or null for none.
-        const foliage_occlusion* occlusion = nullptr;
-        /// Whether a second pass (dispatch_revealed) can follow a first that tests occlusion.
-        bool has_second_pass = false;
+        /// What a camera's first pass tests against, and whether dispatch_revealed follows.
+        occlusion_input occlusion;
     };
 
     foliage_gpu_culler();
@@ -219,14 +200,7 @@ public:
                            const foliage_view_draw& draw,
                            const foliage_gpu_cull_plan& plan,
                            const cull_view& view,
-                           const foliage_occlusion* occlusion);
-
-    /**
-     * @brief Reads back what @p set's draws drew through view @p view_id, which must run after the dispatch's view:
-     * @p on_landed gets the counts a few frames later, from gfx::frame. Nothing reads unless the dispatch counted
-     * (cull_view::counts_drawn).
-     */
-    static auto read_drawn(uint16_t view_id, const buffers& set, std::function<void(const foliage_gpu_drawn&)> on_landed) -> bool;
+                           const occlusion_pyramid* occlusion);
 
 private:
     struct programs : uniforms_cache
@@ -242,10 +216,7 @@ private:
         gfx::program::uniform_ptr u_foliage_cull_interaction;
         gfx::program::uniform_ptr u_foliage_cull_stamps;
         gfx::program::uniform_ptr u_foliage_cull_pass;
-        gfx::program::uniform_ptr u_foliage_cull_occlusion;
-        gfx::program::uniform_ptr u_foliage_cull_occlusion_eye;
-        gfx::program::uniform_ptr u_foliage_cull_occlusion_view_proj;
-        gfx::program::uniform_ptr s_foliage_occlusion;
+        occlusion_uniforms occlusion;
         gfx::program::uniform_ptr u_foliage_draw_args;
         gfx::program::uniform_ptr u_foliage_draw_reveal;
         std::unique_ptr<gpu_program> cull;
@@ -254,7 +225,6 @@ private:
         std::unique_ptr<gpu_program> cull_revealed;
         std::unique_ptr<gpu_program> draw_args;
         std::unique_ptr<gpu_program> draw_args_reveal;
-        std::unique_ptr<gpu_program> draw_total;
     };
 
     /// The next free set of buffers this frame.
@@ -267,18 +237,19 @@ private:
     void bind_interaction(const foliage_interaction* interaction) const;
     /// Binds the plants put aside, the pyramid of @p occlusion (null: one that hides nothing) and the uniforms of a pass
     /// whose counters start at @p counter_base and records at @p record_base.
-    void bind_occlusion(const buffers& set, const foliage_occlusion* occlusion, uint32_t counter_base, uint32_t record_base) const;
+    void bind_occlusion(const buffers& set, const occlusion_pyramid* occlusion, uint32_t counter_base, uint32_t record_base) const;
     /// The cull kernel over @p plan's chunks of @p draw's plants: the first pass when @p set's layout has occlusion.
     void dispatch_cull(uint16_t view_id, const buffers& set, const foliage_view_draw& draw, const foliage_gpu_cull_plan& plan, const cull_view& view);
     /// The draw-argument kernel over the draws of the pass whose counters start at @p counter_base and arguments at
     /// @p draw_base, adding the plants drawn and their triangles into set's drawn counters; the first of two passes also
     /// writes the second's dispatch and empties the second's draws until it runs.
     void dispatch_draw_args(uint16_t view_id, const buffers& set, uint32_t counter_base, uint32_t draw_base);
-    /// Writes the counts of what the draws drew into set.drawn, for read_drawn.
+    /// Writes the counts of what the draws drew into set.drawn.
     void dispatch_drawn_count(uint16_t view_id, const buffers& set);
 
     programs programs_;
     buffer_clear clear_;
+    gpu_count_readback count_readback_;
     bool is_supported_ = false;
     std::vector<std::unique_ptr<buffers>> pool_;
     /// Sets used this frame, the most a frame of the current window used, and the window's first frame.

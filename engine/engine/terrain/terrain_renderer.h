@@ -254,7 +254,7 @@ public:
 
     /**
      * @brief Draws @p draw's patches into the G-buffer view @p view with @p mat (the default surface while its shader
-     * is not compiled, or when it reads what only its own vertex shader writes).
+     * is not compiled, or when it reads what only its own vertex shader writes) and @p stencil.
      * @param set_values Binds the geometry pass's uniforms, and the graph's values and render states when it is given
      *        one (null for the default surface), before each draw: a submit discards them.
      * @return The draws made.
@@ -262,6 +262,7 @@ public:
     auto submit_g_buffer(bgfx::ViewId view,
                          const terrain_draw& draw,
                          const graph_material* mat,
+                         uint32_t stencil,
                          const std::function<void(const graph_material*)>& set_values) -> uint32_t;
 
     /// Draws @p draw's patches of @p tile into the shadow view @p view, with the render state and stencil the
@@ -288,13 +289,14 @@ public:
     /**
      * @brief Draws the patches of @p draw that @p include accepts as the far canopy's shell (foliage_far_canopy.h): the
      * vertex shader's far_canopy variant, which lifts them by the crowns, with @p fragment (a program made once for each
-     * fragment shader) and render @p state. @p set_values binds the far canopy's map and uniforms before each draw. The draws
-     * made; @p is_complete, when given, says whether the frame's instance buffers held every patch.
+     * fragment shader), render @p state and @p stencil. @p set_values binds the far canopy's map and uniforms before each
+     * draw. The draws made; @p is_complete, when given, says whether the frame's instance buffers held every patch.
      */
     auto submit_far_canopy(bgfx::ViewId view,
                            const terrain_draw& draw,
                            const asset_handle<gfx::shader>& fragment,
                            uint64_t state,
+                           uint32_t stencil,
                            const std::function<void()>& set_values,
                            const std::function<bool(const terrain_patch&)>& include,
                            bool* is_complete = nullptr) -> uint32_t;
@@ -361,6 +363,7 @@ private:
                                    const terrain_draw& draw,
                                    gpu_program& program,
                                    uint64_t state,
+                                   uint32_t stencil,
                                    const std::function<void()>& set_values,
                                    const std::function<bool(const terrain_patch&)>& include,
                                    bool* is_complete) -> uint32_t;

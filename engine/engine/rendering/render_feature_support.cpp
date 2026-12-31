@@ -112,8 +112,6 @@ constexpr image_need TEMPORAL_PROBE_IMAGES[] = {
 constexpr const char* TEMPORAL_PROBE_SHADERS[] = {"taa/cs_temporal_probe"};
 
 constexpr const char* FOLIAGE_CULL_SHADERS[] = {"foliage/cs_foliage_"};
-/// The plants a view drew, a byte a channel, for the stats to read back.
-constexpr image_need FOLIAGE_CULL_IMAGES[] = {{bgfx::TextureFormat::RGBA8}};
 /// The cull reads the foliage store as a storage buffer, as the FOLIAGE vertex shaders do with storage buffers.
 constexpr render_feature FOLIAGE_CULL_DEPENDS[] = {render_feature::vertex_storage_buffers};
 /// The occlusion kernels test plants against a farthest-depth pyramid the Hi-Z shaders build.
@@ -130,9 +128,10 @@ constexpr const char* FOLIAGE_FAR_CANOPY_SHADERS[] = {"foliage/cs_foliage_far_ca
 constexpr render_target_need TERRAIN_SUN_SHADOW_TARGETS[] = {{.format = bgfx::TextureFormat::RG16F, .needs_filtering = true},
                                                              {.format = bgfx::TextureFormat::D16}};
 
-/// The draw reads the clusters it draws, their vertices and their places in storage buffers.
-constexpr render_feature CLUSTER_VIEWS_DEPENDS[] = {render_feature::vertex_storage_buffers};
-constexpr const char* CLUSTER_VIEWS_SHADERS[] = {"clusters/cs_cluster_"};
+constexpr const char* CLUSTER_RENDERING_SHADERS[] = {"clusters/cs_cluster_"};
+/// As the plants': against a farthest-depth pyramid.
+constexpr render_feature CLUSTER_OCCLUSION_DEPENDS[] = {render_feature::cluster_rendering, render_feature::hiz};
+constexpr const char* CLUSTER_OCCLUSION_SHADERS[] = {"clusters/cs_cluster_occlusion"};
 
 /// Every compute binding stage a backend offers (D3D11 at feature level 11_1, D3D12, Vulkan, GL, Metal).
 constexpr std::uint8_t ALL_COMPUTE_BINDINGS = 16;
@@ -293,7 +292,6 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .needs_compute = true,
      .needs_draw_indirect = true,
      .compute_bindings = 6,
-     .images = FOLIAGE_CULL_IMAGES,
      .depends_on = FOLIAGE_CULL_DEPENDS,
      .shader_prefixes = FOLIAGE_CULL_SHADERS},
     {.name = "Foliage occlusion culling",
@@ -317,14 +315,24 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .key = "terrain_sun_shadow",
      .fallback = "Terrains cast no shadow from the sun past its shadow distance.",
      .render_targets = TERRAIN_SUN_SHADOW_TARGETS},
-    {.name = "Cluster views",
-     .key = "cluster_views",
-     .fallback = "The debug views of the models' clusters show the image as it is.",
+    {.name = "Clusters",
+     .key = "cluster_rendering",
+     .fallback = "Large meshes are drawn whole, at one level of detail each.",
      .needs_compute = true,
      .needs_draw_indirect = true,
+     .needs_indirect_first_instance = true,
+     .needs_dispatch_indirect = true,
      .compute_bindings = 5,
-     .depends_on = CLUSTER_VIEWS_DEPENDS,
-     .shader_prefixes = CLUSTER_VIEWS_SHADERS},
+     .shader_prefixes = CLUSTER_RENDERING_SHADERS},
+    {.name = "Cluster occlusion culling",
+     .key = "cluster_occlusion",
+     .fallback = "Clusters hidden behind nearer surfaces are drawn too.",
+     .needs_compute = true,
+     .needs_dispatch_indirect = true,
+     .avoids_tiled_gpus = true,
+     .compute_bindings = 8,
+     .depends_on = CLUSTER_OCCLUSION_DEPENDS,
+     .shader_prefixes = CLUSTER_OCCLUSION_SHADERS},
 }};
 
 constexpr auto get_render_feature_index(render_feature feature) -> std::size_t
@@ -425,6 +433,10 @@ auto find_missing_capability(const gfx::device_caps& caps, const render_feature_
     if(needs.needs_draw_indirect && !caps.has_draw_indirect)
     {
         return "This GPU cannot draw indirectly.";
+    }
+    if(needs.needs_indirect_first_instance && !caps.has_indirect_first_instance)
+    {
+        return "This GPU draws indirectly from the first instance on alone.";
     }
     if(needs.needs_blend_independent && !caps.has_blend_independent)
     {

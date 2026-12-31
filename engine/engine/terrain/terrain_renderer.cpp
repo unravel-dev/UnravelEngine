@@ -1296,6 +1296,7 @@ auto terrain_renderer::submit_patches(bgfx::ViewId view,
 auto terrain_renderer::submit_g_buffer(bgfx::ViewId view,
                                        const terrain_draw& draw,
                                        const graph_material* mat,
+                                       uint32_t stencil,
                                        const std::function<void(const graph_material*)>& set_values) -> uint32_t
 {
     if(!is_wanted_)
@@ -1334,7 +1335,7 @@ auto terrain_renderer::submit_g_buffer(bgfx::ViewId view,
         return true;
     };
     const uint32_t draws =
-        submit_patches(view, draw, program->native_handle(), patch_state, BGFX_STENCIL_NONE, set_draw_values, with_layers, any);
+        submit_patches(view, draw, program->native_handle(), patch_state, stencil, set_draw_values, with_layers, any);
     program->end();
     return draws;
 }
@@ -1408,6 +1409,7 @@ auto terrain_renderer::submit_far_canopy(bgfx::ViewId view,
                                          const terrain_draw& draw,
                                          const asset_handle<gfx::shader>& fragment,
                                          uint64_t state,
+                                         uint32_t stencil,
                                          const std::function<void()>& set_values,
                                          const std::function<bool(const terrain_patch&)>& include,
                                          bool* is_complete) -> uint32_t
@@ -1420,7 +1422,7 @@ auto terrain_renderer::submit_far_canopy(bgfx::ViewId view,
     {
         return 0;
     }
-    return submit_far_canopy_program(view, draw, get_far_canopy_program(fragment, false), state, set_values, include, is_complete);
+    return submit_far_canopy_program(view, draw, get_far_canopy_program(fragment, false), state, stencil, set_values, include, is_complete);
 }
 
 auto terrain_renderer::prepare_far_canopy_position(const asset_handle<gfx::shader>& fragment) -> bool
@@ -1451,7 +1453,7 @@ auto terrain_renderer::submit_far_canopy_position(bgfx::ViewId view,
     {
         return 0;
     }
-    return submit_far_canopy_program(view, draw, get_far_canopy_program(fragment, true), state, set_values, include, is_complete);
+    return submit_far_canopy_program(view, draw, get_far_canopy_program(fragment, true), state, BGFX_STENCIL_NONE, set_values, include, is_complete);
 }
 
 auto terrain_renderer::get_far_canopy_program(const asset_handle<gfx::shader>& fragment, bool is_position) -> gpu_program&
@@ -1469,6 +1471,7 @@ auto terrain_renderer::submit_far_canopy_program(bgfx::ViewId view,
                                                  const terrain_draw& draw,
                                                  gpu_program& program,
                                                  uint64_t state,
+                                                 uint32_t stencil,
                                                  const std::function<void()>& set_values,
                                                  const std::function<bool(const terrain_patch&)>& include,
                                                  bool* is_complete) -> uint32_t
@@ -1478,7 +1481,7 @@ auto terrain_renderer::submit_far_canopy_program(bgfx::ViewId view,
         return 0;
     }
     bool has_room = true;
-    const uint32_t draws = submit_patches(view, draw, program.native_handle(), state, BGFX_STENCIL_NONE, set_values, false, include, &has_room);
+    const uint32_t draws = submit_patches(view, draw, program.native_handle(), state, stencil, set_values, false, include, &has_room);
     program.end();
     if(is_complete != nullptr)
     {

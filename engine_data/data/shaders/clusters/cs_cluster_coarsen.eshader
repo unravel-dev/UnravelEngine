@@ -1,0 +1,35 @@
+[code]
+/*
+ * Picks the least error allowance with which the clusters a view draws find room (cluster_draw_writer), from what the
+ * counting variant of the cull counted: one thread. The last step is taken when none has.
+ */
+
+#include "../bgfx_compute.sh"
+#include "clusters.sh"
+
+BUFFER_RW(s_cluster_counters, uint, 0);
+
+/// x = the draws, y = the triangles the index buffer holds, z = the rows of the drawn clusters, w = the largest
+/// allowance, in times the view's.
+uniform vec4 u_cluster_args;
+
+NUM_THREADS(1, 1, 1)
+void main()
+{
+	// A little room stays free: the two variants may round an error that is just as large as allowed differently.
+	uint most_clusters = uint(u_cluster_args.z * 0.99);
+	uint most_triangles = uint(u_cluster_args.y * 0.99);
+	uint clusters = 0u;
+	uint triangles = 0u;
+	uint picked = uint(CLUSTER_COARSENING_STEPS) - 1u;
+	for(uint tried = 0u; tried < uint(CLUSTER_COARSENING_STEPS); ++tried)
+	{
+		uint word = uint(CLUSTER_COUNTER_STEPS) + tried * 2u;
+		clusters += s_cluster_counters[word];
+		triangles += s_cluster_counters[word + 1u];
+		// A larger allowance may draw a little more: its clusters are larger, so fewer of them lie out of view.
+		bool has_room = clusters <= most_clusters && triangles <= most_triangles;
+		picked = has_room ? min(picked, tried) : picked;
+	}
+	s_cluster_counters[CLUSTER_COUNTER_COARSENING] = floatBitsToUint(ClusterCoarsening(u_cluster_args.w, picked));
+}

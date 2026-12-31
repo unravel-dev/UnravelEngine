@@ -13,6 +13,9 @@
 #include "../common.sh"
 #include "foliage_cull_constants.sh"
 #include "foliage_plant.sh"
+#if FOLIAGE_CULL_OCCLUSION
+#include "../occlusion.sh"
+#endif
 
 /// The GPU store: 4 uints an element (foliage_gpu_store.h).
 BUFFER_RO(s_foliage_store, uint, 0);
@@ -31,8 +34,6 @@ BUFFER_WO(s_foliage_records, vec4, 5);
 #if FOLIAGE_CULL_OCCLUSION
 /// The plants the first pass put aside, by index: the second pass's work.
 BUFFER_RW(s_foliage_hidden, uint, 6);
-/// The farthest-depth pyramid the plants are tested against (hiz_pass with run_params::farthest), read texel by texel.
-SAMPLER2D(s_foliage_occlusion, 7);
 #endif
 
 /// xyz = the eye, w = the projection's focal length (the larger of |P[0][0]| and |P[1][1]|).
@@ -58,13 +59,6 @@ uniform vec4 u_foliage_cull_stamps[FOLIAGE_INTERACTION_STAMP_VECTORS];
 /// x = the counter of the pass's first run, y = its first record, z = the counter of the plants put aside, w = the
 /// plants s_foliage_hidden holds.
 uniform vec4 u_foliage_cull_pass;
-/// x and y = the pyramid's size, z = its mips (0 for none: nothing is hidden).
-uniform vec4 u_foliage_cull_occlusion;
-/// xyz = the eye the pyramid's depth was drawn from.
-uniform vec4 u_foliage_cull_occlusion_eye;
-/// The view-projection the pyramid's depth was drawn with, of offsets from u_foliage_cull_occlusion_eye.
-uniform mat4 u_foliage_cull_occlusion_view_proj;
-
 /// The counter of the pass's first run.
 uint foliage_counter_base()
 {
@@ -247,62 +241,6 @@ float foliage_nesting_margin(uint _face)
 }
 
 #if FOLIAGE_CULL_OCCLUSION
-/// Whether the sphere at world point @p _centre of @p _radius lies behind the pyramid wherever it shows: the nearest
-/// depth of its box's eight corners, seen through u_foliage_cull_occlusion_view_proj (the matrix the pyramid's depth
-/// was drawn with, its jitter included), is farther than the farthest depth of the pyramid's texels under the box's
-/// screen rectangle, read at the mip where that rectangle spans at most two texels each way. A pixel whose centre lies
-/// in the rectangle has its texel among those, with half a texel to spare, which the projection's rounding stays
-/// within. A box reaching behind the eye, or wholly off the screen, is not hidden: the pyramid knows nothing of it.
-bool foliage_is_occluded(vec3 _centre, float _radius)
-{
-	// A pyramid without mips: none was built.
-	if(u_foliage_cull_occlusion.z < 1.0)
-	{
-		return false;
-	}
-	vec3 offset = _centre - u_foliage_cull_occlusion_eye.xyz;
-	vec2 low = vec2_splat(1.0e30);
-	vec2 high = vec2_splat(-1.0e30);
-	float nearest = DEPTH_FAR;
-	for(int corner = 0; corner < 8; ++corner)
-	{
-		vec3 side = vec3(float(corner & 1), float((corner >> 1) & 1), float((corner >> 2) & 1)) * 2.0 - 1.0;
-		vec4 clip = mul(u_foliage_cull_occlusion_view_proj, vec4(offset + side * _radius, 1.0));
-		if(clip.w <= 0.0)
-		{
-			return false;
-		}
-		vec3 ndc = clip.xyz / clip.w;
-		low = min(low, ndc.xy);
-		high = max(high, ndc.xy);
-		nearest = nearerDepth(nearest, ndc.z);
-	}
-	if(any(greaterThanEqual(low, vec2_splat(1.0))) || any(lessThanEqual(high, vec2_splat(-1.0))))
-	{
-		return false;
-	}
-	// The rectangle in texels of mip 0, x right and y down (clipToUv), cut to the screen: what lies past it shows nowhere.
-	vec2 size = u_foliage_cull_occlusion.xy;
-	vec2 texel_low = clamp(vec2(low.x * 0.5 + 0.5, 0.5 - high.y * 0.5) * size, vec2_splat(0.0), size);
-	vec2 texel_high = clamp(vec2(high.x * 0.5 + 0.5, 0.5 - low.y * 0.5) * size, vec2_splat(0.0), size);
-	vec2 extent = texel_high - texel_low;
-	float largest = max(max(extent.x, extent.y), 1.0);
-	int mip = int(ceil(log2(largest)));
-	// log2 can round down just past a power of two.
-	mip += largest > float(1 << mip) ? 1 : 0;
-	mip = clamp(mip, 0, int(u_foliage_cull_occlusion.z) - 1);
-	// Mips halve and round down, and a mip's last texel also covers the odd texel past its parents (cs_hiz_downsample).
-	ivec2 last_texel = max(ivec2(size) >> mip, ivec2(1, 1)) - ivec2(1, 1);
-	float to_mip = 1.0 / float(1 << mip);
-	ivec2 first = min(ivec2(texel_low * to_mip), last_texel);
-	ivec2 last = min(ivec2(texel_high * to_mip), last_texel);
-	float farthest = fartherDepth(fartherDepth(texelFetch(s_foliage_occlusion, first, mip).x,
-	                                           texelFetch(s_foliage_occlusion, ivec2(last.x, first.y), mip).x),
-	                              fartherDepth(texelFetch(s_foliage_occlusion, ivec2(first.x, last.y), mip).x,
-	                                           texelFetch(s_foliage_occlusion, last, mip).x));
-	return isDepthNearer(farthest, nearest);
-}
-
 /// Puts plant @p _index aside for the second pass.
 void foliage_put_aside(uint _index)
 {
@@ -418,7 +356,7 @@ void foliage_cull_plant(uint _index, uint _faces)
 		return;
 	}
 #if FOLIAGE_CULL_OCCLUSION
-	if(foliage_is_occluded(centre, radius))
+	if(is_occluded(centre, radius))
 	{
 #if !FOLIAGE_CULL_REVEALED
 		foliage_put_aside(_index);

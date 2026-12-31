@@ -1143,9 +1143,9 @@ void register_viewport_tools(mcp_tool_registry& registry)
          .description =
              "Set the Scene panel debug visualization by name (\"full\", \"base_color\", \"normals\", ...) or "
              "integer id; \"full\" restores the normal render. viewport_list_debug_views lists every mode with "
-             "what it shows and its color legend. scale multiplies the exposure of the indirect_diffuse view, is the "
-             "largest error in pixels the cluster views leave in a model, and "
-             "goes back to 1 when the view changes.",
+             "what it shows and its color legend. scale multiplies the exposure of the indirect_diffuse view and the error "
+             "the cluster views leave in a model (1 is what the image is drawn with), and goes back to 1 when the view "
+             "changes.",
          .input_schema_json = R"({"type":"object","properties":{"mode":{"anyOf":[{"type":"string"},{"type":"integer"}],"description":"Mode name or raw integer id"},"scale":{"type":"number","minimum":0.0000001,"maximum":1000000}},"required":["mode"]})",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result

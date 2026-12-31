@@ -31,17 +31,27 @@ auto hiz_pass::init(rtti::context& ctx) -> bool
 
     // Cache uniforms using the uniforms_cache pattern
     hiz_generate_.cache_uniforms();
+    hiz_generate_farthest_.cache_uniforms();
     hiz_downsample_.cache_uniforms();
     hiz_downsample_farthest_.cache_uniforms();
 
     // Create compute programs using gpu_program for compute shaders
     hiz_generate_.program = std::make_shared<gpu_program>(cs_hiz_generate);
+    hiz_generate_farthest_.program = std::make_shared<gpu_program>(cs_hiz_downsample, "farthest_depth");
     hiz_downsample_.program = std::make_shared<gpu_program>(cs_hiz_downsample);
     hiz_downsample_farthest_.program = std::make_shared<gpu_program>(cs_hiz_downsample, "farthest");
 
-    // The farthest variant serves the foliage occlusion test and the GI fog volume's hidden cells, which check run's
+    // The farthest variants serve the occlusion tests and the GI fog volume's hidden cells, which check run's
     // answer: without it the screen traces' pyramid still builds.
     return hiz_generate_.program->is_valid() && hiz_downsample_.program->is_valid();
+}
+
+auto hiz_pass::get_farthest_desc(usize32_t depth_size) -> gfx::texture_desc
+{
+    return {.size = usize32_t(std::max(depth_size.width / 2, 1u), std::max(depth_size.height / 2, 1u)),
+            .format = bgfx::TextureFormat::R32F,
+            .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP,
+            .has_mips = true};
 }
 
 auto hiz_pass::run(gfx::render_view& rview, const run_params& params) -> bool
@@ -56,8 +66,9 @@ auto hiz_pass::run(gfx::render_view& rview, const run_params& params) -> bool
     // Without its programs (a device without compute) the pyramid is not written; the pipeline turns its readers
     // off on such a device (render_feature::hiz), so nothing reads the unwritten texture.
     // begin() links a program whose shader loaded after init.
+    auto& generate = params.farthest ? hiz_generate_farthest_ : hiz_generate_;
     auto& downsample = params.farthest ? hiz_downsample_farthest_ : hiz_downsample_;
-    if(!hiz_generate_.program || !hiz_generate_.program->begin() || !downsample.program || !downsample.program->begin())
+    if(!generate.program || !generate.program->begin() || !downsample.program || !downsample.program->begin())
     {
         return false;
     }
@@ -75,21 +86,21 @@ auto hiz_pass::run(gfx::render_view& rview, const run_params& params) -> bool
         const auto pass = make_pass(0, params.farthest ? "Hi-Z/Farthest Generate" : "Hi-Z/Generate Compute Pass");
 
         // Set input depth texture using gfx utilities
-        gfx::set_texture(hiz_generate_.s_depth, 0, depth_buffer);
+        gfx::set_texture(generate.s_depth, 0, depth_buffer);
 
         // Set output Hi-Z mip 0 as image
         bgfx::setImage(1, output_hiz->native_handle(), 0, bgfx::Access::Write);
 
         // Set parameters for the compute shader
-        math::vec4 hiz_params(float(hiz_width), float(hiz_height), 0.0f, 0.0f);
-        gfx::set_uniform(hiz_generate_.u_hiz_params, hiz_params);
+        const math::vec4 hiz_params(float(hiz_width), float(hiz_height), float(depth_buffer->info.width), float(depth_buffer->info.height));
+        gfx::set_uniform(generate.u_hiz_params, hiz_params);
 
         // Dispatch compute shader with 8x8 thread groups
         uint32_t num_groups_x = compute_group_count(hiz_width, HIZ_GROUP_SIZE);
         uint32_t num_groups_y = compute_group_count(hiz_height, HIZ_GROUP_SIZE);
-        gfx::dispatch(pass.id, hiz_generate_.program->native_handle(), num_groups_x, num_groups_y, 1);
+        gfx::dispatch(pass.id, generate.program->native_handle(), num_groups_x, num_groups_y, 1);
 
-        hiz_generate_.program->end();
+        generate.program->end();
     }
 
     // 2) Generate remaining mip levels using compute shaders - optimized batching

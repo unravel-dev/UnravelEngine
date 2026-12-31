@@ -64,20 +64,13 @@ GPU cull (`foliage_gpu_cull.h`, `foliage/foliage_cull.sh`; `render_feature::gpu_
 - The drawn count is read back only while a statistics view asks (`pipeline_stats::request_view_counts`): a readback
   makes the GPU wait.
 
-Occlusion (`foliage/cs_foliage_occlusion.eshader`; `render_feature::foliage_occlusion`), in a camera run's GPU cull:
+Occlusion (`foliage/cs_foliage_occlusion.eshader`; `render_feature::foliage_occlusion`), in a camera run's GPU cull, is the
+one clusters use too: two passes against the farthest-depth pyramid, [occlusion-culling.md](occlusion-culling.md). Of the plants
+alone:
 
-- The first pass lists the plants behind the last frame's farthest-depth pyramid; after the G-buffer's phases
-  `finish_foliage_g_buffer` tests the list against this frame's, so a plant hidden wrongly is drawn in the same frame.
-- The second pass's draws are twins of the first's, submitted with them into a later view with `BGFX_DISCARD_NONE`
-  (`foliage_indirect_call::revealed_view`): replaying the submit path costs the main thread a whole pass again. The
-  statistics count the twins as draws.
-- A view culled for another camera tests that camera's own pyramid and has no second pass: its depth is not that camera's.
-  `culling_view::max_depth_age` says how old it may be; a frozen view keeps one (`pipeline::hold_culling_depth`).
-- The pyramid's, second cull's and twins' views are made when the first pass is submitted, so they run right after the
-  G-buffer view and before any view made later.
+- `foliage_gpu_cull_layout` says where the second pass's counters, records and arguments lie; its draws go into the later view
+  as `foliage_indirect_call::revealed_view`. The statistics count them as draws.
 - `--gfx-disable feature:foliage_occlusion` turns occlusion alone off for A/B checks.
-- Tiled GPUs go without it (`avoids_tiled_gpus`): the twins' view splits the G-buffer pass, a store and reload of every
-  target. Measure on a phone before turning it on there.
 
 Far plants and GI:
 
