@@ -129,6 +129,8 @@ constexpr render_target_need TERRAIN_SUN_SHADOW_TARGETS[] = {{.format = bgfx::Te
                                                              {.format = bgfx::TextureFormat::D16}};
 
 constexpr const char* CLUSTER_RENDERING_SHADERS[] = {"clusters/cs_cluster_"};
+/// The vertex shaders of the draws read the clusters drawn, their instances and the mesh's vertices.
+constexpr render_feature CLUSTER_RENDERING_DEPENDS[] = {render_feature::vertex_storage_buffers};
 /// As the plants': against a farthest-depth pyramid.
 constexpr render_feature CLUSTER_OCCLUSION_DEPENDS[] = {render_feature::cluster_rendering, render_feature::hiz};
 constexpr const char* CLUSTER_OCCLUSION_SHADERS[] = {"clusters/cs_cluster_occlusion"};
@@ -320,9 +322,10 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .fallback = "Large meshes are drawn whole, at one level of detail each.",
      .needs_compute = true,
      .needs_draw_indirect = true,
-     .needs_indirect_first_instance = true,
      .needs_dispatch_indirect = true,
+     .needs_vertex_storage_buffers = true,
      .compute_bindings = 6,
+     .depends_on = CLUSTER_RENDERING_DEPENDS,
      .shader_prefixes = CLUSTER_RENDERING_SHADERS},
     {.name = "Cluster occlusion culling",
      .key = "cluster_occlusion",
@@ -433,10 +436,6 @@ auto find_missing_capability(const gfx::device_caps& caps, const render_feature_
     if(needs.needs_draw_indirect && !caps.has_draw_indirect)
     {
         return "This GPU cannot draw indirectly.";
-    }
-    if(needs.needs_indirect_first_instance && !caps.has_indirect_first_instance)
-    {
-        return "This GPU draws indirectly from the first instance on alone.";
     }
     if(needs.needs_blend_independent && !caps.has_blend_independent)
     {

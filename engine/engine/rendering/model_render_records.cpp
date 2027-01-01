@@ -1,4 +1,5 @@
 #include "model_render_records.h"
+#include "clusters/cluster_draw_list.h"
 
 #include <engine/ecs/components/transform_component.h>
 #include <engine/engine.h>
@@ -92,7 +93,7 @@ auto read_draw_material(const model& drawn, uint32_t group) -> hpp::optional<mod
                                shadow.casts_shadow,
                                is_mirrored_batch(*materials.drawn, true),
                                is_forward,
-                               graph != nullptr && graph->uses_world_position_offset()};
+                               can_draw_clusters(*materials.drawn) && (materials.shadow == nullptr || can_draw_clusters(*materials.shadow))};
 }
 
 /// Adds to @p drawn the parts of level @p mesh_lod of the mesh of @p handle.
@@ -428,19 +429,18 @@ auto find_draw_references(const model& shown, const model_draw& draw, const mate
 }
 } // namespace
 
-auto drawn_model::make_batch_key(const model_draw& draw) const -> batch_key
+auto drawn_model::make_batch_key(const model_draw& draw, const batch_key_view& key) const -> batch_key
 {
-    auto held = find_draw_references(records_->get_component(slot_).get_drawn_model(), draw, draw.material->drawn);
-    return {std::move(held.shape), std::move(held.mat), draw.lod_index, draw.submesh_index, draw.is_mirrored};
+    auto held = find_draw_references(records_->get_component(slot_).get_drawn_model(), draw, key.material_ptr);
+    return {std::move(held.shape), std::move(held.mat), key.lod_index, key.submesh_index, key.is_mirrored};
 }
 
-auto drawn_model::make_shadow_batch_key(const model_draw& draw) const -> shadow_batch_key
+auto drawn_model::make_shadow_batch_key(const model_draw& draw, const shadow_batch_key_view& key) const -> shadow_batch_key
 {
-    const auto view = draw.get_shadow_key();
-    auto held = find_draw_references(records_->get_component(slot_).get_drawn_model(), draw, view.masked_graph);
-    shadow_batch_key key(std::move(held.shape), view.lod_index, view.submesh_index, view.cull);
-    key.masked_graph = std::move(held.mat);
-    return key;
+    auto held = find_draw_references(records_->get_component(slot_).get_drawn_model(), draw, key.masked_graph);
+    shadow_batch_key made(std::move(held.shape), key.lod_index, key.submesh_index, key.cull);
+    made.masked_graph = std::move(held.mat);
+    return made;
 }
 
 void model_render_records::hand_over_mark(entt::entity entity, model_component& model_comp) const

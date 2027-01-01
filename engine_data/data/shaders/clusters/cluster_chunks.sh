@@ -11,7 +11,7 @@
 
 /// cluster_chunk, CLUSTER_CHUNK_ROWS rows each.
 BUFFER_RO(s_cluster_chunks, uvec4, 0);
-/// cluster_range_draw: the draw, the first chunk, the chunks.
+/// cluster_range_draw: the instance, the first chunk, the chunks.
 BUFFER_RO(s_cluster_ranges, uvec4, 2);
 /// CLUSTER_LISTED_WORDS words for each chunk listed.
 BUFFER_WO(s_cluster_listed, uint, 4);
@@ -44,10 +44,10 @@ void main()
 	{
 		return;
 	}
-	uint draw = range.x;
+	uint instance = range.x;
 	uint row = (range.y + gl_LocalInvocationID.x) * uint(CLUSTER_CHUNK_ROWS);
 	uvec4 about = s_cluster_chunks[row + 2u];
-	ClusterPlacement placement = get_placement(draw);
+	ClusterPlacement placement = get_placement(instance);
 	float least_coarsening = get_least_coarsening(placement,
 	                                              uintBitsToFloat(s_cluster_chunks[row + 1u]),
 	                                              uintBitsToFloat(about.x),
@@ -69,7 +69,7 @@ void main()
 		if(u_cluster_pass[0].y > 0.0)
 		{
 			uint left = max(about.w, 32u) - 32u;
-			put_aside(uvec2(ClusterLowBits(4294967295u, about.w), ClusterLowBits(4294967295u, left)), draw, about.z);
+			put_aside(uvec2(ClusterLowBits(4294967295u, about.w), ClusterLowBits(4294967295u, left)), instance, about.z);
 		}
 		return;
 	}
@@ -77,7 +77,7 @@ void main()
 	uint place;
 	atomicFetchAndAdd(s_cluster_counters[CLUSTER_COUNTER_LISTED], 1u, place);
 	uint word = place * uint(CLUSTER_LISTED_WORDS);
-	s_cluster_listed[word] = draw;
+	s_cluster_listed[word] = instance;
 	s_cluster_listed[word + 1u] = about.z;
 	s_cluster_listed[word + 2u] = about.w;
 }

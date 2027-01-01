@@ -26,6 +26,11 @@ constexpr const char* cluster_mesh_extension = ".clusters";
 /// by clusters/clusters.sh.
 constexpr uint32_t cluster_max_triangles = 128;
 constexpr uint32_t cluster_max_vertices = 192;
+/// What an index of a draw names a vertex of a cluster with, below the place of the cluster among those drawn.
+constexpr uint32_t cluster_corner_bits = 8;
+static_assert(cluster_max_vertices <= 1u << cluster_corner_bits, "An index tells the vertices of a cluster apart.");
+/// What the first vertex of a cluster takes of a word, and with it the most vertices of a mesh that has clusters.
+constexpr uint32_t cluster_first_vertex_bits = 26;
 /// The most clusters of a chunk and chunks of a range: a thread group tests one.
 constexpr uint32_t cluster_chunk_size = 64;
 constexpr uint32_t cluster_range_size = 64;

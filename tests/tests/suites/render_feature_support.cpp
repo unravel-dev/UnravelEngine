@@ -79,7 +79,6 @@ auto make_desktop_caps() -> gfx::device_caps
     caps.renderer = bgfx::RendererType::Direct3D12;
     caps.has_compute = true;
     caps.has_draw_indirect = true;
-    caps.has_indirect_first_instance = true;
     caps.has_dispatch_indirect = true;
     caps.has_image_read_write = true;
     caps.has_blend_independent = true;
@@ -109,7 +108,6 @@ auto make_s21_caps() -> gfx::device_caps
     auto caps = make_desktop_caps();
     caps.renderer = bgfx::RendererType::Vulkan;
     caps.has_draw_indirect = false;
-    caps.has_indirect_first_instance = false;
     return caps;
 }
 
@@ -346,7 +344,9 @@ void test_no_vertex_storage_buffers()
                                           feature == render_feature::gpu_particles_indirect ||
                                           feature == render_feature::gpu_foliage_culling ||
                                           feature == render_feature::foliage_occlusion ||
-                                          feature == render_feature::foliage_far_canopy;
+                                          feature == render_feature::foliage_far_canopy ||
+                                          feature == render_feature::cluster_rendering ||
+                                          feature == render_feature::cluster_occlusion;
         check_available(support, feature, !needs_vertex_storage, "no vertex storage");
     }
     check(support.get_status(render_feature::gpu_foliage_culling).reason.rfind("It depends on Vertex storage buffers.", 0) == 0,
@@ -357,20 +357,6 @@ void test_no_vertex_storage_buffers()
           "no vertex storage: the GPU particle culling names the storage buffers it depends on");
     check(support.get_status(render_feature::foliage_far_canopy).reason.rfind("It depends on Vertex storage buffers.", 0) == 0,
           "no vertex storage: the far canopy names the storage buffers its splat reads the plants from");
-}
-
-void test_no_indirect_first_instance()
-{
-    std::printf("a device whose indirect draws take no first instance loses only the clusters\n");
-    auto caps = make_desktop_caps();
-    caps.has_indirect_first_instance = false;
-    const auto support = render_feature_support::resolve(caps);
-    for(std::size_t index = 0; index < static_cast<std::size_t>(render_feature::count); ++index)
-    {
-        const auto feature = static_cast<render_feature>(index);
-        const bool draws_clusters = feature == render_feature::cluster_rendering || feature == render_feature::cluster_occlusion;
-        check_available(support, feature, !draws_clusters, "no first instance");
-    }
 }
 
 /// A WebGL 2 device: OpenGL ES 3.0, so no compute, no indirect draws, no images, no vertex storage buffers and no
@@ -420,6 +406,11 @@ void test_webgl2_device()
     check(!gfx::make_device_caps(backend).has_depth_blit, "OpenGL ES copies depth with a draw, not a blit");
     backend.rendererType = bgfx::RendererType::WebGPU;
     check(gfx::make_device_caps(backend).has_depth_blit, "WebGPU blits depth");
+    backend.rendererType = bgfx::RendererType::OpenGL;
+    backend.limits.maxComputeBindings = 8;
+    check(!gfx::make_device_caps(backend).has_vertex_storage_buffers, "OpenGL that binds too few storage buffers reads none in vertex shaders");
+    backend.limits.maxComputeBindings = 16;
+    check(gfx::make_device_caps(backend).has_vertex_storage_buffers, "OpenGL that binds one at every stage does");
 }
 
 /// shader_buffer.sh counts the texture rows as shader_buffer.h does.
@@ -640,24 +631,6 @@ void test_mask_parsing()
     check(gfx::parse_device_caps_mask("", unknown).is_empty(), "an empty value masks nothing");
 }
 
-void test_one_indirect_draw_a_call()
-{
-    std::printf("a device that prepares indirect draws ahead takes one a call\n");
-    bgfx::Caps caps{};
-    caps.rendererType = bgfx::RendererType::Vulkan;
-    caps.supported = BGFX_CAPS_COMPUTE | BGFX_CAPS_DRAW_INDIRECT;
-    caps.vendorId = BGFX_PCI_ID_NVIDIA;
-    const auto several = gfx::make_device_caps(caps);
-    check(several.has_reliable_multi_draw, "a device takes several indirect draws a call");
-    caps.vendorId = BGFX_PCI_ID_INTEL;
-    const auto intel = gfx::make_device_caps(caps);
-    check(intel.has_draw_indirect && intel.has_reliable_multi_draw == (UNRAVEL_PLATFORM_LINUX == 0),
-          "Intel's Vulkan driver on Linux takes one");
-    std::vector<std::string> unknown;
-    const auto one_a_call = gfx::apply_device_caps_mask(several, gfx::parse_device_caps_mask("multi_draw", unknown));
-    check(unknown.empty() && one_a_call.has_draw_indirect && !one_a_call.has_reliable_multi_draw, "multi_draw leaves one a call");
-}
-
 void test_limits_intersection()
 {
     std::printf("two limits intersect into the stricter one\n");
@@ -720,7 +693,6 @@ void run_render_feature_support_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_shaders_of_unavailable_features());
     RUN_CASE(test_no_compute());
     RUN_CASE(test_no_vertex_storage_buffers());
-    RUN_CASE(test_no_indirect_first_instance());
     RUN_CASE(test_shader_buffer_storage());
     RUN_CASE(test_script_enums_mirror_the_engine());
     RUN_CASE(test_webgl2_device());
@@ -728,7 +700,6 @@ void run_render_feature_support_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_foliage_occlusion_alone());
     RUN_CASE(test_render_target_sample_counts());
     RUN_CASE(test_mask_parsing());
-    RUN_CASE(test_one_indirect_draw_a_call());
     RUN_CASE(test_limits_intersection());
     RUN_CASE(test_requirement_entries());
 }

@@ -541,8 +541,10 @@ void check_drawn(const drawn_model& drawn,
                                    instance.material_override = draw.material->material_override;
                                    instance.palette_row = is_skinned ? draw.submesh_index : 0;
                                    added.push_back({draw.get_key(), instance});
-                                   const auto key = drawn.make_batch_key(draw);
+                                   const auto key = drawn.make_batch_key(draw, draw.get_key());
                                    check(key.is_valid() && key.view() == draw.get_key(), what + ": a new batch gets the key of its first instance");
+                                   check(drawn.make_batch_key(draw, draw.get_cluster_key()).view() == draw.get_cluster_key(),
+                                         what + ": so does a new one of clusters");
                                });
         check(is_same_list(added, by_hand.list_drawn(is_skinned, view)),
               what + (is_skinned ? ": the skinned draws" : ": the rigid draws"));
@@ -600,9 +602,11 @@ void check_cast(const drawn_model& drawn,
                                           cast[view].push_back({draw.get_shadow_key(), instance});
                                       }
                                   }
-                                  const auto key = drawn.make_shadow_batch_key(draw);
+                                  const auto key = drawn.make_shadow_batch_key(draw, draw.get_shadow_key());
                                   check(key.is_valid() && key.view() == draw.get_shadow_key(),
                                         what + ": a new shadow batch gets the key of its first instance");
+                                  check(drawn.make_shadow_batch_key(draw, draw.get_cluster_shadow_key()).view() == draw.get_cluster_shadow_key(),
+                                        what + ": so does a new one of clusters");
                               });
         for(uint8_t view = 0; view < views.get_count(); ++view)
         {
@@ -1068,7 +1072,7 @@ void test_draws_tell_what_clusters_need()
     for_each_draw(sole,
                   [&](const drawn_model& opened, const model_draw& draw)
                   {
-                      check(draw.dense_lods == 3 && !draw.material->moves_vertices, "a draw record tells the dense levels of its submesh");
+                      check(draw.dense_lods == 3 && draw.material->takes_clusters, "a draw record tells the dense levels of its submesh");
                       check(!opened.has_set_level(), "the size on screen picks the level of a model without settings");
                   });
     for_each_draw(parts,
@@ -1076,7 +1080,7 @@ void test_draws_tell_what_clusters_need()
                   {
                       const bool is_second = draw.submesh_index == 1;
                       check(draw.dense_lods == (is_second ? 2 : 0), "so does a part");
-                      check(draw.material->moves_vertices == is_second, "a draw tells whether its material moves vertices");
+                      check(draw.material->takes_clusters != is_second, "a draw of a material that moves vertices takes no clusters");
                   });
     for(auto entity : set)
     {

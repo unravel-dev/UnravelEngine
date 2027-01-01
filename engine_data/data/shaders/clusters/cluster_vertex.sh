@@ -2,67 +2,121 @@
 #define CLUSTER_VERTEX_SH_HEADER_GUARD
 
 /*
- * The vertex a vertex shader stands at in a draw that reads its triangles from the data of the clusters, without an index
- * buffer: the "data" variant of cs_cluster_indices.eshader lists the triangles of a pass, three vertices each. The stages are
- * those of cluster_draw_writer::submit, above the textures of the materials that such draws take (can_read_cluster_data).
+ * The vertex a vertex shader stands at in a draw of clusters (cluster_draw_writer::submit). One draw holds the clusters of many
+ * instances, so nothing comes in as an attribute: the index tells the cluster among those drawn, and that the instance and the
+ * vertex. The stages lie above the textures of the materials that such draws take (can_draw_clusters).
  */
 
-#define CLUSTER_RECORDS_STAGE 13
 #define CLUSTER_WORDS_STAGE 14
 #include "../bgfx_compute.sh"
 #include "../packed_color.sh"
-#include "cluster_words.sh"
+#include "cluster_bits.sh"
 
-/// Direct3D counts the vertices of every draw from 0, the others from the draw's first vertex on.
-#ifndef CLUSTER_COUNTS_FROM_ZERO
-#define CLUSTER_COUNTS_FROM_ZERO BGFX_SHADER_LANGUAGE_HLSL
-#endif
-
-#if CLUSTER_COUNTS_FROM_ZERO
-BUFFER_RO(s_cluster_counters, uint, 11);
-#endif
-/// The triangles of the draws, one after another: a cluster times CLUSTER_MAX_TRIANGLES, plus the triangle's place in it.
-BUFFER_RO(s_cluster_shown, uint, 12);
-/// The vertices of the mesh (gfx::mesh_vertex).
+/// CLUSTER_DRAWN_WORDS words for each cluster picked.
+BUFFER_RO(s_cluster_drawn, uint, 12);
+/// cluster_instance, CLUSTER_INSTANCE_ROWS rows each, and the rows that only some of them have (cluster_instance::extra_row).
+BUFFER_RO(s_cluster_instances, uvec4, 13);
+/// The vertices of the mesh, which begin with a gfx::mesh_vertex.
 BUFFER_RAW_RO(s_cluster_vertices, 15);
 
-/// gfx::mesh_vertex, in words.
-#define CLUSTER_VERTEX_WORDS 11u
+/// Where the attributes of gfx::mesh_vertex start, in words.
 #define CLUSTER_VERTEX_BASIS 3u
-#define CLUSTER_VERTEX_TEXCOORD 6u
+#define CLUSTER_VERTEX_TEXCOORD0 6u
+#define CLUSTER_VERTEX_COLOR 8u
+#define CLUSTER_VERTEX_TEXCOORD1 9u
 
-/// The first word of the vertex that vertex @p _vertex of draw @p _draw of its pass stands for.
-uint ClusterFindVertex(int _vertex, float _draw)
+/// What a vertex is read with.
+struct ClusterCorner
 {
-	uint place = uint(_vertex) / 3u;
-	uint corner = uint(_vertex) % 3u;
-#if CLUSTER_COUNTS_FROM_ZERO
-	place += s_cluster_counters[uint(CLUSTER_COUNTER_DRAWS) + uint(u_cluster_pass[0].x + _draw + 0.5)];
-#endif
-	uint shown = s_cluster_shown[place];
-	ClusterPacked opened = ClusterOpen(shown / uint(CLUSTER_MAX_TRIANGLES));
-	uvec3 corners = ClusterTriangle(opened, shown % uint(CLUSTER_MAX_TRIANGLES));
-	uint own = corner == 0u ? corners.x : (corner == 1u ? corners.y : corners.z);
-	return ClusterVertex(opened, own) * CLUSTER_VERTEX_WORDS;
+	/// The place of its cluster among those drawn.
+	uint drawn;
+	/// The first word of the vertex, and the first row of its instance.
+	uint vertex_word;
+	uint instance_row;
+	/// The instance's scale, draw, flags and extra row.
+	uvec4 about;
+};
+
+ClusterCorner ClusterFindCorner(int _index)
+{
+	uint index = uint(_index);
+	ClusterCorner corner;
+	corner.drawn = index >> uint(CLUSTER_CORNER_BITS);
+	uint first_word = corner.drawn * uint(CLUSTER_DRAWN_WORDS);
+	uint about_vertices = s_cluster_drawn[first_word + uint(CLUSTER_DRAWN_VERTICES) + 1u];
+	uint width = about_vertices >> uint(CLUSTER_FIRST_VERTEX_BITS);
+	uint vertex = ClusterLowBits(about_vertices, uint(CLUSTER_FIRST_VERTEX_BITS))
+	            + ClusterReadBits(s_cluster_drawn[first_word + uint(CLUSTER_DRAWN_VERTICES)],
+	                              ClusterLowBits(index, uint(CLUSTER_CORNER_BITS)) * width,
+	                              width);
+	corner.instance_row = s_cluster_drawn[first_word + 1u] * uint(CLUSTER_INSTANCE_ROWS);
+	corner.about = s_cluster_instances[corner.instance_row + 3u];
+	corner.vertex_word = vertex * ((corner.about.z >> uint(CLUSTER_VERTEX_WORDS_SHIFT)) & 255u);
+	return corner;
 }
 
-vec3 ClusterReadPosition(uint _vertex)
+vec3 ClusterReadPosition(ClusterCorner _corner)
 {
-	return vec3(rawLoadFloat(s_cluster_vertices, _vertex),
-	            rawLoadFloat(s_cluster_vertices, _vertex + 1u),
-	            rawLoadFloat(s_cluster_vertices, _vertex + 2u));
+	return vec3(rawLoadFloat(s_cluster_vertices, _corner.vertex_word),
+	            rawLoadFloat(s_cluster_vertices, _corner.vertex_word + 1u),
+	            rawLoadFloat(s_cluster_vertices, _corner.vertex_word + 2u));
 }
 
 /// Vector @p _index of its basis, as the vertex attribute of it reads: 0 the normal, 1 the tangent, 2 the bitangent.
-vec4 ClusterReadBasis(uint _vertex, uint _index)
+vec4 ClusterReadBasis(ClusterCorner _corner, uint _index)
 {
-	return unpackColorRGBA8(rawLoadUint(s_cluster_vertices, _vertex + CLUSTER_VERTEX_BASIS + _index));
+	return unpackColorRGBA8(rawLoadUint(s_cluster_vertices, _corner.vertex_word + CLUSTER_VERTEX_BASIS + _index));
 }
 
-vec2 ClusterReadTexcoord(uint _vertex)
+/// Its texture coordinates @p _index, 0 or 1.
+vec2 ClusterReadTexcoord(ClusterCorner _corner, uint _index)
 {
-	return vec2(rawLoadFloat(s_cluster_vertices, _vertex + CLUSTER_VERTEX_TEXCOORD),
-	            rawLoadFloat(s_cluster_vertices, _vertex + CLUSTER_VERTEX_TEXCOORD + 1u));
+	uint word = _corner.vertex_word + (_index == 0u ? CLUSTER_VERTEX_TEXCOORD0 : CLUSTER_VERTEX_TEXCOORD1);
+	return vec2(rawLoadFloat(s_cluster_vertices, word), rawLoadFloat(s_cluster_vertices, word + 1u));
+}
+
+vec4 ClusterReadColor(ClusterCorner _corner)
+{
+	return unpackColorRGBA8(rawLoadUint(s_cluster_vertices, _corner.vertex_word + CLUSTER_VERTEX_COLOR));
+}
+
+/// From the mesh to the world.
+mat4 ClusterModelMatrix(ClusterCorner _corner)
+{
+	vec4 row0 = uintBitsToFloat(s_cluster_instances[_corner.instance_row]);
+	vec4 row1 = uintBitsToFloat(s_cluster_instances[_corner.instance_row + 1u]);
+	vec4 row2 = uintBitsToFloat(s_cluster_instances[_corner.instance_row + 2u]);
+	return mtxFromRows(vec4(row0.xyz, row0.w + u_view_origin.x),
+	                   vec4(row1.xyz, row1.w + u_view_origin.y),
+	                   vec4(row2.xyz, row2.w + u_view_origin.z),
+	                   vec4(0.0, 0.0, 0.0, 1.0));
+}
+
+/// The offset from the view origin to which the three rows from @p _row on take @p _position.
+vec3 ClusterPlaceByRows(uint _row, vec3 _position)
+{
+	return ClusterToView(uintBitsToFloat(s_cluster_instances[_row]),
+	                     uintBitsToFloat(s_cluster_instances[_row + 1u]),
+	                     uintBitsToFloat(s_cluster_instances[_row + 2u]),
+	                     _position);
+}
+
+/// The offset of the vertex at @p _position in the mesh from the view origin. The passes that test for equal depth all place it so.
+vec3 ClusterPlace(ClusterCorner _corner, vec3 _position)
+{
+	return ClusterPlaceByRows(_corner.instance_row, _position);
+}
+
+/// Where that vertex of an instance that moves was in the last frame, from the same origin.
+vec3 ClusterPreviousPlace(ClusterCorner _corner, vec3 _position)
+{
+	return ClusterPlaceByRows(_corner.about.w - 3u, _position);
+}
+
+/// Value @p _index of its material, for a draw whose instances bring their own.
+vec4 ClusterMaterialValue(ClusterCorner _corner, uint _index)
+{
+	return uintBitsToFloat(s_cluster_instances[_corner.about.w + _index]);
 }
 
 #endif // CLUSTER_VERTEX_SH_HEADER_GUARD

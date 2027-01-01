@@ -2602,6 +2602,8 @@ void test_vertex_stage_outputs()
               contains(read.vertex_shader, "INSTANCED INSTANCE_MATERIAL\n"),
           "its pixels read the object's transform from varyings its own vertex shader writes, which has the instanced material "
           "variants so instances keep sharing the draw");
+    check(contains(read.vertex_shader, "\nclustered ") && contains(read.vertex_shader, "\nclustered_material "),
+          "and those that draw clusters, as it moves no vertex");
 
     auto transform = make_graph_with_output();
     auto& to_object = add_node(transform, "local", "transform");
@@ -2923,14 +2925,17 @@ constexpr size_t POST_PROCESS_VARIANT_COUNT = 1;
 /// A vertex stage's shader: the G-buffer variants (the foliage pair among them), the velocity ones (with a morphed
 /// model's three and a plant's pair) and the position-only ones.
 constexpr size_t VERTEX_VARIANT_COUNT = 30;
+/// Those that draw clusters, of a graph without a World Position Offset.
+constexpr size_t CLUSTER_VERTEX_VARIANT_COUNT = 2;
 
 /// A variant WebGL 2 leaves without code: a vertex shader's that reads the skinning palettes or a foliage store from
-/// storage buffers, which need OpenGL ES 3.1, and its *_textures twin draws there instead (compile_eshader_variants);
-/// the pixels' "foliage" variant reads no buffer and keeps its code.
+/// storage buffers, which need OpenGL ES 3.1, and its *_textures twin draws there instead (compile_eshader_variants), or
+/// one that reads clusters, which need compute shaders besides; the pixels' "foliage" variant reads no buffer and keeps its code.
 auto is_storage_buffer_variant(const std::string& name, bool is_vertex) -> bool
 {
     const bool is_skinned_buffer = is_vertex &&
-                                   (name.find("skinned") != std::string::npos || name.find("foliage") != std::string::npos) &&
+                                   (name.find("skinned") != std::string::npos || name.find("foliage") != std::string::npos ||
+                                    name.find("clustered") != std::string::npos) &&
                                    !name.ends_with("_textures");
     // The GI variants of the translucency pass read the radiance cache's buffers: never drawn where the GI does not run.
     const bool is_gi = name == "gi" || name == "oit_gi" || name == "gi_reflect" || name == "oit_gi_reflect";
@@ -2995,7 +3000,8 @@ public:
         add_text(name, "fs_" + file_name, result.shader, variant_count, renderers);
         if(!result.vertex_shader.empty())
         {
-            add_text(name + "'s vertex shader", "vs_" + file_name, result.vertex_shader, VERTEX_VARIANT_COUNT, renderers, true);
+            const size_t vertex_variants = VERTEX_VARIANT_COUNT + (result.uses_world_position_offset ? 0 : CLUSTER_VERTEX_VARIANT_COUNT);
+            add_text(name + "'s vertex shader", "vs_" + file_name, result.vertex_shader, vertex_variants, renderers, true);
         }
     }
 
@@ -3652,7 +3658,10 @@ void test_examples(asset_manager* am, const fs::path& output_folder)
             link(bumped_particle, "output", "normal", "bump");
             batch.add("particle_bumped_premultiplied", compile_material_graph(bumped_particle));
         }
-        batch.add("vertex_attributes", compile_material_graph(make_vertex_attribute_graph()));
+        auto vertex_attributes = make_vertex_attribute_graph();
+        batch.add("vertex_attributes", compile_material_graph(vertex_attributes));
+        link(vertex_attributes, "output", "world_position_offset", "");
+        batch.add("vertex_attributes_unmoved", compile_material_graph(vertex_attributes));
         standard_surface painted;
         painted.multiply_vertex_color = true;
         batch.add("standard_vertex_color", compile_material_graph(make_standard_material_graph(painted)));
@@ -3851,6 +3860,7 @@ void test_world_position_offset()
               contains(result.vertex_shader, "#include \"material_graph/vs_material_graph.sh\"") &&
               contains(result.vertex_shader, "velocity_skinned_baked_instanced_textures"),
           "its vertex shader computes the offset, with the G-buffer and velocity variants");
+    check(!contains(result.vertex_shader, "\nclustered"), "but none for clusters, whose bounds a moved vertex may leave");
     check(contains(result.vertex_shader, "velocity_morph ") && contains(result.vertex_shader, "velocity_skinned_morph ") &&
               contains(result.vertex_shader, "velocity_skinned_morph_textures") && contains(result.vertex_shader, "vec3 a_texcoord7"),
           "a morphed model's velocity variants read last frame's deformed positions");

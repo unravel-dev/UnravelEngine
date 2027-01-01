@@ -29,7 +29,7 @@ void batch_group_t<Key>::reset()
     camera_distance = 0.0f;
     is_split_batch = false;
     has_material_overrides = false;
-    first_draw = 0;
+    draw = 0;
 }
 
 template<typename Key>
@@ -245,7 +245,7 @@ auto batch_collector_t<Key>::get_content_hash() const -> size_t
             uint32_t lod_bits = 0;
             std::memcpy(&lod_bits, &instance.lod_params.x, sizeof(lod_bits));
             hash = mix_hash(hash ^ reinterpret_cast<size_t>(instance.world_transform_ptr));
-            hash = mix_hash(hash ^ lod_bits);
+            hash = mix_hash(hash ^ (uint64_t(instance.submesh_index) << 32u | lod_bits));
         }
     }
     return hash;

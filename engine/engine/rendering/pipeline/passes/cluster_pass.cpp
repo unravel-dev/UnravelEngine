@@ -24,10 +24,8 @@ namespace
 {
 
 /// Of fs_cluster.eshader.
-constexpr uint8_t cluster_debug_counters_stage = 0;
-constexpr uint8_t cluster_debug_triangles_stage = 1;
-constexpr uint8_t cluster_debug_drawn_stage = 2;
-constexpr uint8_t cluster_debug_records_stage = 3;
+constexpr uint8_t cluster_debug_shown_stage = 0;
+constexpr uint8_t cluster_debug_records_stage = 1;
 
 } // namespace
 
@@ -53,7 +51,6 @@ void cluster_pass::set_debug_view_wanted(bool is_wanted)
         return;
     }
     is_debug_view_wanted_ = is_wanted;
-    writer_.set_writes_triangles(is_wanted);
     programs_.debug_draw.reset();
     programs_.debug.reset();
     if(is_wanted)
@@ -95,16 +92,14 @@ auto cluster_pass::takes(const drawn_model& drawn, const model_draw& draw, uint3
 
 auto cluster_pass::add(const drawn_model& drawn, const model_draw& draw, const batch_instance& instance) -> bool
 {
-    // The clusters are those of every level of detail, so one batch takes the model whichever it asks for.
-    model_draw full = draw;
-    full.lod_index = 0;
-    const auto key = full.get_key();
-    auto* batch = phases_[phase_count_ - 1]->batches.find_or_add_batch(key,
-                                                                       batch_collector::get_key_hash(key),
-                                                                       [&]()
-                                                                       {
-                                                                           return drawn.make_batch_key(full);
-                                                                       });
+    const auto key = draw.get_cluster_key();
+    auto& batches = phases_[phase_count_ - 1]->batches[instance.prev_world_transform_ptr != nullptr];
+    auto* batch = batches.find_or_add_batch(key,
+                                            batch_collector::get_key_hash(key),
+                                            [&]()
+                                            {
+                                                return drawn.make_batch_key(draw, key);
+                                            });
     if(batch != nullptr)
     {
         batch->add_instance(instance);
@@ -114,47 +109,35 @@ auto cluster_pass::add(const drawn_model& drawn, const model_draw& draw, const b
 
 auto cluster_pass::list_draws(phase_draws& phase) const -> bool
 {
-    // Opaque geometry needs no distance sorting.
-    phase.batches.prepare_batches({});
-    for(auto* batch : phase.batches.get_prepared_batches())
+    for(auto& batches : phase.batches)
     {
-        // The velocity pass draws those that move alone.
-        std::partition(batch->instances.begin(),
-                       batch->instances.end(),
-                       [](const batch_instance& instance)
-                       {
-                           return instance.prev_world_transform_ptr != nullptr;
-                       });
+        // Opaque geometry needs no distance sorting.
+        batches.prepare_batches({});
     }
     phase.list.fill(view_,
                     cluster_draw_buffers::get_room(view_),
                     [&]()
                     {
-                        for(auto* batch : phase.batches.get_prepared_batches())
+                        for(const auto& batches : phase.batches)
                         {
-                            const cull_type cull = get_drawn_cull(batch->key.material_ptr->get_cull_type(), batch->key.is_mirrored);
-                            phase.list.add_batch(*store_, *batch, cull);
+                            for(auto* batch : batches.get_prepared_batches())
+                            {
+                                const cull_type cull = get_drawn_cull(batch->key.material_ptr->get_cull_type(), batch->key.is_mirrored);
+                                phase.list.add_batch(*store_, *batch, cull);
+                            }
                         }
                     });
-    return !phase.list.get_draws().empty();
+    return phase.list.get_draw_count() > 0;
 }
 
-void cluster_pass::dispatch_phase(const occlusion_input& occlusion, bool may_read_data)
+void cluster_pass::dispatch_phase(const occlusion_input& occlusion)
 {
     APP_SCOPE_PERF("Rendering/Clusters");
     phase_draws& phase = *phases_[phase_count_ - 1];
-    if(!list_draws(phase))
+    if(list_draws(phase))
     {
-        return;
+        phase.buffers = &writer_.dispatch(phase.view, phase.list, *store_, phase_count_ - 1, occlusion);
     }
-    const auto& batches = phase.batches.get_prepared_batches();
-    const bool reads_data = may_read_data && std::all_of(batches.begin(),
-                                                         batches.end(),
-                                                         [](const auto* batch)
-                                                         {
-                                                             return can_read_cluster_data(*batch->key.mesh_ptr, batch->key.material_ptr.get());
-                                                         });
-    phase.buffers = &writer_.dispatch(phase.view, phase.list, *store_, phase_count_ - 1, occlusion, false, reads_data);
 }
 
 auto cluster_pass::has_draws() const -> bool
@@ -180,7 +163,10 @@ void cluster_pass::end_run()
 {
     for(size_t i = 0; i < phase_count_; ++i)
     {
-        phases_[i]->batches.clear();
+        for(auto& batches : phases_[i]->batches)
+        {
+            batches.clear();
+        }
         phases_[i]->list.clear();
         phases_[i]->buffers = nullptr;
     }
@@ -188,14 +174,9 @@ void cluster_pass::end_run()
     store_ = nullptr;
 }
 
-void cluster_pass::submit(bgfx::ViewId view,
-                          bgfx::ViewId revealed_view,
-                          bgfx::ProgramHandle program,
-                          size_t phase,
-                          const batch_group& batch,
-                          uint32_t count) const
+void cluster_pass::submit(bgfx::ViewId view, bgfx::ViewId revealed_view, bgfx::ProgramHandle program, size_t phase, const batch_group& batch) const
 {
-    writer_.submit(view, revealed_view, program, *batch.key.mesh_ptr, *store_, *phases_[phase]->buffers, batch.first_draw, count);
+    writer_.submit(view, revealed_view, program, *batch.key.mesh_ptr, *store_, *phases_[phase]->buffers, batch.draw);
 }
 
 auto cluster_pass::count_run() -> const cluster_stats&
@@ -203,7 +184,7 @@ auto cluster_pass::count_run() -> const cluster_stats&
     stats_ = {};
     for(size_t i = 0; i < phase_count_; ++i)
     {
-        stats_.submeshes += uint32_t(phases_[i]->list.get_draws().size());
+        stats_.submeshes += uint32_t(phases_[i]->list.get_instances().size());
         stats_.candidate_clusters += phases_[i]->list.get_cluster_count();
     }
     stats_.opening_meshes = store_->get_opening_meshes();
@@ -221,39 +202,18 @@ void cluster_pass::add_counts(gpu_frame_counts& counts, bgfx::ViewId view) const
     }
 }
 
-void cluster_pass::draw_debug_batch(bgfx::ViewId view, const phase_draws& phase, const batch_group& batch, uint32_t pass_draw, debug_view shows) const
+void cluster_pass::draw_debug_batch(bgfx::ViewId view, const phase_draws& phase, const batch_group& batch, debug_view shows) const
 {
-    const auto count = uint32_t(batch.instances.size());
-    const uint32_t first_draw = pass_draw + batch.first_draw;
-    if(count == 0 || !bgfx::isValid(phase.buffers->triangles.handle))
+    if(batch.instances.empty())
     {
         return;
     }
-    bgfx::InstanceDataBuffer instances;
-    bgfx::allocInstanceDataBuffer(&instances, count, uint16_t(instance_vertex_data::packed_size()));
-    if(instances.num < count)
-    {
-        return;
-    }
-    // Every instance carries its draw, which the pixels find their triangles by, and in the matrix's constant last row its
-    // model's slot, which tells the places of a mesh apart whatever else the view shows.
-    auto* data = reinterpret_cast<instance_vertex_data*>(instances.data);
-    uint32_t draw = first_draw;
-    for(const batch_instance& instance : batch.instances)
-    {
-        *data = instance_vertex_data(*instance.world_transform_ptr, float(draw++));
-        data->world_matrix[0][3] = float(instance.model_slot);
-        ++data;
-    }
-    bgfx::setInstanceDataBuffer(&instances);
-    bgfx::setBuffer(cluster_debug_counters_stage, phase.buffers->counters, bgfx::Access::Read);
-    bgfx::setBuffer(cluster_debug_triangles_stage, phase.buffers->triangles.handle, bgfx::Access::Read);
-    bgfx::setBuffer(cluster_debug_drawn_stage, phase.buffers->drawn, bgfx::Access::Read);
+    bgfx::setBuffer(cluster_debug_shown_stage, phase.buffers->drawn, bgfx::Access::Read);
     store_->bind(cluster_array::clusters, cluster_debug_records_stage);
     gfx::set_uniform(programs_.u_cluster_debug, math::vec4(float(shows), 0.0f, 0.0f, 0.0f));
     bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | gfx::depth_test_nearer |
                    batch.key.material_ptr->get_cull_state(batch.key.is_mirrored));
-    writer_.submit(view, UINT16_MAX, programs_.debug_draw->native_handle(), *batch.key.mesh_ptr, *store_, *phase.buffers, first_draw, count);
+    writer_.submit(view, view, programs_.debug_draw->native_handle(), *batch.key.mesh_ptr, *store_, *phase.buffers, batch.draw);
 }
 
 auto cluster_pass::draw_debug(gfx::render_view& rview,
@@ -283,12 +243,11 @@ auto cluster_pass::draw_debug(gfx::render_view& rview,
     for(size_t i = 0; i < phase_count_; ++i)
     {
         const phase_draws& phase = *phases_[i];
-        for(const auto* batch : phase.batches.get_prepared_batches())
+        for(const auto& batches : phase.batches)
         {
-            draw_debug_batch(draw_pass.id, phase, *batch, 0, view);
-            if(phase.buffers->has_second_pass)
+            for(const auto* batch : batches.get_prepared_batches())
             {
-                draw_debug_batch(draw_pass.id, phase, *batch, phase.buffers->draw_count, view);
+                draw_debug_batch(draw_pass.id, phase, *batch, view);
             }
         }
     }

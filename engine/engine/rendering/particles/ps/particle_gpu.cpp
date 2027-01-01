@@ -1351,7 +1351,7 @@ void particle_gpu::submit_draw(const draw_params& params)
         bgfx::submit(params.view, params.program);
         return;
     }
-    gfx::submit_indirect(params.view, params.program, draw_args_, params.batch, 1);
+    gfx::submit_indirect(params.view, params.program, draw_args_, params.batch);
 }
 
 } // namespace ps_soa

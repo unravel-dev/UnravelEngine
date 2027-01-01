@@ -42,6 +42,14 @@ struct batch_instance
     /// Instances drawn from clusters only: the slot of the model's record (model_render_records), which stays the model's
     /// own while it lives. The cluster views color by it.
     uint32_t model_slot = 0;
+    /// Those too: the submesh, as their batches hold any submesh of their mesh.
+    uint32_t submesh_index = 0;
+
+    /// What it is drawn with in a batch of @p batch_material.
+    auto get_material(const material& batch_material) const -> const material&
+    {
+        return material_override != nullptr ? *material_override : batch_material;
+    }
 
     /**
      * @brief Default constructor

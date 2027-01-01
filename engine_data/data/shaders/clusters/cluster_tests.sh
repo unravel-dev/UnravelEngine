@@ -2,7 +2,7 @@
 #define CLUSTER_TESTS_SH_HEADER_GUARD
 
 /*
- * What the tests of whole chunks (cluster_chunks.sh) and those of their clusters (cluster_cull.sh) share: how a draw places its
+ * What the tests of whole chunks (cluster_chunks.sh) and those of their clusters (cluster_cull.sh) share: how an instance places its
  * mesh in the view, and what the view sees.
  */
 
@@ -24,14 +24,14 @@ BUFFER_RW(s_cluster_counters, uint, 3);
 BUFFER_RW(s_cluster_hidden, uint, 6);
 
 /// Leaves the clusters of @p _mask, of the chunk from @p _firstCluster on, to the second pass.
-void put_aside(uvec2 _mask, uint _draw, uint _firstCluster)
+void put_aside(uvec2 _mask, uint _instance, uint _firstCluster)
 {
 	uint place;
 	atomicFetchAndAdd(s_cluster_counters[CLUSTER_COUNTER_HIDDEN], 1u, place);
 	uint word = place * uint(CLUSTER_HIDDEN_WORDS);
 	s_cluster_hidden[word] = _mask.x;
 	s_cluster_hidden[word + 1u] = _mask.y;
-	s_cluster_hidden[word + uint(CLUSTER_HIDDEN_MASK_WORDS)] = _draw;
+	s_cluster_hidden[word + uint(CLUSTER_HIDDEN_MASK_WORDS)] = _instance;
 	s_cluster_hidden[word + uint(CLUSTER_HIDDEN_MASK_WORDS) + 1u] = _firstCluster;
 }
 #endif
@@ -46,9 +46,9 @@ struct ClusterPlacement
 	float scale;
 };
 
-ClusterPlacement get_placement(uint _draw)
+ClusterPlacement get_placement(uint _instance)
 {
-	uint row = _draw * uint(CLUSTER_INSTANCE_ROWS);
+	uint row = _instance * uint(CLUSTER_INSTANCE_ROWS);
 	ClusterPlacement placement;
 	placement.row0 = uintBitsToFloat(s_cluster_instances[row]);
 	placement.row1 = uintBitsToFloat(s_cluster_instances[row + 1u]);

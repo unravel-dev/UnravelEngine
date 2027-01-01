@@ -114,7 +114,7 @@ class ENGINE_EXPORT cluster_triangle_test
 public:
     /**
      * @param world The matrix to offsets from the view origin.
-     * @param culled_winding cluster_instance::culled_winding.
+     * @param culled_winding get_culled_winding() of its draw.
      */
     cluster_triangle_test(const cluster_raster& raster,
                           const math::mat4& world,
@@ -143,7 +143,7 @@ private:
     float slack_ = 0.0f;
 };
 
-/// cluster_instance::culled_winding of a draw whose state culls @p cull.
+/// The sign of the winding on the target, positive for counter-clockwise, that a draw whose state culls @p cull leaves out; 0 for none.
 auto get_culled_winding(cull_type cull) -> float;
 
 /**

@@ -80,8 +80,8 @@ struct model_draw_material
     bool splits_mirrored{false};
     /// The translucency pass draws the surface, not the G-buffer (graph_material::is_forward).
     bool is_forward{false};
-    /// The material moves the vertices (graph_material::uses_world_position_offset).
-    bool moves_vertices{false};
+    /// Draws of clusters can take the materials of the surface and of its shadow (can_draw_clusters).
+    bool takes_clusters{false};
 };
 
 /// What a pass needs to know of a model before it draws any of it.
@@ -124,6 +124,22 @@ struct model_draw
     auto get_shadow_key() const -> shadow_batch_key_view
     {
         return {shape, lod_index, submesh_index, get_drawn_cull(material->shadow_cull, is_mirrored), material->masked_graph};
+    }
+
+    /// The same for draws of clusters: one takes every submesh of the mesh, and the clusters are those of every level of detail.
+    auto get_cluster_key() const -> batch_key_view
+    {
+        auto key = get_key();
+        key.lod_index = 0;
+        key.submesh_index = 0;
+        return key;
+    }
+    auto get_cluster_shadow_key() const -> shadow_batch_key_view
+    {
+        auto key = get_shadow_key();
+        key.lod_index = 0;
+        key.submesh_index = 0;
+        return key;
     }
 };
 
@@ -402,11 +418,10 @@ public:
         }
     }
 
-    /// The key @p draw, one of its own, views (model_draw::get_key), with the references a new batch holds. Not valid when
-    /// what it names was reloaded without the submesh.
-    auto make_batch_key(const model_draw& draw) const -> batch_key;
-    /// The same for model_draw::get_shadow_key.
-    auto make_shadow_batch_key(const model_draw& draw) const -> shadow_batch_key;
+    /// @p key, one of the keys of @p draw, a draw of its own, with the references a new batch holds. Not valid when what the draw
+    /// names was reloaded without the submesh.
+    auto make_batch_key(const model_draw& draw, const batch_key_view& key) const -> batch_key;
+    auto make_shadow_batch_key(const model_draw& draw, const shadow_batch_key_view& key) const -> shadow_batch_key;
 
 private:
     friend class model_render_records;

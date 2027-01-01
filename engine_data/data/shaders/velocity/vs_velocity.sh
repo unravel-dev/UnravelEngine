@@ -7,7 +7,7 @@
  * brings common.sh and, for the skinned variants, skinning_palette.sh.
  */
 
-#if !(SKINNED || INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED || FOLIAGE)
+#if !(SKINNED || INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED || FOLIAGE || CLUSTERED)
 // Previous-frame counterpart of u_world (gfx::set_prev_world_transform).
 uniform mat4 u_prev_world[1];
 #endif
@@ -17,12 +17,15 @@ uniform mat4 u_prev_view_proj;
 
 void main()
 {
-#if CLUSTER_DATA
-    vec3 a_position = ClusterReadPosition(ClusterFindVertex(gl_VertexID, i_data0.w));
+#if CLUSTERED
+    ClusterCorner corner = ClusterFindCorner(gl_VertexID);
+    vec3 a_position = ClusterReadPosition(corner);
 #endif
     // The current pose MUST go through the same math as deferred_geom/vs_deferred_geom.sh's variant of this name: the
     // EQUAL depth test against the G-buffer's raster depends on identical position math.
-#if SKINNED
+#if CLUSTERED
+    // The instance's own rows place its vertices (below).
+#elif SKINNED
     // u_skin_rows.x is the first row of the current palette, u_skin_rows.y the first row of the previous one.
     mat4 model = skin_palette_matrix(u_skin_rows.x, a_indices, a_weight);
     mat4 prev_model = skin_palette_matrix(u_skin_rows.y, a_indices, a_weight);
@@ -53,12 +56,17 @@ void main()
 #endif
 
     // Both poses as offsets from this frame's view origin (view_origin.sh); u_prev_view_proj takes them so.
+#if CLUSTERED
+    vec4 wpos = vec4(ClusterPlace(corner, a_position), 1.0);
+    vec4 prev_wpos = vec4(ClusterPreviousPlace(corner, a_position), 1.0);
+#else
     vec4 wpos = vec4(mulWorldOffset(model, a_position), 1.0);
 #if MORPH
     // A morphed vertex was elsewhere last frame too: its previous deformed position.
     vec4 prev_wpos = vec4(mulWorldOffset(prev_model, a_texcoord7), 1.0);
 #else
     vec4 prev_wpos = vec4(mulWorldOffset(prev_model, a_position), 1.0);
+#endif
 #endif
 #if FOLIAGE
     // The wind's push of each frame at its time, as the G-buffer pushed this frame's.

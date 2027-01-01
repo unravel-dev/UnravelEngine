@@ -235,22 +235,28 @@ auto cluster_view::sees(const cluster_placed_box& box) const -> bool
 
 auto cluster_facing::make(const cluster_view& view, const math::mat4& world, cull_type cull) -> cluster_facing
 {
+    // The rows of the inverse, still to be divided by the determinant.
+    const math::vec3 row_x = math::cross(math::vec3(world[1]), math::vec3(world[2]));
+    const math::vec3 row_y = math::cross(math::vec3(world[2]), math::vec3(world[0]));
+    const math::vec3 row_z = math::cross(math::vec3(world[0]), math::vec3(world[1]));
+    const float determinant = math::dot(math::vec3(world[0]), row_x);
     // A matrix that flattens the mesh has no inverse: its triangles have no side.
-    const float determinant = math::get_linear_determinant(world);
     if(cull == cull_type::none || determinant == 0.0f)
     {
         return {};
     }
     // A mirrored draw culls the other winding to show the same side of the mesh.
     const bool shows_fronts = get_drawn_cull(cull, determinant < 0.0f) == cull_type::counter_clockwise;
-    return {glm::affineInverse(world) * view.viewpoint * (shows_fronts ? 1.0f : -1.0f)};
+    const math::vec3 from_origin = math::vec3(view.viewpoint) - math::vec3(world[3]) * view.viewpoint.w;
+    const math::vec3 viewpoint = math::vec3(math::dot(row_x, from_origin), math::dot(row_y, from_origin), math::dot(row_z, from_origin)) / determinant;
+    return {math::vec4(viewpoint, view.viewpoint.w) * (shows_fronts ? 1.0f : -1.0f)};
 }
 
 auto cluster_placement::make(const math::mat4& world, const math::vec3& origin) -> cluster_placement
 {
     cluster_placement placement;
     placement.world = world;
-    placement.world[3] = math::vec4(math::vec3(world[3]) - origin, 1.0f);
+    glm::set_position_relative(placement.world, origin);
     placement.scale = math::get_largest_stretch(world);
     return placement;
 }

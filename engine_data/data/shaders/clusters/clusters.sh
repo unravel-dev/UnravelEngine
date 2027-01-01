@@ -16,17 +16,31 @@
 #define CLUSTER_CHUNK_ROWS 3
 #define CLUSTER_INSTANCE_ROWS 9
 
-/// The words of a cluster picked, in the buffer of those drawn: the cluster, its draw, how many triangles of the draw lie before
-/// its own, and a bit for each of its triangles that is drawn, in CLUSTER_MASK_WORDS words.
-#define CLUSTER_DRAWN_WORDS 7
+/// The words of a cluster picked, in the buffer of those drawn: the cluster, its instance, how many triangles of the draw lie
+/// before its own, a bit for each of its triangles that is drawn, in CLUSTER_MASK_WORDS words, and what the vertex shader finds its
+/// vertices with: the word they start at, and the first vertex below the bits that each of them takes.
+#define CLUSTER_DRAWN_WORDS 9
 #define CLUSTER_DRAWN_MASK 3
 #define CLUSTER_MASK_WORDS 4
+#define CLUSTER_DRAWN_VERTICES 7
+#define CLUSTER_FIRST_VERTEX_BITS 26
 
-/// The words of a chunk that a view may draw something of: the draw, the first cluster and the clusters.
+/// An index of a draw is the place of a cluster among those drawn, above the bits of a place among its vertices.
+#define CLUSTER_CORNER_BITS 8
+
+/// cluster_instance::flags: the winding that is culled, whether the compute shaders may draw its small triangles, the words of a vertex
+/// of its mesh, and the low bits of its model's slot.
+#define CLUSTER_FLAG_CULLS_COUNTER_CLOCKWISE 1
+#define CLUSTER_FLAG_CULLS_CLOCKWISE 2
+#define CLUSTER_FLAG_MAY_FILL 4
+#define CLUSTER_VERTEX_WORDS_SHIFT 8
+#define CLUSTER_MODEL_SLOT_SHIFT 16
+
+/// The words of a chunk that a view may draw something of: the instance, the first cluster and the clusters.
 #define CLUSTER_LISTED_WORDS 3
 
 /// The words of a chunk with clusters that the first of two passes put aside: a bit for each of those, in
-/// CLUSTER_HIDDEN_MASK_WORDS words, the draw, and the first cluster. The view may draw them or not: the second pass decides.
+/// CLUSTER_HIDDEN_MASK_WORDS words, the instance, and the first cluster. The view may draw them or not: the second pass decides.
 #define CLUSTER_HIDDEN_WORDS 4
 #define CLUSTER_HIDDEN_MASK_WORDS 2
 
@@ -51,7 +65,7 @@ uniform vec4 u_cluster_pass[2];
 #define CLUSTER_COARSENING_STEPS 16
 
 /// The words of the counters, the first four in the order of GPU_COUNT_* (gpu_counts/gpu_counts.sh). The clusters drawn, their
-/// triangles, and those of them whose draws found no room in the index buffer, so nothing draws them.
+/// triangles, and those of them that found no room in the index buffer, so nothing draws them.
 #define CLUSTER_COUNTER_CLUSTERS 0
 #define CLUSTER_COUNTER_TRIANGLES 1
 #define CLUSTER_COUNTER_LOST 2
@@ -71,9 +85,8 @@ uniform vec4 u_cluster_pass[2];
 /// The triangles that cs_cluster_triangles.eshader drew itself: no draw has them.
 #define CLUSTER_COUNTER_FILLED 41
 /// A word a draw: its triangles, until cs_cluster_draw_args.eshader puts there where they start in the index buffer, counted in
-/// triangles, or CLUSTER_NO_ROOM. The draws of the first pass, then those of the second.
+/// triangles: beyond its end for a draw without room. The draws of the first pass, then those of the second.
 #define CLUSTER_COUNTER_DRAWS 42
-#define CLUSTER_NO_ROOM 4294967295u
 
 /// The indirect dispatches: of a group for each cluster that a pass picked, of the cull of the second pass and for what that
 /// picked; to pick the first again of the test of the ranges, of what chooses the error allowance, and for what was picked. Last, of
@@ -126,6 +139,13 @@ uint ClusterLevel(uint _counts)
 bool ClusterIsRevealedPass()
 {
 	return u_cluster_pass[0].x > 0.5;
+}
+
+/// The winding on the target that the instance with the flags @p _flags culls: 1 for triangles whose corners go counter-clockwise
+/// there, -1 for those whose corners go clockwise, 0 for none.
+float ClusterCulledWinding(uint _flags)
+{
+	return float(_flags & uint(CLUSTER_FLAG_CULLS_COUNTER_CLOCKWISE)) - float((_flags & uint(CLUSTER_FLAG_CULLS_CLOCKWISE)) >> 1u);
 }
 
 /// How many times larger than the view's the error allowance of step @p _step is: 1 for the first, the largest for the last.

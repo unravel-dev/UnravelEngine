@@ -97,13 +97,13 @@ void dispatch_indirect(bgfx::ViewId _id,
                        uint32_t _num = 1,
                        uint8_t _flags = BGFX_DISCARD_ALL);
 
-/// Indirect draws, skipped like @ref dispatch on a device without them. Where the device cannot take several in a call
-/// (device_caps::has_reliable_multi_draw) each is a draw of its own, and counts as one against the most a frame holds.
+/// Indirect draw @p _start of the buffer, skipped like @ref dispatch on a device without them. A call takes one: Intel's
+/// Vulkan driver on Linux prepares several ahead with a shader of its own, which reads arguments that compute wrote in the same
+/// frame at the wrong time, so draws go missing and the GPU can hang.
 void submit_indirect(bgfx::ViewId _id,
                      bgfx::ProgramHandle _program,
                      bgfx::IndirectBufferHandle _indirectHandle,
                      uint32_t _start = 0,
-                     uint32_t _num = 1,
                      uint32_t _depth = 0,
                      uint8_t _flags = BGFX_DISCARD_ALL);
 

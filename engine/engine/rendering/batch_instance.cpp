@@ -74,8 +74,7 @@ instance_material_vertex_data::instance_material_vertex_data(const batch_instanc
     : world_matrix(instance.world_transform_ptr ? *instance.world_transform_ptr : math::mat4(1.0f))
 {
     world_matrix[3][3] = instance.lod_params.x;
-    const auto& source = instance.material_override != nullptr ? *instance.material_override : batch_material;
-    source.write_instance_constants(constants);
+    instance.get_material(batch_material).write_instance_constants(constants);
 }
 
 namespace
@@ -101,8 +100,7 @@ skinned_instance_material_vertex_data::skinned_instance_material_vertex_data(con
                                                                              const material& batch_material)
     : palette(make_skinned_palette_data(instance))
 {
-    const auto& source = instance.material_override != nullptr ? *instance.material_override : batch_material;
-    source.write_instance_constants(constants);
+    instance.get_material(batch_material).write_instance_constants(constants);
 }
 
 static_assert(sizeof(baked_instance_vertex_data) == 64, "i_data0..3");

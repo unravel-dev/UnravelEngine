@@ -1193,7 +1193,7 @@ auto shadowmap_generator::take_map_views(uint8_t render_views, bool is_restored)
 
 auto shadowmap_generator::tests_occlusion(uint8_t view) const -> bool
 {
-    if(!resources_->get_casters().cluster_batches[view].has_batches() || !resources_->get_cluster_draws()->can_test_occlusion())
+    if(!resources_->get_casters().cluster_batches[view].has_batches() || !get_cluster_draws()->can_test_occlusion())
     {
         return false;
     }
@@ -1355,6 +1355,11 @@ auto shadowmap_generator::is_skinned_batching_enabled() const -> bool
 {
     return batch_collector::is_skinned_mesh_batching_enabled() &&
            pick_program(resources_->get_programs().casters_skinned_instanced).is_valid();
+}
+
+auto shadowmap_generator::get_cluster_draws() const -> shadow_cluster_draws*
+{
+    return pick_program(resources_->get_programs().casters_clustered).is_valid() ? resources_->get_cluster_draws() : nullptr;
 }
 
 auto shadowmap_generator::is_baked_animation_enabled() const -> bool
@@ -1522,7 +1527,6 @@ auto collect_model_casts(const drawn_model& drawn,
                 return;
             }
         }
-        // The clusters are those of every level of detail, so one batch takes the model whichever it asks for.
         const bool asks_clusters = cluster_draws != nullptr && takes_clusters(drawn, draw, lod_index);
         const bool is_clustered = asks_clusters && cluster_draws->takes(drawn, draw, lod_index);
         if(asks_clusters)
@@ -1533,9 +1537,8 @@ auto collect_model_casts(const drawn_model& drawn,
                 casters.asked.push_back(draw.shape);
             }
         }
-        model_draw taken = draw;
-        taken.lod_index = is_clustered ? 0 : draw.lod_index;
-        const auto key = taken.get_shadow_key();
+        instance.submesh_index = draw.submesh_index;
+        const auto key = is_clustered ? draw.get_cluster_shadow_key() : draw.get_shadow_key();
         const size_t key_hash = shadow_batch_collector::get_key_hash(key);
         auto& collectors = draw.is_skinned ? casters.skinned_batches : is_clustered ? casters.cluster_batches : casters.batches;
         for(uint8_t view = 0; view < test.view_count; ++view)
@@ -1548,7 +1551,7 @@ auto collect_model_casts(const drawn_model& drawn,
                                                              key_hash,
                                                              [&]()
                                                              {
-                                                                 return drawn.make_shadow_batch_key(taken);
+                                                                 return drawn.make_shadow_batch_key(draw, key);
                                                              });
             if(batch != nullptr)
             {
@@ -1592,7 +1595,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
     // different directions, so an object must be rendered to ALL faces where it is visible.
     const caster_test test = make_caster_test(cam);
     const uint64_t frame = gfx::get_render_frame();
-    const auto* cluster_draws = resources_->get_cluster_draws();
+    const auto* cluster_draws = get_cluster_draws();
 
     // Culled by compute_caster_facts (the view mask) and given their LODs there.
     for(size_t caster_index = 0; caster_index < models.size(); ++caster_index)
@@ -1727,14 +1730,14 @@ void shadowmap_generator::note_asked_clusters(caster_filter filter)
         const auto [asked, is_new] = asked_clusters_.try_emplace(shape, false);
         if(is_new)
         {
-            asked->second = !resources_->get_cluster_draws()->is_ready(shape);
+            asked->second = !get_cluster_draws()->is_ready(shape);
         }
     }
 }
 
 void shadowmap_generator::update_asked_clusters()
 {
-    auto* cluster_draws = resources_->get_cluster_draws();
+    auto* cluster_draws = get_cluster_draws();
     if(cluster_draws == nullptr)
     {
         return;
@@ -1760,7 +1763,7 @@ auto shadowmap_generator::compute_view_settings_key(uint8_t view) const -> uint6
     uint64_t key = mix_key(get_cached_maps_epoch(), current_shadow_map_size_);
     // What the clusters of a caster draw follows from the matrices below, but not whether it is drawn from them. A cascade tells
     // that by what is collected into it.
-    key = mix_key(key, resources_->get_cluster_draws() != nullptr ? 1u : 0u);
+    key = mix_key(key, get_cluster_draws() != nullptr ? 1u : 0u);
     if(!has_cascades())
     {
         key = mix_key(key, arrived_clusters_);
@@ -2017,20 +2020,19 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
         const caster_render_state render_state = get_caster_state(ii);
         if(collection.has_static_batches)
         {
-            submit_batched_shadow_geometry_cascade(casters.batches[ii], view_id, render_state, false, nullptr, nullptr, stats);
+            submit_batched_shadow_geometry_cascade(casters.batches[ii], view_id, render_state, false, stats);
         }
-        const auto* cluster_draws = resources_->get_cluster_draws();
+        const auto* cluster_draws = get_cluster_draws();
         if(cluster_draws != nullptr && casters.cluster_batches[ii].has_batches())
         {
             const cluster_view seen = make_cluster_view(ii);
             const auto* occlusion = views.occlusion[ii] ? &*views.occlusion[ii] : nullptr;
-            submit_batched_shadow_geometry_cascade(
-                casters.cluster_batches[ii], view_id, render_state, false, &seen, occlusion, stats);
+            submit_clustered_casters(casters.cluster_batches[ii], view_id, render_state, seen, occlusion, stats);
             drawn_cascades_[ii] = {{seen.raster.view_proj, seen.origin}, cluster_draws->get_listed_clusters()};
         }
         if(collection.has_skinned_batches)
         {
-            submit_batched_shadow_geometry_cascade(casters.skinned_batches[ii], view_id, render_state, true, nullptr, nullptr, stats);
+            submit_batched_shadow_geometry_cascade(casters.skinned_batches[ii], view_id, render_state, true, stats);
         }
         if(collection.has_runs)
         {
@@ -2158,21 +2160,16 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
                 }
             }
 
-            gpu_program* prog =
-                begin_graph_shadow_program(&mat, submit_params.skinned ? "skinned" : gfx::shader::DEFAULT_VARIANT);
-            if(prog == nullptr)
-            {
-                const auto& programs = resources_->get_programs();
-                prog = &pick_program(submit_params.skinned ? programs.casters_skinned : programs.casters);
-                prog->begin();
-            }
-
+            const auto& programs = resources_->get_programs();
+            gpu_program& prog = begin_caster_program(&mat,
+                                                     submit_params.skinned ? "skinned" : gfx::shader::DEFAULT_VARIANT,
+                                                     pick_program(submit_params.skinned ? programs.casters_skinned : programs.casters));
             set_caster_state(traits.cull, render_state);
             bgfx::submit(view_id,
-                         prog->native_handle(),
+                         prog.native_handle(),
                          0,
                          submit_params.preserve_state ? BGFX_DISCARD_NONE : BGFX_DISCARD_ALL);
-            prog->end();
+            prog.end();
         };
 
         // With skinned batching on, only the model's other submeshes are left: no palettes = no skinned submeshes.
@@ -2191,8 +2188,6 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
                                                                 bgfx::ViewId view_id,
                                                                 const caster_render_state& render_state,
                                                                 bool skinned,
-                                                                const cluster_view* clusters,
-                                                                const shadow_map_occlusion* occlusion,
                                                                 ::unravel::rendering::pipeline_stats* stats)
 {
     // Prepare batches for rendering
@@ -2209,28 +2204,10 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
     {
         return;
     }
-    const cluster_draw_buffers* cluster_buffers = nullptr;
-    const bgfx::ViewId revealed_view = occlusion != nullptr ? occlusion->revealed : UINT16_MAX;
-    if(clusters != nullptr)
-    {
-        gpu_program& data_program = pick_program(resources_->get_programs().casters_cluster_data);
-        cluster_buffers =
-            resources_->get_cluster_draws()->dispatch(view_id, *clusters, collector, occlusion, holds_clip_depth(), data_program);
-        if(cluster_buffers == nullptr)
-        {
-            collector.clear();
-            return;
-        }
-        resources_->get_cluster_draws()->submit_filled(
-            view_id, revealed_view, render_state.state, render_state.stencil, *cluster_buffers);
-    }
 
-    const bool from_data = cluster_buffers != nullptr && cluster_buffers->draws_from_data;
     const auto& programs = resources_->get_programs();
-    gpu_program& instanced_prog = pick_program(skinned     ? programs.casters_skinned_instanced
-                                               : from_data ? programs.casters_cluster_data
-                                                           : programs.casters_instanced);
-    const char* const graph_variant = skinned ? "skinned_instanced" : from_data ? "cluster_data" : "instanced";
+    gpu_program& instanced_prog = pick_program(skinned ? programs.casters_skinned_instanced : programs.casters_instanced);
+    const char* const graph_variant = skinned ? "skinned_instanced" : "instanced";
     const auto instance_data_size = static_cast<uint16_t>(skinned ? skinned_instance_vertex_data::packed_size()
                                                                   : instance_vertex_data::packed_size());
     auto* skinning_palettes = skinned ? &engine::context().get_cached<renderer>().get_skinning_palettes() : nullptr;
@@ -2260,19 +2237,14 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
             continue;
         }
 
-        gpu_program* prog = begin_graph_shadow_program(batch->key.masked_graph.get(), graph_variant);
-        if(prog == nullptr)
-        {
-            prog = &instanced_prog;
-            prog->begin();
-        }
+        gpu_program& prog = begin_caster_program(batch->key.masked_graph.get(), graph_variant, instanced_prog);
 
         // bgfx lowers num to what the frame's transient buffer still holds; draw only those.
         bgfx::InstanceDataBuffer instance_buffer;
         bgfx::allocInstanceDataBuffer(&instance_buffer, instance_count, instance_data_size);
         if (!instance_buffer.data || instance_buffer.num == 0)
         {
-            prog->end();
+            prog.end();
             continue;
         }
 
@@ -2297,26 +2269,13 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
             for(uint32_t i = 0; i < instance_buffer.num; ++i)
             {
                 buffer_data[i] = instance_vertex_data(batch->instances[i]);
-                if(from_data)
-                {
-                    number_cluster_draw(buffer_data[i], batch->first_draw + i);
-                }
             }
         }
 
         bgfx::setInstanceDataBuffer(&instance_buffer);
-        if(cluster_buffers != nullptr)
-        {
-            set_caster_state(batch->key.cull, render_state);
-            resources_->get_cluster_draws()->submit(
-                view_id, revealed_view, prog->native_handle(), *mesh_ptr, *cluster_buffers, batch->first_draw, instance_buffer.num);
-        }
-        else
-        {
-            mesh_ptr->bind_render_buffers_for_submesh(submesh, lod_index);
-            submit_shadow_instances(*prog, batch->key.cull, view_id, render_state);
-        }
-        prog->end();
+        mesh_ptr->bind_render_buffers_for_submesh(submesh, lod_index);
+        submit_shadow_instances(prog, batch->key.cull, view_id, render_state);
+        prog.end();
     }
 
     // Update statistics
@@ -2326,6 +2285,44 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
         stats->add_batch_stats(batch_stats);
     }
 
+    collector.clear();
+}
+
+void shadowmap_generator::submit_clustered_casters(shadow_batch_collector& collector,
+                                                   bgfx::ViewId view_id,
+                                                   const caster_render_state& render_state,
+                                                   const cluster_view& seen,
+                                                   const shadow_map_occlusion* occlusion,
+                                                   ::unravel::rendering::pipeline_stats* stats)
+{
+    collector.prepare_batches({});
+    shadow_cluster_draws& draws = *get_cluster_draws();
+    const cluster_draw_buffers* buffers = draws.dispatch(view_id, seen, collector, occlusion, holds_clip_depth());
+    if(buffers != nullptr)
+    {
+        const bgfx::ViewId revealed_view = occlusion != nullptr ? occlusion->revealed : UINT16_MAX;
+        draws.submit_filled(view_id, revealed_view, render_state.state, render_state.stencil, *buffers);
+        gpu_program& plain = pick_program(resources_->get_programs().casters_clustered);
+        for(const auto* batch : collector.get_prepared_batches())
+        {
+            if(batch->instances.empty())
+            {
+                continue;
+            }
+            gpu_program& prog = begin_caster_program(batch->key.masked_graph.get(), "clustered", plain);
+            set_caster_state(batch->key.cull, render_state);
+            draws.submit(view_id, revealed_view, prog.native_handle(), *batch->key.mesh_ptr, *buffers, batch->draw);
+            prog.end();
+            if(stats != nullptr)
+            {
+                stats->drawn_submeshes_for_shadows += uint32_t(batch->instances.size());
+            }
+        }
+        if(stats != nullptr)
+        {
+            stats->add_batch_stats(collector.get_stats());
+        }
+    }
     collector.clear();
 }
 
@@ -2372,13 +2369,9 @@ void shadowmap_generator::submit_shadow_runs(instanced_run_list& runs,
         {
             continue;
         }
-        gpu_program* prog = begin_graph_shadow_program(part.shadow_key.masked_graph.get(),
-                                                       part.is_baked ? "skinned_baked_instanced" : "instanced");
-        if(prog == nullptr)
-        {
-            prog = instanced_prog;
-            prog->begin();
-        }
+        gpu_program& prog = begin_caster_program(part.shadow_key.masked_graph.get(),
+                                                 part.is_baked ? "skinned_baked_instanced" : "instanced",
+                                                 *instanced_prog);
         const uint32_t instance_count = std::min(run.count, run.buffer->num - run.first);
         bgfx::setInstanceDataBuffer(run.buffer, run.first, instance_count);
         part.mesh_ptr->bind_render_buffers_for_submesh(submesh, 0);
@@ -2391,8 +2384,8 @@ void shadowmap_generator::submit_shadow_runs(instanced_run_list& runs,
             (part.is_baked ? stats->drawn_skinned_submeshes_for_shadows : stats->drawn_submeshes_for_shadows) +=
                 instance_count;
         }
-        submit_shadow_instances(*prog, get_drawn_cull(part.shadow_key.cull, run.is_mirrored), view_id, render_state);
-        prog->end();
+        submit_shadow_instances(prog, get_drawn_cull(part.shadow_key.cull, run.is_mirrored), view_id, render_state);
+        prog.end();
     }
     runs.clear();
 }
@@ -2428,6 +2421,16 @@ auto shadowmap_generator::get_graph_shadow_variant() const -> std::string
 {
     const bool is_vsm = get_packing() == pack_depth::vsm;
     return std::string("shadow") + (is_vsm ? "_vsm" : "") + (has_linear_depth() ? "_linear" : "");
+}
+
+auto shadowmap_generator::begin_caster_program(const material* mat, hpp::string_view vertex_variant, gpu_program& plain) -> gpu_program&
+{
+    if(auto* program = begin_graph_shadow_program(mat, vertex_variant))
+    {
+        return *program;
+    }
+    plain.begin();
+    return plain;
 }
 
 auto shadowmap_generator::begin_graph_shadow_program(const material* mat, hpp::string_view vertex_variant)

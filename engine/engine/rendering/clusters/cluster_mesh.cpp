@@ -546,7 +546,7 @@ auto build_cluster_mesh(mesh& source, bool is_parallel) -> cluster_mesh
 {
     const auto submesh_count = uint32_t(source.get_submeshes_count(0));
     cluster_mesh out;
-    if(source.get_system_vb() == nullptr || source.get_vertex_count() == 0)
+    if(source.get_system_vb() == nullptr || source.get_vertex_count() == 0 || source.get_vertex_count() > 1u << cluster_first_vertex_bits)
     {
         out.submeshes.resize(submesh_count);
         return out;

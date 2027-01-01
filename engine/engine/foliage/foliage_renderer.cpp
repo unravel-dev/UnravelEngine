@@ -573,15 +573,15 @@ void submit_foliage_draw(bgfx::ViewId view, bgfx::ProgramHandle program, const f
     }
     if(call->revealed_view == UINT16_MAX)
     {
-        gfx::submit_indirect(view, program, call->args, call->draw, 1, 0, BGFX_DISCARD_ALL);
+        gfx::submit_indirect(view, program, call->args, call->draw, 0, BGFX_DISCARD_ALL);
         return;
     }
     // The twin keeps this draw's bindings, state and uniform range (bgfx keeps them for the next submit until a discard
     // of its state), which are what costs to set up: only its instances and its argument differ. The uniforms set once
     // for the first draw's view (camera position, clip planes) hold in the twin's too: the views between set none.
-    gfx::submit_indirect(view, program, call->args, call->draw, 1, 0, BGFX_DISCARD_NONE);
+    gfx::submit_indirect(view, program, call->args, call->draw, 0, BGFX_DISCARD_NONE);
     bgfx::setInstanceDataBuffer(call->records, call->revealed_first, call->run.size);
-    gfx::submit_indirect(call->revealed_view, program, call->args, call->revealed_draw, 1, 0, BGFX_DISCARD_ALL);
+    gfx::submit_indirect(call->revealed_view, program, call->args, call->revealed_draw, 0, BGFX_DISCARD_ALL);
 }
 
 auto submit_foliage_gpu_draws(const foliage_view_draw& draw,

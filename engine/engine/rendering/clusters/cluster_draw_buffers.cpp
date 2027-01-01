@@ -22,6 +22,7 @@ constexpr float cluster_pixel_triangles = 1.05f;
 constexpr uint32_t cluster_least_shown = 8;
 /// The most triangles a phase has room for: 96 MB of indices.
 constexpr uint32_t cluster_most_triangles = 1u << 23u;
+static_assert(cluster_most_triangles / cluster_least_shown < 1u << (32u - cluster_corner_bits), "An index tells the clusters drawn apart.");
 /// The least entries the buffers are made for.
 constexpr uint32_t cluster_least_entries = 256;
 constexpr uint32_t cluster_least_triangles = 1u << 16u;
@@ -51,7 +52,6 @@ cluster_draw_buffers::~cluster_draw_buffers()
     gpu_resource::destroy_handle(listed);
     gpu_resource::destroy_handle(hidden);
     gpu_resource::destroy_handle(indices);
-    triangles.release();
     filled.release();
     gpu_resource::destroy_handle(args);
     gpu_resource::destroy_handle(dispatch_args);
@@ -67,15 +67,6 @@ auto cluster_draw_buffers::get_room(const cluster_view& view) -> cluster_room
     return {triangles / cluster_least_shown, triangles};
 }
 
-void cluster_draw_buffers::reserve_triangles()
-{
-    triangles.last_used_frame = last_used_frame;
-    gpu_resource::reserve_buffer(triangles.handle,
-                                 triangles.capacity,
-                                 {triangle_capacity, cluster_least_triangles, triangle_capacity},
-                                 &make_counted_uint_buffer);
-}
-
 auto cluster_draw_buffers::reserve_filled(const cluster_raster& raster) -> uint32_t
 {
     const auto pixels = uint32_t(raster.size.x) * uint32_t(raster.size.y);
@@ -88,7 +79,7 @@ auto cluster_draw_buffers::reserve_filled(const cluster_raster& raster) -> uint3
 void cluster_draw_buffers::reserve(const cluster_draw_list& list, const occlusion_input& occlusion)
 {
     using gpu_resource::reserve_buffer;
-    draw_count = uint32_t(list.get_draws().size());
+    draw_count = list.get_draw_count();
     has_second_pass = occlusion.pyramid != nullptr && occlusion.has_second_pass;
     is_filled = false;
     const cluster_room& room = list.get_room();

@@ -2,8 +2,8 @@
 default
 skinned                   SKINNED
 instanced                 INSTANCED
-// cluster_data: as deferred_geom/vs_deferred_geom.eshader's.
-cluster_data              INSTANCED CLUSTER_DATA
+// clustered: as deferred_geom/vs_deferred_geom.eshader's.
+clustered                 CLUSTERED
 skinned_instanced         SKINNED_INSTANCED
 skinned_baked_instanced   SKINNED_BAKED_INSTANCED
 // *morph: a morphed model (morph_deformer.h), last frame's deformed position read as a_texcoord7 from stream 2.
@@ -21,7 +21,7 @@ foliage                            FOLIAGE
 foliage_textures                   FOLIAGE SHADER_BUFFER_TEXTURES
 
 [inputs]
-#if !CLUSTER_DATA
+#if !CLUSTERED
 vec3 a_position
 #endif
 #if MORPH
@@ -59,7 +59,7 @@ vec4 v_prev_static_pos
 #if FOLIAGE
 #include "../foliage/foliage_instance.sh"
 #endif
-#if CLUSTER_DATA
+#if CLUSTERED
 #include "../clusters/cluster_vertex.sh"
 #endif
 #include "vs_velocity.sh"

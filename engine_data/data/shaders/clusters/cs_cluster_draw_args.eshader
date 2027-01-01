@@ -1,8 +1,3 @@
-[variants]
-default
-// data: draws that read their triangles from the data of the clusters (cluster_vertex.sh), without an index buffer.
-data                      CLUSTER_DATA
-
 [code]
 /*
  * The indirect draws of what a pass picked (cluster_draw_writer), a thread each: every draw gets a range of the index buffer for
@@ -12,10 +7,8 @@ data                      CLUSTER_DATA
 #include "../bgfx_compute.sh"
 #include "clusters.sh"
 
-/// cluster_instance, CLUSTER_INSTANCE_ROWS rows a draw.
-BUFFER_RO(s_cluster_instances, uvec4, 0);
-BUFFER_RW(s_cluster_counters, uint, 1);
-BUFFER_WO(s_cluster_draw_args, uvec4, 2);
+BUFFER_RW(s_cluster_counters, uint, 0);
+BUFFER_WO(s_cluster_draw_args, uvec4, 1);
 
 NUM_THREADS(64, 1, 1)
 void main()
@@ -30,21 +23,17 @@ void main()
 	uint triangles = s_cluster_counters[counter];
 	uint first_triangle;
 	atomicFetchAndAdd(s_cluster_counters[CLUSTER_COUNTER_TRIANGLES], triangles, first_triangle);
-	bool has_room = first_triangle + triangles <= uint(u_cluster_pass[1].x);
-	s_cluster_counters[counter] = has_room ? first_triangle : CLUSTER_NO_ROOM;
-	if(!has_room)
+	s_cluster_counters[counter] = first_triangle;
+	// A draw holds many instances, so the one that reaches beyond the buffer keeps the triangles that have room.
+	uint room = uint(u_cluster_pass[1].x);
+	uint start = min(first_triangle, room);
+	uint drawn = min(triangles, room - start);
+	if(drawn < triangles)
 	{
-		atomicAdd(s_cluster_counters[CLUSTER_COUNTER_LOST], triangles);
+		atomicAdd(s_cluster_counters[CLUSTER_COUNTER_LOST], triangles - drawn);
 	}
-	uint first_instance = s_cluster_instances[draw * uint(CLUSTER_INSTANCE_ROWS) + 3u].y;
-	uint indices = has_room ? triangles * 3u : 0u;
-	uint first_index = has_room ? first_triangle * 3u : 0u;
-#if CLUSTER_DATA
-	drawIndirect(s_cluster_draw_args, place, indices, 1u, first_index, first_instance);
-#else
 	// drawIndexedIndirect's layout (bgfx_compute.sh) without its argument base: a buffer that compute shaders write is one
 	// of its own, so the first index is absolute.
-	s_cluster_draw_args[place * 2u] = uvec4(indices, 1u, first_index, 0u);
-	s_cluster_draw_args[place * 2u + 1u] = uvec4(first_instance, 0u, 0u, 0u);
-#endif
+	s_cluster_draw_args[place * 2u] = uvec4(drawn * 3u, 1u, start * 3u, 0u);
+	s_cluster_draw_args[place * 2u + 1u] = uvec4(0u, 0u, 0u, 0u);
 }

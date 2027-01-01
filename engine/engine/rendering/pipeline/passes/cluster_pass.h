@@ -11,6 +11,7 @@
 
 #include <bgfx/bgfx.h>
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -29,10 +30,10 @@ struct culling_view;
  * @brief Draws the large rigid meshes of a camera's G-buffer from clusters (cluster_mesh), which the graphics card culls and
  *        picks the level of detail of one by one, in place of one level of detail a mesh.
  *
- * The CPU batches the draws as it does others and lists the ranges of clusters the view may see. Compute shaders pick the
- * clusters and write their triangles into an index buffer, in terms of the vertices of the mesh's own vertex buffer. So each
- * batch is drawn with the instanced programs and the instance data of any other batch, through indirect draws, one an
- * instance; the velocity pass draws the same.
+ * The CPU gathers what shares a mesh and a material in one batch, whichever submeshes of it in whichever places, and lists the
+ * ranges of clusters the view may see. Compute shaders pick the clusters and write their triangles into an index buffer. Each batch
+ * is one indirect draw, whose vertex shader finds the instance and the vertex by the index (clusters/cluster_vertex.sh); the
+ * velocity pass draws those that move again.
  *
  * Clusters hidden behind what the camera saw last frame are put aside, tested again once the phase is drawn, and drawn after it
  * where nothing hides them any more.
@@ -87,15 +88,8 @@ public:
     /// Adds a draw that it takes to the phase. False when the mesh was reloaded without the submesh.
     auto add(const drawn_model& drawn, const model_draw& draw, const batch_instance& instance) -> bool;
     /// Dispatches what picks the phase's clusters, without what @p occlusion hides when can_test_occlusion(), and writes their
-    /// draws. With @p may_read_data they read the clusters' data if the phase's meshes and materials can: that is wanted
-    /// (cluster_store::draws_from_data) and the programs that do are ready.
-    void dispatch_phase(const occlusion_input& occlusion, bool may_read_data);
-    /// Whether the draws of phase @p phase read the clusters' data: they take the programs that do, and instances that carry their
-    /// draw (number_cluster_draw).
-    auto draws_from_data(size_t phase) const -> bool
-    {
-        return phases_[phase]->buffers != nullptr && phases_[phase]->buffers->draws_from_data;
-    }
+    /// draws.
+    void dispatch_phase(const occlusion_input& occlusion);
     /// Whether the phases of the run so far draw anything from clusters.
     auto has_draws() const -> bool;
     /// Dispatches the second pass of the phase, against @p pyramid (cluster_draw_writer::dispatch_revealed).
@@ -108,21 +102,16 @@ public:
     {
         return phase_count_;
     }
-    /// The batches of a phase, prepared, after its dispatch_phase(): the instances that move come first in each. None when the
-    /// phase drew nothing.
-    auto get_batches(size_t phase) const -> const batch_collector&
+    /// The batches of a phase, prepared, after its dispatch_phase(): those of what @p moves, which the velocity pass draws too, or of
+    /// what stands still. None when the phase drew nothing.
+    auto get_batches(size_t phase, bool moves) const -> const batch_collector&
     {
-        return phases_[phase]->batches;
+        return phases_[phase]->batches[moves];
     }
 
-    /// Submits the draws of the first @p count instances of @p batch of phase @p phase, with the state and the buffer of those
-    /// instances set; those of its second pass, if it has one, into @p revealed_view.
-    void submit(bgfx::ViewId view,
-                bgfx::ViewId revealed_view,
-                bgfx::ProgramHandle program,
-                size_t phase,
-                const batch_group& batch,
-                uint32_t count) const;
+    /// Submits the draw of @p batch of phase @p phase, with the state set; that of its second pass, if it has one, into
+    /// @p revealed_view.
+    void submit(bgfx::ViewId view, bgfx::ViewId revealed_view, bgfx::ProgramHandle program, size_t phase, const batch_group& batch) const;
 
     /// What this run lets the graphics card draw, after its last phase.
     auto count_run() -> const cluster_stats&;
@@ -133,7 +122,7 @@ public:
     /// @return What the view has to say about it, empty when that is nothing.
     auto draw_debug(gfx::render_view& rview, const camera& cam, const usize32_t& size, const gfx::frame_buffer::ptr& output, debug_view view)
         -> std::string;
-    /// Whether the runs keep what draw_debug() needs, which costs them time and memory.
+    /// Whether draw_debug() is going to be called, which needs programs of its own.
     void set_debug_view_wanted(bool is_wanted);
 
 private:
@@ -152,7 +141,8 @@ private:
     struct phase_draws
     {
         bgfx::ViewId view = 0;
-        batch_collector batches;
+        /// Those of what stands still, then those of what moves.
+        std::array<batch_collector, 2> batches;
         cluster_draw_list list;
         /// What the graphics card writes, in the store of the run; null when the phase draws nothing.
         const cluster_draw_buffers* buffers = nullptr;
@@ -160,9 +150,8 @@ private:
 
     /// Lists the draws of the phase's batches. False when there are none.
     auto list_draws(phase_draws& phase) const -> bool;
-    /// Draws @p batch into @p view in the colors of @p shows, by the draws that begin at @p pass_draw: 0 for those of the first
-    /// pass, the count of a pass for those of the second.
-    void draw_debug_batch(bgfx::ViewId view, const phase_draws& phase, const batch_group& batch, uint32_t pass_draw, debug_view shows) const;
+    /// Draws @p batch into @p view in the colors of @p shows.
+    void draw_debug_batch(bgfx::ViewId view, const phase_draws& phase, const batch_group& batch, debug_view shows) const;
 
     cluster_programs programs_;
     cluster_draw_writer writer_;

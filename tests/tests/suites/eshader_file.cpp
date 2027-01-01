@@ -118,13 +118,14 @@ struct compute_fed_variant
     const char* shader;
     const char* variant;
 };
-constexpr std::array<compute_fed_variant, 6> COMPUTE_FED_VERTEX_VARIANTS = {{
+constexpr std::array<compute_fed_variant, 7> COMPUTE_FED_VERTEX_VARIANTS = {{
     {"particles/vs_particle", "graph_lit_gi"},
-    {"deferred_geom/vs_deferred_geom", "cluster_data"},
-    {"deferred_geom/vs_deferred_geom", "cluster_data_material"},
-    {"velocity/vs_velocity", "cluster_data"},
-    {"shadowmaps/packdepth/vs_shadowmaps_packdepth", "cluster_data"},
-    {"shadowmaps/packdepth/vs_shadowmaps_packdepth", "linear_cluster_data"},
+    {"clusters/vs_cluster", "default"},
+    {"deferred_geom/vs_deferred_geom", "clustered"},
+    {"deferred_geom/vs_deferred_geom", "clustered_material"},
+    {"velocity/vs_velocity", "clustered"},
+    {"shadowmaps/packdepth/vs_shadowmaps_packdepth", "clustered"},
+    {"shadowmaps/packdepth/vs_shadowmaps_packdepth", "linear_clustered"},
 }};
 
 /// The vertex uniform vectors every WebGL 2 device grants (MAX_VERTEX_UNIFORM_VECTORS): a vertex shader that declares

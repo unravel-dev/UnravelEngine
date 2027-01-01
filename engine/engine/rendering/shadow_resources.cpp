@@ -97,13 +97,13 @@ shadow_programs::shadow_programs(rtti::context& ctx)
     casters = load_casters(plain, "linear", true);
     casters_skinned = load_casters("skinned", "linear_skinned", true);
     casters_instanced = load_casters("instanced", "linear_instanced", true);
-    casters_cluster_data = load_casters("cluster_data", "linear_cluster_data", false);
+    casters_clustered = load_casters("clustered", "linear_clustered", false);
     casters_skinned_instanced = load_casters("skinned_instanced", "linear_skinned_instanced", false);
     casters_baked_instanced = load_casters("skinned_baked_instanced", "linear_skinned_baked_instanced", true);
     casters_foliage = load_casters("foliage", "linear_foliage", false);
 }
 
-void shadow_programs::request(bool allows_soft_shadows, bool has_soft_shadows, bool skinned_batching)
+void shadow_programs::request(bool allows_soft_shadows, bool has_soft_shadows, bool skinned_batching, bool draws_clusters)
 {
     const std::uint32_t frame = gfx::get_render_frame();
     if(frame != frame_)
@@ -114,8 +114,10 @@ void shadow_programs::request(bool allows_soft_shadows, bool has_soft_shadows, b
     }
     this_frame_.soft_shadows |= allows_soft_shadows && (has_soft_shadows || built_.soft_shadows);
     this_frame_.skinned_batching |= skinned_batching;
+    this_frame_.clusters |= draws_clusters;
     apply({this_frame_.soft_shadows || last_frame_.soft_shadows,
-           this_frame_.skinned_batching || last_frame_.skinned_batching});
+           this_frame_.skinned_batching || last_frame_.skinned_batching,
+           this_frame_.clusters || last_frame_.clusters});
 }
 
 void shadow_programs::apply(const wishes& wanted)
@@ -140,6 +142,7 @@ void shadow_programs::apply(const wishes& wanted)
     want(casters_instanced, true);
     want(casters_baked_instanced, true);
     want(casters_skinned_instanced, wanted.skinned_batching);
+    want(casters_clustered, wanted.clusters);
     vertical_blur[soft]->set_wanted(wanted.soft_shadows);
     horizontal_blur[soft]->set_wanted(wanted.soft_shadows);
 }
@@ -209,7 +212,7 @@ void shadow_resources::begin_run(const feature_limits& limits, const casting_lig
         return;
     }
     auto& programs = get_programs();
-    programs.request(limits.soft_shadows, lights.has_soft, batch_collector::is_skinned_mesh_batching_enabled());
+    programs.request(limits.soft_shadows, lights.has_soft, batch_collector::is_skinned_mesh_batching_enabled(), clusters.store != nullptr);
     programs.graph_materials.release_unused();
 }
 

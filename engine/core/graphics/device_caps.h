@@ -36,20 +36,14 @@ struct device_caps
     bool has_compute{};
     /// Indirect draws (on Vulkan: multi-draw indirect and a first instance in the arguments).
     bool has_draw_indirect{};
-    /// Indirect draws whose arguments start at an instance other than the first. OpenGL ES has none, and a WebGPU device
-    /// has them as a feature it may lack.
-    bool has_indirect_first_instance{};
-    /// One call may take several indirect draws whose arguments a compute shader wrote in the same frame. Intel's Vulkan
-    /// driver on Linux prepares such draws ahead with a shader of its own, which reads the arguments at the wrong time:
-    /// draws go missing and the GPU can hang. It draws a single one from its arguments directly.
-    bool has_reliable_multi_draw{};
     /// Indirect compute dispatches.
     bool has_dispatch_indirect{};
     /// Read-write images in formats other than the 32-bit single-channel ones.
     bool has_image_read_write{};
     /// A blend state per color attachment.
     bool has_blend_independent{};
-    /// Storage buffer reads in vertex shaders. bgfx reports no limit; OpenGL ES 3.1 guarantees none.
+    /// Storage buffer reads in vertex shaders, at every binding stage. bgfx reports no limit; OpenGL ES 3.1 guarantees none, and
+    /// OpenGL fewer stages than bgfx has.
     bool has_vertex_storage_buffers{};
     /// The index of the triangle in its draw (gl_PrimitiveID) in fragment shaders.
     bool has_primitive_id{};
@@ -119,8 +113,6 @@ struct device_caps_mask
 {
     bool drops_compute{};
     bool drops_draw_indirect{};
-    /// Indirect draws go to the device one a call (device_caps::has_reliable_multi_draw).
-    bool drops_multi_draw{};
     bool drops_dispatch_indirect{};
     bool drops_image_read_write{};
     bool drops_blend_independent{};
@@ -143,8 +135,8 @@ struct device_caps_mask
 };
 
 /**
- * @brief Reads a --gfx-disable value: comma-separated names among compute, draw_indirect, multi_draw, dispatch_indirect,
- * image_rw, blend_independent, typed_image_loads, extended_storage_formats, vertex_storage_buffers, depth_blit,
+ * @brief Reads a --gfx-disable value: comma-separated names among compute, draw_indirect, dispatch_indirect, image_rw,
+ * blend_independent, typed_image_loads, extended_storage_formats, vertex_storage_buffers, depth_blit,
  * video_decode, bindings<count> (for example bindings8), format:<name>:<write|read|render|msaa|mips|all> (for example
  * format:rg11b10f:write) and feature:<key> (for example feature:foliage_occlusion), which turns one rendering feature
  * off.

@@ -1,15 +1,8 @@
-[variants]
-default
-// triangles: also writes which triangle of which drawn cluster each one is, for the debug views.
-triangles                 CLUSTER_TRIANGLES
-// data: a word a triangle, its cluster's and its own number, for draws that read the rest themselves (cluster_vertex.sh).
-data                      CLUSTER_DATA
-
 [code]
 /*
  * Writes the triangles that are drawn of the clusters a pass picked into the index buffer (cluster_draw_writer), a group a
- * cluster and a thread a bit of each word of its mask. An index is the vertex in the mesh's own vertex buffer, so any program
- * that draws the mesh draws these.
+ * cluster and a thread a bit of each word of its mask. An index is the place of the cluster among those drawn and the place of a
+ * corner among its vertices (CLUSTER_CORNER_BITS), which cluster_vertex.sh finds the rest by.
  */
 
 #include "../bgfx_compute.sh"
@@ -19,11 +12,8 @@ data                      CLUSTER_DATA
 BUFFER_RO(s_cluster_drawn, uint, 2);
 BUFFER_RO(s_cluster_counters, uint, 3);
 BUFFER_WO(s_cluster_indices, uint, 4);
-#if CLUSTER_TRIANGLES
-/// A word a triangle of the index buffer: its cluster's place in s_cluster_drawn times CLUSTER_MAX_TRIANGLES, plus its own
-/// in the cluster.
-BUFFER_WO(s_cluster_triangles, uint, 5);
-#endif
+/// cluster_instance, CLUSTER_INSTANCE_ROWS rows each.
+BUFFER_RO(s_cluster_instances, uvec4, 5);
 
 #if BGFX_SHADER_LANGUAGE_GLSL
 #define count_bits(_bits) uint(bitCount(_bits))
@@ -46,34 +36,28 @@ void main()
 	uint drawn = slot * uint(CLUSTER_DRAWN_WORDS);
 	uint first_mask = drawn + uint(CLUSTER_DRAWN_MASK);
 	uvec4 masks = uvec4(s_cluster_drawn[first_mask], s_cluster_drawn[first_mask + 1u], s_cluster_drawn[first_mask + 2u], s_cluster_drawn[first_mask + 3u]);
-	uint draw_start = s_cluster_counters[uint(CLUSTER_COUNTER_DRAWS) + s_cluster_drawn[drawn + 1u]];
-	if((masks.x | masks.y | masks.z | masks.w) == 0u || draw_start == CLUSTER_NO_ROOM)
+	uint draw = uint(u_cluster_pass[0].x) + s_cluster_instances[s_cluster_drawn[drawn + 1u] * uint(CLUSTER_INSTANCE_ROWS) + 3u].y;
+	uint draw_start = s_cluster_counters[uint(CLUSTER_COUNTER_DRAWS) + draw];
+	if((masks.x | masks.y | masks.z | masks.w) == 0u)
 	{
 		return;
 	}
-#if !CLUSTER_DATA
 	ClusterPacked opened = ClusterOpen(s_cluster_drawn[drawn]);
-#endif
+	uint first_corner = slot << uint(CLUSTER_CORNER_BITS);
 	uint own_bit = 1u << gl_LocalInvocationID.x;
+	uint room = uint(u_cluster_pass[1].x);
 	uint before = draw_start + s_cluster_drawn[drawn + 2u];
 	for(uint mask_word = 0u; mask_word < uint(CLUSTER_MASK_WORDS); ++mask_word)
 	{
 		uint mask = masks.x;
-		if((mask & own_bit) != 0u)
+		uint triangle_index = before + count_bits(mask & (own_bit - 1u));
+		if((mask & own_bit) != 0u && triangle_index < room)
 		{
 			uint local_triangle = mask_word * 32u + gl_LocalInvocationID.x;
-			uint triangle_index = before + count_bits(mask & (own_bit - 1u));
-#if CLUSTER_DATA
-			s_cluster_indices[triangle_index] = s_cluster_drawn[drawn] * uint(CLUSTER_MAX_TRIANGLES) + local_triangle;
-#else
-			uvec3 corners = ClusterTriangle(opened, local_triangle);
-			s_cluster_indices[triangle_index * 3u] = ClusterVertex(opened, corners.x);
-			s_cluster_indices[triangle_index * 3u + 1u] = ClusterVertex(opened, corners.y);
-			s_cluster_indices[triangle_index * 3u + 2u] = ClusterVertex(opened, corners.z);
-#endif
-#if CLUSTER_TRIANGLES
-			s_cluster_triangles[triangle_index] = slot * uint(CLUSTER_MAX_TRIANGLES) + local_triangle;
-#endif
+			uvec3 corners = ClusterTriangle(opened, local_triangle) + uvec3(first_corner, first_corner, first_corner);
+			s_cluster_indices[triangle_index * 3u] = corners.x;
+			s_cluster_indices[triangle_index * 3u + 1u] = corners.y;
+			s_cluster_indices[triangle_index * 3u + 2u] = corners.z;
 		}
 		before += count_bits(mask);
 		masks = masks.yzwx;

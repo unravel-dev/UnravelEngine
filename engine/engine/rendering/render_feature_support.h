@@ -115,8 +115,6 @@ struct render_feature_requirements
     render_feature fallback_feature{render_feature::count};
     bool needs_compute{};
     bool needs_draw_indirect{};
-    /// Its indirect draws start at instances other than the first.
-    bool needs_indirect_first_instance{};
     bool needs_dispatch_indirect{};
     bool needs_blend_independent{};
     bool needs_vertex_storage_buffers{};

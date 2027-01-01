@@ -15,17 +15,17 @@ the buffers.
   project's default (`editor/core/asset_compiler/mesh_defaults.h`). Each copy drawn from clusters costs an indirect draw, where
   copies that draw LODs share one, so a low number suits models that stand in a scene a few times. The number is compiled into
   the model, and the file of clusters is built again when it takes in other submeshes (`get_cluster_mesh_fingerprint`).
-- Compute writes an index buffer over the mesh's own vertices, and the batches' own programs draw it indirectly, so a material
-  needs nothing for it. One whose graph moves vertices keeps its LODs: its clusters' bounds and their stored positions hold the
-  mesh as it is.
-- With Draw Without Indices in the stats overlay (`cluster_store::set_draws_from_data`, off at every start) a vertex
-  shader finds its vertex in the clusters' data itself (`cluster_vertex.sh`, the `cluster_data` variants), and compute
-  lists a word a triangle in place of its three indices. The picture is the same. A view with a mesh of longer vertices
-  (one with bones), or with a material that does not leave stages 11 to 15 and the vertices free
-  (`can_read_cluster_data`), or that draws a cluster debug view, keeps the index buffer. Direct3D counts the vertices of
-  every draw from 0, so there the shader reads where its draw starts, and every instance carries its draw
-  (`number_cluster_draw`); `CLUSTER_COUNTS_FROM_ZERO` set to 1, with a first vertex of 0 in the draws, checks that way on
-  any device.
+- One indirect draw holds everything of a view that shares mesh, material and winding: any submeshes, in any places
+  (`cluster_draw_list::begin_draw`). Nothing comes in as an attribute. An index names a cluster among those drawn and a corner
+  of it, and the vertex shader finds the rest in the buffers (`cluster_vertex.sh`, the `clustered` variants): the instance, its
+  matrix and material values, and the vertex in the mesh's own buffer. What a variant without clusters takes from an attribute
+  or from instance data, the clustered one has to read there.
+- Instances that move go into draws of their own (`cluster_pass`): the velocity pass draws only those, and only they carry their
+  last matrix.
+- Those buffers take the stages from `cluster_vertex_first_stage` on. A material that needs them for its textures keeps its LODs,
+  as one that blends into the terrain does, and one that moves its vertices: its clusters' bounds and their stored positions hold
+  the mesh as it is (`can_draw_clusters`). A graph with a vertex shader of its own has the clustered variants unless it has a
+  World Position Offset.
 - A shadow map picks its clusters by its own texels (`SHADOW_CLUSTER_ALLOWED_TEXELS`), never by the camera: a map kept by the
   caching would otherwise hold what another camera position asked for. A whole texel of error thins out the shadows of leaves
   near the camera, so only the last of several cascades allows one (`SHADOW_CLUSTER_ALLOWED_FAR_TEXELS`).
@@ -68,7 +68,7 @@ the buffers.
   a texel, which a quad puts into the map (`cluster_draw_writer::submit_filled`), again after the second pass. They use the rounded
   positions and cover exactly what those cover: with the slack of the test, edges grow and surfaces shadow themselves. With few casters
   the words of the whole map cost more than they save (`pays_to_fill`). Casters whose own program may clip them stay with the
-  rasterizer (`cluster_instance::may_fill`).
+  rasterizer (`cluster_draw_traits::may_fill`).
 
 ## The file
 
@@ -99,4 +99,3 @@ the buffers.
   When what a view picked has none, `cs_cluster_coarsen.eshader` estimates what each of `cluster_coarsening_steps`
   error allowances, from the view's own on, would show, and the clusters are picked and tested again with the least that fits: the view gets
   coarser and no mesh goes missing. The stats show how far the error was raised; triangles counted as lost are holes.
-- One indirect call draws one draw where `has_reliable_multi_draw` is false: a call with several flickers there.

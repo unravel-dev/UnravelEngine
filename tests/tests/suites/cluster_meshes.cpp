@@ -630,7 +630,7 @@ void test_a_mesh_loaded_again_is_left_out()
     batch.add_instance(batch_instance(&world));
     cluster_draw_list list;
     list.add_batch(store, batch, cull_type::none);
-    check(batch.instances.empty() && list.get_draws().empty(), "a batch whose mesh the store does not hold draws nothing");
+    check(batch.instances.empty() && list.get_instances().empty() && list.get_draw_count() == 0, "a batch whose mesh the store does not hold draws nothing");
 }
 
 void test_a_view_lists_what_it_may_draw()
@@ -650,31 +650,41 @@ void test_a_view_lists_what_it_may_draw()
               {UINT32_MAX, UINT32_MAX},
               [&]()
               {
+                  // The first draw has two instances, the second one.
                   for(uint32_t i = 0; i < 3; ++i)
                   {
+                      if(i != 1)
+                      {
+                          list.begin_draw({.cull = cull_type::none, .may_fill = i == 2, .vertex_stride = 44});
+                      }
                       const math::mat4 world = math::translate(math::mat4(1.0f), origin + math::vec3(0.0f, 0.0f, -20.0f * float(i)));
-                      list.add(stored, 0, world, 7 + i, cull_type::none, i == 1);
+                      const math::mat4 prev_world = math::translate(world, math::vec3(1.0f, 0.0f, 0.0f));
+                      list.add(stored, 0, world, {.prev_world = i == 1 ? &prev_world : nullptr, .model_slot = 65536 + i});
                   }
               });
-    require(list.get_draws().size() == 3, "every draw is listed");
+    require(list.get_draw_count() == 2 && list.get_instances().size() == 3, "every draw and every instance is listed");
     uint32_t cluster_count = 0;
     uint64_t triangle_count = 0;
     std::array<uint64_t, 3> listed{};
     uint32_t chunk_count = 0;
     for(const cluster_range_draw& drawn : list.get_ranges())
     {
-        const auto range = std::find_if(clusters.ranges.begin(),
-                                        clusters.ranges.end(),
-                                        [&](const cluster_range& candidate)
-                                        {
-                                            return candidate.first_chunk + stored.first_chunk == drawn.first_chunk;
-                                        });
-        require(range != clusters.ranges.end() && drawn.draw < 3 && drawn.chunk_count == range->chunk_count,
-                "a listed range is one of the mesh's, of a listed draw");
-        cluster_count += range->cluster_count;
-        chunk_count += range->chunk_count;
-        listed[drawn.draw] += range->triangle_count;
+        require(drawn.instance < 3 && drawn.chunk_count <= cluster_range_size, "what is listed is of a listed instance, for one thread group");
+        chunk_count += drawn.chunk_count;
+        uint32_t held = 0;
+        for(const cluster_range& range : clusters.ranges)
+        {
+            const uint32_t first_chunk = stored.first_chunk + range.first_chunk;
+            if(first_chunk >= drawn.first_chunk && first_chunk < drawn.first_chunk + drawn.chunk_count)
+            {
+                held += range.chunk_count;
+                cluster_count += range.cluster_count;
+                listed[drawn.instance] += range.triangle_count;
+            }
+        }
+        check_eq(drawn.chunk_count, held, "it holds whole ranges of the mesh");
     }
+    check(list.get_ranges().size() < 3 * clusters.ranges.size(), "ranges that follow one another are listed as one");
     for(uint64_t& triangles : listed)
     {
         triangles = std::min<uint64_t>(triangles, clusters.submeshes[0].triangle_count);
@@ -682,21 +692,26 @@ void test_a_view_lists_what_it_may_draw()
     }
     check_eq(list.get_cluster_count(), cluster_count, "the list counts the clusters of its ranges");
     check_eq(list.get_chunk_count(), chunk_count, "their chunks");
-    check(list.get_triangle_count() == triangle_count, "and the most triangles a draw shows of them");
-    check(listed[1] > 0 && list.get_fillable_triangle_count() == listed[1], "those of draws that compute shaders may draw also by themselves");
+    check(list.get_triangle_count() == triangle_count, "and the most triangles an instance shows of them");
+    check(listed[2] > 0 && list.get_fillable_triangle_count() == listed[2], "those of draws that compute shaders may draw also by themselves");
     for(uint32_t i = 0; i < 3; ++i)
     {
         cluster_view moved = view;
         moved.viewpoint.z += 20.0f * float(i);
         const size_t drawn = draw_clusters(source, clusters, moved).triangles.size();
-        const cluster_instance& instance = list.get_draws()[i];
-        check_eq(instance.first_instance, 7 + i, "a draw keeps its place in the instance data");
-        check(instance.world[2].w == -20.0f * float(i), "a draw stands where it is, seen from the origin");
-        check(drawn > 0 && drawn <= listed[i], "a draw has room for what is drawn of it");
-        check_eq(instance.may_fill, i == 1 ? 1u : 0u, "a draw tells whether compute shaders may draw its triangles");
+        const cluster_instance& instance = list.get_instances()[i];
+        check_eq(instance.draw, i / 2, "an instance tells its draw");
+        check(instance.world[2].w == -20.0f * float(i), "an instance stands where it is, seen from the origin");
+        check(drawn > 0 && drawn <= listed[i], "an instance has room for what is drawn of it");
+        check_eq(instance.flags & cluster_flag_may_fill, i == 2 ? cluster_flag_may_fill : 0u, "it tells whether compute shaders may draw its triangles");
+        check_eq(instance.flags >> cluster_vertex_words_shift, 11u | i << 8u, "the words of its vertices, and the low bits of its model's slot");
     }
+    const auto extra_rows = list.get_extra_rows();
+    require(extra_rows.size() == 3, "only the instance that moves has extra rows");
+    check_eq(list.get_instances()[1].extra_row, 3 * cluster_instance_rows + 3, "they follow the rows of all instances, its values after its matrix");
+    check(extra_rows[0].w == 1.0f && extra_rows[2].w == -20.0f, "and hold where it stood, seen from the same origin");
     list.clear();
-    check(list.get_draws().empty() && list.get_ranges().empty() && list.get_cluster_count() == 0 && list.get_triangle_count() == 0 &&
+    check(list.get_instances().empty() && list.get_draw_count() == 0 && list.get_ranges().empty() && list.get_cluster_count() == 0 && list.get_triangle_count() == 0 &&
               list.get_fillable_triangle_count() == 0,
           "a cleared list is empty");
 }
@@ -712,7 +727,8 @@ void test_a_list_too_large_takes_coarser_clusters()
     cluster_draw_list list;
     const auto add = [&]()
     {
-        list.add(stored, 0, math::mat4(1.0f), 0, cull_type::none);
+        list.begin_draw({});
+        list.add(stored, 0, math::mat4(1.0f));
     };
     list.fill(view, {UINT32_MAX, UINT32_MAX}, add);
     const uint32_t clusters = list.get_cluster_count();
@@ -722,7 +738,7 @@ void test_a_list_too_large_takes_coarser_clusters()
     check(list.get_most_coarsening() == 1.0f, "so does one that just fits");
     list.fill(view, {clusters, uint32_t(triangles) - 1}, add);
     check(list.get_most_coarsening() > 1.0f, "one with too many triangles may take a larger error");
-    check(list.get_draws().size() == 1 && list.get_cluster_count() == clusters, "it lists each draw once, and counts what the view may see");
+    check(list.get_instances().size() == 1 && list.get_cluster_count() == clusters, "it lists each instance once, and counts what the view may see");
     const auto ranges = list.get_ranges();
     std::set<uint32_t> listed;
     uint32_t chunk_count = 0;
@@ -1409,7 +1425,15 @@ void test_shader_constants_match()
                             {"CLUSTER_INSTANCE_ROWS", cluster_instance_rows},
                             {"CLUSTER_DRAWN_WORDS", cluster_drawn_words},
                             {"CLUSTER_MASK_WORDS", cluster_max_triangles / 32},
-                            {"CLUSTER_DRAWN_MASK", cluster_drawn_words - cluster_max_triangles / 32},
+                            {"CLUSTER_DRAWN_MASK", cluster_drawn_words - cluster_max_triangles / 32 - 2},
+                            {"CLUSTER_DRAWN_VERTICES", cluster_drawn_words - 2},
+                            {"CLUSTER_FIRST_VERTEX_BITS", cluster_first_vertex_bits},
+                            {"CLUSTER_CORNER_BITS", cluster_corner_bits},
+                            {"CLUSTER_FLAG_CULLS_COUNTER_CLOCKWISE", cluster_flag_culls_counter_clockwise},
+                            {"CLUSTER_FLAG_CULLS_CLOCKWISE", cluster_flag_culls_clockwise},
+                            {"CLUSTER_FLAG_MAY_FILL", cluster_flag_may_fill},
+                            {"CLUSTER_VERTEX_WORDS_SHIFT", cluster_vertex_words_shift},
+                            {"CLUSTER_MODEL_SLOT_SHIFT", cluster_model_slot_shift},
                             {"CLUSTER_LISTED_WORDS", cluster_listed_words},
                             {"CLUSTER_HIDDEN_WORDS", cluster_hidden_words},
                             {"CLUSTER_HIDDEN_MASK_WORDS", cluster_chunk_size / 32},
@@ -1426,7 +1450,6 @@ void test_shader_constants_match()
                             {"CLUSTER_COUNTER_LOST", cluster_counter_lost},
                             {"CLUSTER_COUNTER_FILLED", cluster_counter_filled},
                             {"CLUSTER_COUNTER_DRAWS", cluster_counter_draws},
-                            {"CLUSTER_NO_ROOM", UINT32_MAX},
                             {"CLUSTER_DISPATCH_PICKED", cluster_dispatch_picked},
                             {"CLUSTER_DISPATCH_REVEALED", cluster_dispatch_revealed},
                             {"CLUSTER_DISPATCH_REVEALED_PICKED", cluster_dispatch_revealed_picked},

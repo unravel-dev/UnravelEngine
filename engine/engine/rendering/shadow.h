@@ -518,6 +518,8 @@ private:
 
     /// Skinned casters batch when the instanced skinned program of this map's depth and packing exists.
     auto is_skinned_batching_enabled() const -> bool;
+    /// What draws the map's casters from clusters; null while the run draws none or the program of its maps is not ready.
+    auto get_cluster_draws() const -> shadow_cluster_draws*;
 
     /// Works out every caster's facts and the keys of what each view would draw, without collecting anything; sets
     /// shadow_collection::reuse_all when every view keeps its content.
@@ -650,16 +652,21 @@ private:
 
     /// @param skinned The collector holds skinned instances (gathered_casters::skinned_batches): drawn with the
     ///        instanced skinned programs, the bones from the skinning palette buffer.
-    /// @param clusters The view of the map, for the casters drawn from clusters (gathered_casters::cluster_batches); null
-    ///        for the others.
-    /// @param occlusion Leaves out the clusters that are hidden; null for none.
     void submit_batched_shadow_geometry_cascade(shadow_batch_collector& collector,
                                                bgfx::ViewId view_id,
                                                const caster_render_state& render_state,
                                                bool skinned,
-                                               const cluster_view* clusters,
-                                               const shadow_map_occlusion* occlusion,
                                                ::unravel::rendering::pipeline_stats* stats);
+
+    /// Draws the casters that are drawn from clusters (gathered_casters::cluster_batches) and empties their collector.
+    /// @param seen The view of the map.
+    /// @param occlusion Leaves out the clusters that are hidden; null for none.
+    void submit_clustered_casters(shadow_batch_collector& collector,
+                                  bgfx::ViewId view_id,
+                                  const caster_render_state& render_state,
+                                  const cluster_view& seen,
+                                  const shadow_map_occlusion* occlusion,
+                                  ::unravel::rendering::pipeline_stats* stats);
 
     /// What view @p view sees, and how large an error shows in it: by the size of the map's texels.
     auto make_cluster_view(uint8_t view) const -> cluster_view;
@@ -704,6 +711,9 @@ private:
      * casts as an opaque caster then. Binds the material's values for the draw.
      */
     auto begin_graph_shadow_program(const material* mat, hpp::string_view vertex_variant) -> gpu_program*;
+
+    /// That program, or @p plain begun for a material without one.
+    auto begin_caster_program(const material* mat, hpp::string_view vertex_variant, gpu_program& plain) -> gpu_program&;
 
     /// Fills the geometric bias conversions (depth scale, map axes, perspective texel size)
     /// from the final light view / projection matrices of this update.

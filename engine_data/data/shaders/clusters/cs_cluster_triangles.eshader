@@ -19,7 +19,7 @@ fill                      CLUSTER_FILL
 
 BUFFER_RW(s_cluster_drawn, uint, 2);
 BUFFER_RW(s_cluster_counters, uint, 3);
-/// cluster_instance, CLUSTER_INSTANCE_ROWS rows a draw.
+/// cluster_instance, CLUSTER_INSTANCE_ROWS rows each.
 BUFFER_RO(s_cluster_instances, uvec4, 4);
 
 /// xy = the size of the target in pixels, z = how far the rasterizer may move the corner of a triangle.
@@ -129,8 +129,7 @@ void main()
 	}
 	bool is_there = slot < s_cluster_counters[CLUSTER_COUNTER_CLUSTERS];
 	uint drawn = is_there ? slot * uint(CLUSTER_DRAWN_WORDS) : 0u;
-	uint draw = s_cluster_drawn[drawn + 1u];
-	uint instance_row = (is_there ? draw - uint(u_cluster_pass[0].x) : 0u) * uint(CLUSTER_INSTANCE_ROWS);
+	uint instance_row = (is_there ? s_cluster_drawn[drawn + 1u] : 0u) * uint(CLUSTER_INSTANCE_ROWS);
 	ClusterPacked opened = ClusterOpen(s_cluster_drawn[drawn]);
 	uint vertices = is_there ? ClusterVertexCount(opened.counts) : 0u;
 	uint triangles = is_there ? ClusterTriangleCount(opened.counts) : 0u;
@@ -142,7 +141,8 @@ void main()
 	{
 		corners[i] = ClusterTriangle(opened, min(local_index + i * uint(CLUSTER_THREADS), last_triangle));
 	}
-	uvec4 about_draw = s_cluster_instances[instance_row + 3u];
+	// Its scale, draw, flags and extra row.
+	uvec4 about = s_cluster_instances[instance_row + 3u];
 	vec4 row_x = uintBitsToFloat(s_cluster_instances[instance_row + 5u]);
 	vec4 row_y = uintBitsToFloat(s_cluster_instances[instance_row + 6u]);
 	vec4 row_w = uintBitsToFloat(s_cluster_instances[instance_row + 8u]);
@@ -182,9 +182,9 @@ void main()
 	// The corners of a cluster that reaches behind the eye have no place, so all its triangles may show.
 	bool is_before_eye = slack >= 0.0;
 #if CLUSTER_FILL
-	bool fills = is_before_eye && about_draw.w != 0u;
+	bool fills = is_before_eye && (about.z & uint(CLUSTER_FLAG_MAY_FILL)) != 0u;
 #endif
-	float culled_winding = uintBitsToFloat(about_draw.z);
+	float culled_winding = ClusterCulledWinding(about.z);
 	for(uint j = 0u; j < uint(CLUSTER_THREAD_TRIANGLES); ++j)
 	{
 		uint tested = local_index + j * uint(CLUSTER_THREADS);
@@ -220,9 +220,12 @@ void main()
 	}
 	if(is_there && local_index == 0u && g_shown_count > 0u)
 	{
+		uint draw = uint(u_cluster_pass[0].x) + about.y;
 		uint first_triangle;
 		atomicFetchAndAdd(s_cluster_counters[uint(CLUSTER_COUNTER_DRAWS) + draw], g_shown_count, first_triangle);
 		s_cluster_drawn[drawn + 2u] = first_triangle;
+		s_cluster_drawn[drawn + uint(CLUSTER_DRAWN_VERTICES)] = opened.vertices_word;
+		s_cluster_drawn[drawn + uint(CLUSTER_DRAWN_VERTICES) + 1u] = opened.first_vertex | (opened.vertex_width << uint(CLUSTER_FIRST_VERTEX_BITS));
 		atomicAdd(s_cluster_counters[CLUSTER_COUNTER_SHOWN], g_shown_count);
 	}
 #if CLUSTER_FILL

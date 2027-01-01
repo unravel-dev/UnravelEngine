@@ -14,7 +14,7 @@ struct occlusion_input;
 
 /// The words of a cluster in cluster_draw_buffers::drawn and those of a chunk in cluster_draw_buffers::listed and
 /// cluster_draw_buffers::hidden: of clusters/clusters.sh.
-constexpr uint32_t cluster_drawn_words = 7;
+constexpr uint32_t cluster_drawn_words = 9;
 constexpr uint32_t cluster_listed_words = 3;
 constexpr uint32_t cluster_hidden_words = 4;
 
@@ -80,8 +80,6 @@ struct cluster_draw_buffers
 
     /// Makes room for what @p list may draw with what @p occlusion hides left out.
     void reserve(const cluster_draw_list& list, const occlusion_input& occlusion);
-    /// Makes room in @ref triangles for those of @ref indices.
-    void reserve_triangles();
     /// Makes room for the pixels of @p raster in @ref filled, which the run then writes, and returns how many they are.
     auto reserve_filled(const cluster_raster& raster) -> uint32_t;
     /// How many draws there are: with a second pass, those of it follow the first's.
@@ -95,6 +93,8 @@ struct cluster_draw_buffers
         return cluster_counter_draws + get_draw_count();
     }
 
+    /// The instances of the list and their extra rows, which the writer of the run holds.
+    bgfx::DynamicVertexBufferHandle instances{bgfx::kInvalidHandle};
     /// CLUSTER_COUNTER_* of clusters/clusters.sh.
     bgfx::DynamicIndexBufferHandle counters{bgfx::kInvalidHandle};
     /// cluster_drawn_words words for each cluster picked.
@@ -103,9 +103,8 @@ struct cluster_draw_buffers
     bgfx::DynamicIndexBufferHandle listed{bgfx::kInvalidHandle};
     /// cluster_hidden_words words for each chunk with clusters put aside. There once occlusion is tested, as the program binds it.
     bgfx::DynamicIndexBufferHandle hidden{bgfx::kInvalidHandle};
+    /// Three for each triangle, CLUSTER_CORNER_BITS of clusters/clusters.sh.
     bgfx::DynamicIndexBufferHandle indices{bgfx::kInvalidHandle};
-    /// Which cluster each triangle of @ref indices is of: only for the debug views.
-    occasional_buffer triangles;
     /// The depths of the small triangles that the compute shaders draw themselves, a word a pixel (clusters/cluster_fill.sh).
     occasional_buffer filled;
     bgfx::IndirectBufferHandle args{bgfx::kInvalidHandle};
@@ -122,8 +121,6 @@ struct cluster_draw_buffers
     bool has_second_pass = false;
     /// Whether @ref filled holds some of what its draws leave out.
     bool is_filled = false;
-    /// Whether its draws read the clusters' data (cluster_draw_writer::submit): @ref indices holds a word a triangle then.
-    bool draws_from_data = false;
     uint32_t last_used_frame = 0;
 };
 

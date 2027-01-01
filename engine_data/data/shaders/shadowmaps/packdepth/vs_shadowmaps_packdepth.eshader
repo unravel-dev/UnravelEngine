@@ -5,9 +5,9 @@ skinned                                SKINNED
 linear_skinned                         LINEAR SKINNED
 instanced                              INSTANCED
 linear_instanced                       LINEAR INSTANCED
-// cluster_data: as deferred_geom/vs_deferred_geom.eshader's.
-cluster_data                           INSTANCED CLUSTER_DATA
-linear_cluster_data                    LINEAR INSTANCED CLUSTER_DATA
+// clustered: as deferred_geom/vs_deferred_geom.eshader's.
+clustered                              CLUSTERED
+linear_clustered                       LINEAR CLUSTERED
 // skinned_instanced: the bone palette comes from the palette buffer (skinning_palette.sh) at the instance's first row
 // (i_data0.x).
 skinned_instanced                      SKINNED_INSTANCED
@@ -32,7 +32,7 @@ foliage_textures                                FOLIAGE SHADER_BUFFER_TEXTURES
 linear_foliage_textures                         LINEAR FOLIAGE SHADER_BUFFER_TEXTURES
 
 [inputs]
-#if !CLUSTER_DATA
+#if !CLUSTERED
 vec3 a_position
 #endif
 #if SKINNED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED
@@ -66,16 +66,15 @@ float v_depth
 #if FOLIAGE
 #include "../../foliage/foliage_instance.sh"
 #endif
-#if CLUSTER_DATA
+#if CLUSTERED
 #include "../../clusters/cluster_vertex.sh"
 #endif
 
 void main()
 {
-#if CLUSTER_DATA
-    vec3 a_position = ClusterReadPosition(ClusterFindVertex(gl_VertexID, i_data0.w));
-#endif
-#if SKINNED
+#if CLUSTERED
+    ClusterCorner corner = ClusterFindCorner(gl_VertexID);
+#elif SKINNED
     mat4 model = skin_palette_matrix(u_skin_rows.x, a_indices, a_weight);
 #elif SKINNED_INSTANCED
     mat4 model = skin_palette_matrix(i_data0.x, a_indices, a_weight);
@@ -92,7 +91,11 @@ void main()
     mat4 model = u_world[0];
 #endif
     // An offset from the view origin (view_origin.sh).
+#if CLUSTERED
+    vec4 wpos = vec4(ClusterPlace(corner, ClusterReadPosition(corner)), 1.0);
+#else
     vec4 wpos = vec4(mulWorldOffset(model, a_position), 1.0);
+#endif
 #if FOLIAGE
     // The wind's push and the shadow band, as the G-buffer variant places a plant.
     wpos = foliage_instance_place(plant, a_position, foliage_instance_bend(i_data0), wpos);

@@ -44,8 +44,8 @@ uint count_showing_steps(float _timesAllowed)
 }
 
 #if !CLUSTER_COUNT
-/// Draws cluster @p _cluster as a part of draw @p _draw of the pass.
-void draw_cluster(uint _cluster, uint _draw)
+/// Draws cluster @p _cluster of instance @p _instance.
+void draw_cluster(uint _cluster, uint _instance)
 {
 	uint slot;
 	atomicFetchAndAdd(s_cluster_counters[CLUSTER_COUNTER_CLUSTERS], 1u, slot);
@@ -56,24 +56,24 @@ void draw_cluster(uint _cluster, uint _draw)
 	// The rest of its words is for cs_cluster_triangles.eshader.
 	uint word = slot * uint(CLUSTER_DRAWN_WORDS);
 	s_cluster_drawn[word] = _cluster;
-	s_cluster_drawn[word + 1u] = uint(u_cluster_pass[0].x) + _draw;
+	s_cluster_drawn[word + 1u] = _instance;
 }
 #endif
 
 #if CLUSTER_OCCLUSION
-/// Whether cluster @p _cluster is hidden as a part of draw @p _draw.
-bool is_hidden(uint _cluster, uint _draw)
+/// Whether cluster @p _cluster of instance @p _instance is hidden.
+bool is_hidden(uint _cluster, uint _instance)
 {
-	ClusterPlacedBox bounds = place_box(get_placement(_draw), s_cluster_records[_cluster * uint(CLUSTER_RECORD_ROWS)]);
+	ClusterPlacedBox bounds = place_box(get_placement(_instance), s_cluster_records[_cluster * uint(CLUSTER_RECORD_ROWS)]);
 	return is_box_occluded(bounds.center, bounds.half_x, bounds.half_y, bounds.half_z);
 }
 #endif
 
-/// The error allowances with which the view draws cluster @p _cluster as a part of draw @p _draw: those from x on to before y, so
+/// The error allowances with which the view draws cluster @p _cluster of instance @p _instance: those from x on to before y, so
 /// none unless x is less.
-uvec2 get_drawn_steps(uint _cluster, uint _draw)
+uvec2 get_drawn_steps(uint _cluster, uint _instance)
 {
-	ClusterPlacement placement = get_placement(_draw);
+	ClusterPlacement placement = get_placement(_instance);
 	uint record = _cluster * uint(CLUSTER_RECORD_ROWS);
 	uvec4 about = s_cluster_records[record + 1u];
 
@@ -97,7 +97,7 @@ uvec2 get_drawn_steps(uint _cluster, uint _draw)
 	if(steps.x < steps.y)
 	{
 		uvec4 bounds = s_cluster_records[record];
-		vec4 viewpoint = uintBitsToFloat(s_cluster_instances[_draw * uint(CLUSTER_INSTANCE_ROWS) + 4u]);
+		vec4 viewpoint = uintBitsToFloat(s_cluster_instances[_instance * uint(CLUSTER_INSTANCE_ROWS) + 4u]);
 		if(!is_seen(place_box(placement, bounds)) || ClusterFacesAway(viewpoint, bounds, about.z))
 		{
 			steps = uvec2(0u, 0u);
@@ -123,28 +123,28 @@ void main()
 	{
 		return;
 	}
-	uint draw = s_cluster_hidden[word + uint(CLUSTER_HIDDEN_MASK_WORDS)];
+	uint instance = s_cluster_hidden[word + uint(CLUSTER_HIDDEN_MASK_WORDS)];
 	uint cluster = s_cluster_hidden[word + uint(CLUSTER_HIDDEN_MASK_WORDS) + 1u] + local_index;
-	uvec2 steps = get_drawn_steps(cluster, draw);
+	uvec2 steps = get_drawn_steps(cluster, instance);
 	if(steps.x >= steps.y)
 	{
 		return;
 	}
-	if(!is_hidden(cluster, draw))
+	if(!is_hidden(cluster, instance))
 	{
-		draw_cluster(cluster, draw);
+		draw_cluster(cluster, instance);
 	}
 #else
 	bool is_there = group_index < s_cluster_counters[CLUSTER_COUNTER_LISTED];
 	uint listed = is_there ? group_index * uint(CLUSTER_LISTED_WORDS) : 0u;
-	uint draw = s_cluster_listed[listed];
+	uint instance = s_cluster_listed[listed];
 	uint first_cluster = s_cluster_listed[listed + 1u];
 	bool has_cluster = is_there && local_index < s_cluster_listed[listed + 2u];
 	uint cluster = first_cluster + local_index;
 	uvec2 steps = uvec2(0u, 0u);
 	if(has_cluster)
 	{
-		steps = get_drawn_steps(cluster, draw);
+		steps = get_drawn_steps(cluster, instance);
 	}
 	bool is_drawn = steps.x < steps.y;
 #if CLUSTER_OCCLUSION
@@ -152,7 +152,7 @@ void main()
 	bool is_left_out = false;
 	if(is_drawn)
 	{
-		is_left_out = is_hidden(cluster, draw);
+		is_left_out = is_hidden(cluster, instance);
 		is_drawn = !is_left_out;
 	}
 #endif
@@ -199,12 +199,12 @@ void main()
 	barrier();
 	if(local_index == 0u && u_cluster_pass[0].y > 0.0 && (g_hidden[0] | g_hidden[1]) != 0u)
 	{
-		put_aside(uvec2(g_hidden[0], g_hidden[1]), draw, first_cluster);
+		put_aside(uvec2(g_hidden[0], g_hidden[1]), instance, first_cluster);
 	}
 #endif
 	if(is_drawn)
 	{
-		draw_cluster(cluster, draw);
+		draw_cluster(cluster, instance);
 	}
 #endif
 #endif

@@ -78,13 +78,13 @@ struct shadow_programs
     explicit shadow_programs(rtti::context& ctx);
 
     /**
-     * @brief A run's wish for the programs a project may leave unused: the skinned batching ones when batching is on,
-     * the soft shadow (VSM) ones when the run @p allows_soft_shadows and @p has_soft_shadows, a light that casts them.
+     * @brief A run's wish for the programs a project may leave unused: the skinned batching ones when batching is on, those of
+     * clusters when the run @p draws_clusters, the soft shadow (VSM) ones when the run @p allows_soft_shadows and @p has_soft_shadows, a light that casts them.
      * Once built, those stay for as long as some run allows them: a light that switches does not build them again. The
      * programs are built while a run of this or the last frame wishes for them, so views of differing limits do not
      * rebuild them every frame, and released one frame after none does. They are unbuilt at first.
      */
-    void request(bool allows_soft_shadows, bool has_soft_shadows, bool skinned_batching);
+    void request(bool allows_soft_shadows, bool has_soft_shadows, bool skinned_batching, bool draws_clusters);
 
     /// Splits a stencil-packed point light's map between its faces.
     gpu_program::ptr stencil_mask;
@@ -99,8 +99,8 @@ struct shadow_programs
     caster_programs casters;
     caster_programs casters_skinned;
     caster_programs casters_instanced;
-    /// Those of clusters whose draws read the clusters' data. Each builds when the first do.
-    caster_programs casters_cluster_data;
+    /// Casters drawn from clusters (shadow_cluster_draws).
+    caster_programs casters_clustered;
     /// Instanced skinned casters, the bones from the skinning palette buffer.
     caster_programs casters_skinned_instanced;
     /// Baked animation casters, the bones from the baked animation store.
@@ -118,6 +118,7 @@ private:
     {
         bool soft_shadows{};
         bool skinned_batching{};
+        bool clusters{};
 
         friend auto operator==(const wishes& lhs, const wishes& rhs) -> bool = default;
     };

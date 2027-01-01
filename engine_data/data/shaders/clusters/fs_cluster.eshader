@@ -11,12 +11,10 @@ flat vec4 v_cluster
 #include <bgfx_compute.sh>
 #include "clusters.sh"
 
-BUFFER_RO(s_cluster_counters, uint, 0);
-/// What cs_cluster_indices.eshader's triangles variant writes.
-BUFFER_RO(s_cluster_triangles, uint, 1);
-BUFFER_RO(s_cluster_drawn, uint, 2);
+/// CLUSTER_DRAWN_WORDS words for each cluster picked.
+BUFFER_RO(s_cluster_shown, uint, 0);
 /// cluster_record, CLUSTER_RECORD_ROWS rows each.
-BUFFER_RO(s_cluster_records, uvec4, 3);
+BUFFER_RO(s_cluster_records, uvec4, 1);
 
 /// x = cluster_pass::debug_view.
 uniform vec4 u_cluster_debug;
@@ -49,18 +47,32 @@ vec3 cluster_random_color(uint _number)
 	return mix(vec3_splat(1.0), cluster_hue(float(hash & 1023u) / 1023.0), 0.75) * shade;
 }
 
+/// Which triangle of its cluster, whose words start at @p _drawn, is number @p _shown of those that are drawn: the place of that bit.
+uint find_triangle(uint _drawn, uint _shown)
+{
+	uint left = _shown;
+	for(uint place = 0u; place < uint(CLUSTER_MAX_TRIANGLES); ++place)
+	{
+		uint is_drawn = (s_cluster_shown[_drawn + uint(CLUSTER_DRAWN_MASK) + place / 32u] >> (place % 32u)) & 1u;
+		if(is_drawn != 0u && left == 0u)
+		{
+			return place;
+		}
+		left -= is_drawn;
+	}
+	return 0u;
+}
+
 void main()
 {
-	uint draw = uint(v_cluster.x + 0.5);
-	uint id = s_cluster_triangles[s_cluster_counters[uint(CLUSTER_COUNTER_DRAWS) + draw] + CLUSTER_PRIMITIVE];
-	uint drawn = id / uint(CLUSTER_MAX_TRIANGLES) * uint(CLUSTER_DRAWN_WORDS);
-	// The model's slot tells the places of a mesh apart. It does not change with what else the view shows, as its draw does.
-	uint cluster = s_cluster_drawn[drawn] + uint(v_cluster.y + 0.5) * 7919u;
+	uint drawn = uint(v_cluster.x + 0.5) * uint(CLUSTER_DRAWN_WORDS);
+	// The model's slot tells the places of a mesh apart. It does not change with what else the view shows, as its instance does.
+	uint cluster = s_cluster_shown[drawn] + uint(v_cluster.y + 0.5) * 7919u;
 	vec3 color;
 	int view = int(u_cluster_debug.x);
 	if(view == CLUSTER_VIEW_TRIANGLES)
 	{
-		color = cluster_random_color(cluster * uint(CLUSTER_MAX_TRIANGLES) + id % uint(CLUSTER_MAX_TRIANGLES));
+		color = cluster_random_color(cluster * uint(CLUSTER_MAX_TRIANGLES) + find_triangle(drawn, CLUSTER_PRIMITIVE - s_cluster_shown[drawn + 2u]));
 	}
 	else if(view == CLUSTER_VIEW_CLUSTERS)
 	{
@@ -68,7 +80,7 @@ void main()
 	}
 	else
 	{
-		float level = min(float(ClusterLevel(s_cluster_records[s_cluster_drawn[drawn] * uint(CLUSTER_RECORD_ROWS) + 1u].w)), CLUSTER_LAST_LEVEL);
+		float level = min(float(ClusterLevel(s_cluster_records[s_cluster_shown[drawn] * uint(CLUSTER_RECORD_ROWS) + 1u].w)), CLUSTER_LAST_LEVEL);
 		color = cluster_hue(level / CLUSTER_LAST_LEVEL * CLUSTER_LAST_HUE);
 	}
 	gl_FragColor = vec4(color, 1.0);

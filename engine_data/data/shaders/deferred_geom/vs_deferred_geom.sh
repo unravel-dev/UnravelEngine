@@ -12,7 +12,7 @@
  * variant has its base's: the velocity pass draws these meshes again with an EQUAL depth test.
  */
 
-#if !(INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED || FOLIAGE)
+#if !(INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED || FOLIAGE || CLUSTERED)
 uniform vec4 u_lod_params;
 #endif
 
@@ -25,13 +25,19 @@ uniform mat4 u_card_capture_view_proj;
 
 void main()
 {
-#if CLUSTER_DATA
-    uint cluster_vertex = ClusterFindVertex(gl_VertexID, i_data0.w);
-    vec3 a_position = ClusterReadPosition(cluster_vertex);
-    vec4 a_normal = ClusterReadBasis(cluster_vertex, 0u);
-    vec4 a_tangent = ClusterReadBasis(cluster_vertex, 1u);
-    vec4 a_bitangent = ClusterReadBasis(cluster_vertex, 2u);
-    vec2 a_texcoord0 = ClusterReadTexcoord(cluster_vertex);
+#if CLUSTERED
+    ClusterCorner corner = ClusterFindCorner(gl_VertexID);
+    vec3 a_position = ClusterReadPosition(corner);
+    vec4 a_normal = ClusterReadBasis(corner, 0u);
+    vec4 a_tangent = ClusterReadBasis(corner, 1u);
+    vec4 a_bitangent = ClusterReadBasis(corner, 2u);
+    vec2 a_texcoord0 = ClusterReadTexcoord(corner, 0u);
+#if MATERIAL_UV1_ATTRIBUTE
+    vec2 a_texcoord1 = ClusterReadTexcoord(corner, 1u);
+#endif
+#if MATERIAL_VERTEX_COLOR_ATTRIBUTE
+    vec4 a_color0 = ClusterReadColor(corner);
+#endif
 #endif
 #if SKINNED
     mat4 model = skin_palette_matrix(u_skin_rows.x, a_indices, a_weight);
@@ -44,6 +50,8 @@ void main()
     float thinning_progress;
     mat4 plant = foliage_plant_matrix_thinning(i_data0, thinning_progress);
     mat4 model = mul(plant, u_foliage_node);
+#elif CLUSTERED
+    mat4 model = ClusterModelMatrix(corner);
 #elif INSTANCED
     // i_data0..3 are the world matrix, which instances store row by row, with the LOD parameter in its [3][3] slot.
     vec4 matrix_row3 = vec4(i_data3.xyz, 1.0);
@@ -52,7 +60,11 @@ void main()
     mat4 model = u_world[0];
 #endif
     // The vertex as an offset from the view origin (view_origin.sh): the view's matrices take offsets.
+#if CLUSTERED
+    vec4 wpos = vec4(ClusterPlace(corner, a_position), 1.0);
+#else
     vec4 wpos = vec4(mulWorldOffset(model, a_position), 1.0);
+#endif
 #if FOLIAGE
     // The wind's push, as the velocity variant pushes it; a shadow draw's band leaves the other band's plants out.
     vec4 body_turn;
@@ -112,6 +124,9 @@ void main()
                         u_foliage_thinning.w * thinning_progress,
                         foliage_base_light(a_position),
                         foliage_canopy_light(mul(u_foliage_node, vec4(a_position, 1.0)).xyz));
+#elif CLUSTERED
+    // Clusters pick their detail one by one, without a transition.
+    v_lod_params = vec4(1.0, 0.0, 1.0, 1.0);
 #elif INSTANCED
     v_lod_params = vec4(i_data3.w, 0.0, 1.0, 1.0);
 #else
@@ -144,7 +159,12 @@ void main()
     v_interpolator3 = vertex_stage.interpolator3;
 #endif
 
-#if INSTANCED && INSTANCE_MATERIAL
+#if CLUSTERED && INSTANCE_MATERIAL
+    v_material0 = ClusterMaterialValue(corner, 0u);
+    v_material1 = ClusterMaterialValue(corner, 1u);
+    v_material2 = ClusterMaterialValue(corner, 2u);
+    v_material3 = ClusterMaterialValue(corner, 3u);
+#elif INSTANCED && INSTANCE_MATERIAL
     // The instance's material constants (instance_material_vertex_data, pbr_material::write_instance_constants).
     v_material0 = i_data4;
     v_material1 = i_data5;

@@ -138,11 +138,16 @@ constexpr const char* VERTEX_SHADER_VARIANTS = "[variants]\n"
                                                "position_only_skinned                     POSITION_ONLY SKINNED\n"
                                                "position_only_skinned_textures            POSITION_ONLY SKINNED SHADER_BUFFER_TEXTURES";
 
+/// The variants of it that draw clusters (clusters/cluster_vertex.sh): those of a graph without a World Position Offset, which
+/// would move a vertex out of the bounds its cluster is culled by (can_draw_clusters).
+constexpr const char* VERTEX_SHADER_CLUSTER_VARIANTS = "clustered                                 CLUSTERED\n"
+                                                       "clustered_material                        CLUSTERED INSTANCE_MATERIAL";
+
 /// What the vertex shader's variants read and write: vs_deferred_geom.eshader's, vs_velocity.eshader's with the normal,
-/// tangent, bitangent and texture coordinates the vertex stage reads, and the position alone (POSITION_ONLY). The
-/// G-buffer variants write what the graph's pixels read besides (add_vertex_output_lines), then the code.
-constexpr const char* VERTEX_SHADER_INPUTS = "[inputs]\n"
-                                                "vec3 a_position\n"
+/// tangent, bitangent and texture coordinates the vertex stage reads, and the position alone (POSITION_ONLY). A graph's
+/// own attributes follow (add_vertex_attribute_lines), and draws of clusters read none of them all. The G-buffer variants
+/// write what the graph's pixels read besides (add_vertex_output_lines), then the code.
+constexpr const char* VERTEX_SHADER_INPUTS = "vec3 a_position\n"
                                                 "vec4 a_normal\n"
                                                 "vec4 a_tangent\n"
                                                 "vec4 a_bitangent\n"
@@ -197,6 +202,8 @@ constexpr const char* VERTEX_SHADER_OUTPUTS = "[outputs]\n"
 /// palettes for its skinned variants; then the file defining the offset's call, and the main() of each kind of variant.
 constexpr std::array<const char*, 3> VERTEX_HEADER_INCLUDES = {"common.sh", "deferred_geom/normal_basis.sh", "material_graph/material_graph.sh"};
 constexpr const char* VERTEX_SKINNING_INCLUDE = "skinning_palette.sh";
+/// What the CLUSTERED variants find their vertices and instances with.
+constexpr const char* VERTEX_CLUSTER_INCLUDE = "clusters/cluster_vertex.sh";
 /// The foliage store the FOLIAGE variants read their plants from.
 constexpr const char* VERTEX_FOLIAGE_INCLUDE = "foliage/foliage_instance.sh";
 constexpr const char* VERTEX_OFFSET_INCLUDE = "material_graph/vs_material_graph.sh";
@@ -4653,9 +4660,16 @@ private:
                                     "Position Offset.",
                                     source));
         add_lines(lines, VERTEX_SHADER_VARIANTS);
+        if(!result_.uses_world_position_offset)
+        {
+            add_lines(lines, VERTEX_SHADER_CLUSTER_VARIANTS);
+        }
         lines.emplace_back();
+        lines.emplace_back("[inputs]");
+        lines.emplace_back("#if !CLUSTERED");
         add_lines(lines, VERTEX_SHADER_INPUTS);
         add_vertex_attribute_lines(lines);
+        lines.emplace_back("#endif");
         lines.emplace_back();
         add_lines(lines, VERTEX_SHADER_OUTPUTS);
         add_vertex_output_lines(lines, true);
@@ -4669,6 +4683,9 @@ private:
         lines.emplace_back("#endif");
         lines.emplace_back("#if FOLIAGE");
         lines.push_back(make_include_line(VERTEX_FOLIAGE_INCLUDE));
+        lines.emplace_back("#endif");
+        lines.emplace_back("#if CLUSTERED");
+        lines.push_back(make_include_line(VERTEX_CLUSTER_INCLUDE));
         lines.emplace_back("#endif");
         for(size_t i = 1; i < VERTEX_HEADER_INCLUDES.size(); ++i)
         {
@@ -5209,6 +5226,7 @@ auto get_material_graph_shader_includes() -> std::vector<std::string>
     includes.emplace_back(VERTEX_HEADER_INCLUDES[1]);
     includes.emplace_back(VERTEX_SKINNING_INCLUDE);
     includes.emplace_back(VERTEX_FOLIAGE_INCLUDE);
+    includes.emplace_back(VERTEX_CLUSTER_INCLUDE);
     includes.emplace_back(VERTEX_OFFSET_INCLUDE);
     includes.emplace_back(VERTEX_MAIN_INCLUDE);
     includes.emplace_back(VERTEX_VELOCITY_MAIN_INCLUDE);
