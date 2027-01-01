@@ -56,6 +56,15 @@ bool g_write_minidump{true};
 alignas(16) unsigned char g_alt_stack_storage[256 * 1024];
 // The handlers installed before ours for the crash signals, which get the signal after it is reported.
 struct sigaction g_previous_crash_actions[NSIG]{};
+#else
+/// The exception code of a C++ exception.
+constexpr DWORD k_cpp_exception_code = 0xE06D7363;
+/// The exception code Windows gives a process that ended itself (STATUS_FATAL_APP_EXIT).
+constexpr DWORD k_abort_exception_code = 0x40000015;
+/// The filter installed before ours: the C++ runtime's, which ends the process for a C++ exception.
+LPTOP_LEVEL_EXCEPTION_FILTER g_previous_filter{nullptr};
+/// The C++ exception that ends the process, on the thread that threw it.
+thread_local EXCEPTION_POINTERS* t_uncaught_exception{nullptr};
 #endif
 
 constexpr std::size_t k_max_frames = 128;
@@ -64,6 +73,35 @@ constexpr std::size_t k_emergency_buf = 16384;
 auto demangle_exception_type(const std::exception& e) -> std::string
 {
     return cpptrace::demangle(typeid(e).name());
+}
+
+/// Why std::terminate was called, as far as the runtime tells.
+auto describe_termination() -> exception_info
+{
+    const auto exception = std::current_exception();
+    if(exception == nullptr)
+    {
+        // The Microsoft runtime does not tell which exception left a noexcept function, only that one was on its way.
+        if(std::uncaught_exceptions() > 0)
+        {
+            return {"Unknown Exception Type",
+                    "Terminate called because an exception left a noexcept function or a destructor"};
+        }
+        return {"Unknown", "Terminate called without an active exception"};
+    }
+    try
+    {
+        std::rethrow_exception(exception);
+    }
+    catch(const std::exception& e)
+    {
+        const std::string type = demangle_exception_type(e);
+        return {type, "Terminate called after throwing " + type + " : " + e.what()};
+    }
+    catch(...)
+    {
+        return {"Unknown Exception Type", "Terminate called after throwing an unknown exception"};
+    }
 }
 
 /// Writes each frame's address inside its module rather than in memory: it is the same in every run, so a
@@ -296,6 +334,8 @@ auto exception_code_name(DWORD code) noexcept -> const char*
             return "EXCEPTION_PRIV_INSTRUCTION";
         case EXCEPTION_NONCONTINUABLE_EXCEPTION:
             return "EXCEPTION_NONCONTINUABLE_EXCEPTION";
+        case k_cpp_exception_code:
+            return "C++ exception that nothing catches";
         default:
             return "Windows structured exception";
     }
@@ -320,18 +360,31 @@ auto is_fatal_exception_code(DWORD code) noexcept -> bool
         case EXCEPTION_FLT_STACK_CHECK:
         case EXCEPTION_PRIV_INSTRUCTION:
         case EXCEPTION_NONCONTINUABLE_EXCEPTION:
+        case k_cpp_exception_code:
             return true;
         default:
-            // Ignore breakpoints, C++ EH (0xE06D7363), and other non-fatal codes.
+            // Ignore breakpoints and other non-fatal codes.
             return false;
     }
 }
 
+/// Without @p exception_pointers, as after an abort, the minidump shows this thread where it is now.
 auto write_minidump_windows(EXCEPTION_POINTERS* exception_pointers) noexcept -> void
 {
-    if(!g_write_minidump || exception_pointers == nullptr)
+    if(!g_write_minidump)
     {
         return;
+    }
+    CONTEXT context{};
+    EXCEPTION_RECORD record{};
+    EXCEPTION_POINTERS here{&record, &context};
+    if(exception_pointers == nullptr)
+    {
+        RtlCaptureContext(&context);
+        record.ExceptionCode = k_abort_exception_code;
+        record.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+        record.ExceptionAddress = reinterpret_cast<void*>(&write_minidump_windows);
+        exception_pointers = &here;
     }
     char dump_path[560]{};
     std::size_t used = 0;
@@ -400,10 +453,7 @@ auto report_fatal_crash(const signal_info& sig_info, void* platform_context) noe
     emergency_write_cstr(sig_info.signal_name != nullptr ? sig_info.signal_name : "Unknown");
     emergency_write_cstr("\n");
 #if UNRAVEL_PLATFORM_WINDOWS
-    if(platform_context != nullptr)
-    {
-        write_minidump_windows(static_cast<EXCEPTION_POINTERS*>(platform_context));
-    }
+    write_minidump_windows(static_cast<EXCEPTION_POINTERS*>(platform_context));
 #else
     (void)platform_context;
 #endif
@@ -575,7 +625,53 @@ auto handle_signal(int sig) -> void
     }
 }
 
+[[noreturn]] void terminate_handler()
+{
+    if(g_handling.exchange(true, std::memory_order_acq_rel))
+    {
+        std::_Exit(128 + SIGABRT);
+    }
+    const exception_info exc_info = describe_termination();
+    emergency_write_cstr("\n========== FATAL TERMINATE ==========\n");
+    emergency_write_cstr(exc_info.exception_message.c_str());
+    emergency_write_cstr("\n");
 #if UNRAVEL_PLATFORM_WINDOWS
+    write_minidump_windows(t_uncaught_exception);
+#endif
+    char trace_buf[k_emergency_buf];
+    const std::size_t trace_len = capture_trace_text(trace_buf, sizeof(trace_buf));
+    emergency_write(trace_buf, trace_len);
+    emergency_write_cstr("========== END TERMINATE ==========\n");
+    trace_info trace{};
+    trace.formatted_trace.assign(trace_buf, trace_len);
+    if(g_exception_handler != nullptr)
+    {
+        try
+        {
+            g_exception_handler(exc_info, trace);
+        }
+        catch(...)
+        {
+        }
+    }
+    std::_Exit(128 + SIGABRT);
+}
+
+#if UNRAVEL_PLATFORM_WINDOWS
+/// Hands a C++ exception that nothing catches to the C++ runtime's own filter, which makes it the current exception
+/// and calls std::terminate: that reports it and does not return. Returns when another filter was there instead.
+void terminate_for_uncaught_exception(EXCEPTION_POINTERS* info)
+{
+    if(g_previous_filter == nullptr)
+    {
+        return;
+    }
+    // Each thread has a terminate handler of its own, and only the one that installed the handlers has ours.
+    std::set_terminate(terminate_handler);
+    t_uncaught_exception = info;
+    (void)g_previous_filter(info);
+}
+
 LONG WINAPI unhandled_exception_filter(EXCEPTION_POINTERS* info)
 {
     if(info == nullptr || info->ExceptionRecord == nullptr)
@@ -586,6 +682,10 @@ LONG WINAPI unhandled_exception_filter(EXCEPTION_POINTERS* info)
     if(!is_fatal_exception_code(code))
     {
         return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if(code == k_cpp_exception_code)
+    {
+        terminate_for_uncaught_exception(info);
     }
     if(g_handling.exchange(true, std::memory_order_acq_rel))
     {
@@ -622,64 +722,14 @@ auto posix_signal_handler(int sig, siginfo_t* info, void* /*ucontext*/) -> void
 }
 #endif
 
-[[noreturn]] void terminate_handler()
-{
-    if(g_handling.exchange(true, std::memory_order_acq_rel))
-    {
-        std::_Exit(128 + SIGABRT);
-    }
-    exception_info exc_info{
-        .exception_type = "Unknown",
-        .exception_message = "Terminate called without an active exception",
-    };
-    trace_info trace{};
-    try
-    {
-        const auto ptr = std::current_exception();
-        if(ptr != nullptr)
-        {
-            std::rethrow_exception(ptr);
-        }
-    }
-    catch(const std::exception& e)
-    {
-        exc_info.exception_type = demangle_exception_type(e);
-        exc_info.exception_message =
-            "Terminate called after throwing " + exc_info.exception_type + " : " + e.what();
-    }
-    catch(...)
-    {
-        exc_info.exception_type = "Unknown Exception Type";
-        exc_info.exception_message = "Terminate called after throwing an unknown exception";
-    }
-    emergency_write_cstr("\n========== FATAL TERMINATE ==========\n");
-    emergency_write_cstr(exc_info.exception_message.c_str());
-    emergency_write_cstr("\n");
-    char trace_buf[k_emergency_buf];
-    const std::size_t trace_len = capture_trace_text(trace_buf, sizeof(trace_buf));
-    emergency_write(trace_buf, trace_len);
-    emergency_write_cstr("========== END TERMINATE ==========\n");
-    trace.formatted_trace.assign(trace_buf, trace_len);
-    if(g_exception_handler != nullptr)
-    {
-        try
-        {
-            g_exception_handler(exc_info, trace);
-        }
-        catch(...)
-        {
-        }
-    }
-    std::_Exit(128 + SIGABRT);
-}
-
 auto install_platform_handlers() -> void
 {
 #if UNRAVEL_PLATFORM_WINDOWS
-    // Faults on every thread: access violations, stack overflow, illegal instructions. SIGSEGV, SIGILL and SIGFPE
-    // keep their default action: the CRT raises them for faults on the main thread alone, without the exception
-    // record a minidump needs, and with no handler for them it leaves those faults to this filter too.
-    SetUnhandledExceptionFilter(unhandled_exception_filter);
+    // What nothing handles, on every thread: C++ exceptions, and faults such as access violations, stack overflow and
+    // illegal instructions. SIGSEGV, SIGILL and SIGFPE keep their default action: the CRT raises them for faults on
+    // the main thread alone, without the exception record a minidump needs, and with no handler for them it leaves
+    // those faults to this filter too.
+    g_previous_filter = SetUnhandledExceptionFilter(unhandled_exception_filter);
     // abort() and console interrupts, which reach the process only as CRT signals.
     std::signal(SIGABRT, +[](int sig) { handle_signal(sig); });
     std::signal(SIGINT, +[](int sig) { handle_signal(sig); });

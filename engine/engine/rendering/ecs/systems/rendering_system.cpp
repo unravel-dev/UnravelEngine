@@ -218,7 +218,8 @@ void rendering_system::update_cluster_store(rtti::context& ctx)
     {
         return;
     }
-    if(ctx.get<settings>().graphics.cluster_rendering)
+    // Closing a project removes its settings before the frame ends.
+    if(ctx.has<settings>() && ctx.get<settings>().graphics.cluster_rendering)
     {
         // For the meshes that were drawn by views which do not run any more.
         cluster_store_->update();

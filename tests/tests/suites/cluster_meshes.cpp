@@ -23,6 +23,7 @@
  *   - a deploy builds the files of the models that draw from clusters, once, however many there are, and a pack gives them back;
  *   - meshes that come into the pool and leave it never share an entry, one takes room in every array or in none, and what they
  *     leave is taken again;
+ *   - a frame ends after the project closed, when what was drawn from clusters is still there and the settings are not;
  *   - the counts and sizes in clusters/clusters.sh are those of cluster_mesh.h and cluster_draw_list.h.
  */
 
@@ -30,6 +31,7 @@
 #include "shader_constants.h"
 
 #include <deploy/mesh_clusters.h>
+#include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/meta/rendering/mesh.hpp>
 #include <engine/rendering/camera.h>
@@ -37,11 +39,13 @@
 #include <engine/rendering/clusters/cluster_draw_list.h>
 #include <engine/rendering/clusters/cluster_mesh.h>
 #include <engine/rendering/clusters/cluster_pool.h>
+#include <engine/rendering/ecs/systems/rendering_system.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/mesh_triangles.h>
 #include <engine/rendering/pipeline/passes/gpu_frame_counts.h>
 #include <engine/rendering/pipeline/passes/pass_helpers.h>
+#include <engine/settings/settings.h>
 
 #include <filesystem/pack.h>
 #include <math/matrix_scale.hpp>
@@ -1410,6 +1414,29 @@ void test_the_pool_is_as_large_as_it_has_to_be()
     check(!is_pool_loose(0, 0) && is_pool_loose(0, 1) && is_pool_loose(49, 100), "one is once most of it is free");
 }
 
+/// Runs on a device: the system makes uniforms.
+void test_a_frame_ends_without_a_project(rtti::context& ctx)
+{
+    std::printf("test_a_frame_ends_without_a_project\n");
+    rendering_system rendering;
+    require(rendering.init(ctx), "the rendering system starts");
+    ctx.add<settings>().graphics.cluster_rendering = true;
+    rendering.get_cluster_store();
+    rendering.on_frame_end(ctx, {});
+    ctx.remove<settings>();
+    bool has_ended = true;
+    try
+    {
+        rendering.on_frame_end(ctx, {});
+    }
+    catch(const std::exception&)
+    {
+        has_ended = false;
+    }
+    check(has_ended, "the frame in which a project with clusters closes ends");
+    rendering.deinit(ctx);
+}
+
 void test_shader_constants_match()
 {
     std::printf("test_shader_constants_match\n");
@@ -1478,9 +1505,25 @@ void test_shader_constants_match()
                             {"GPU_COUNT_WORDS", gpu_count_words}});
 }
 
+void run_device_cases(rtti::context& ctx)
+{
+    bgfx::Init init;
+    init.type = bgfx::RendererType::Noop;
+    if(gfx::init(init))
+    {
+        RUN_CASE(test_a_frame_ends_without_a_project(ctx));
+        // The shaders the system asked for go before the device does.
+        ctx.get_cached<asset_manager>().unload_all();
+    }
+    else
+    {
+        check(false, "bgfx initialises on the Noop renderer");
+    }
+    gfx::shutdown();
+}
+
 void run_cluster_meshes_suite(rtti::context& ctx)
 {
-    (void)ctx;
     RUN_CASE(test_clusters_hold_the_mesh());
     RUN_CASE(test_what_is_drawn_is_closed());
     RUN_CASE(test_far_views_draw_less());
@@ -1506,6 +1549,7 @@ void run_cluster_meshes_suite(rtti::context& ctx)
     RUN_CASE(test_the_pool_keeps_meshes_apart());
     RUN_CASE(test_the_pool_is_as_large_as_it_has_to_be());
     RUN_CASE(test_shader_constants_match());
+    run_device_cases(ctx);
 }
 
 } // namespace

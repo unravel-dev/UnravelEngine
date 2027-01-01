@@ -52,8 +52,8 @@ Crashes, hangs and logs
   interleaving. Do not loop restarts. Work that frees state others hold across a wait is queued
   with `invoke_on_process`.
 - `CrashLog.txt` lies beside `Log.txt` and is append-only, older crashes above: the crash just
-  reproduced is the last `FATAL CRASH` block. On Windows `CrashLog.dmp` beside it is the last
-  crash's minidump.
+  reproduced is the last `FATAL CRASH` block, or `FATAL TERMINATE` for a C++ exception that nothing
+  caught. On Windows `CrashLog.dmp` beside it is the last crash's minidump.
 - A lost device logs `[Device Lost]` with the driver's cause; at the end of that frame bgfx
   moves to its Noop renderer and the program runs on, drawing nothing. The next frame the engine
   raises `on_graphics_device_lost`: the editor stops play and asks in a system dialog whether to
