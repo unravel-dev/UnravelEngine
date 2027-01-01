@@ -46,7 +46,7 @@ of the same kind (`style_sheet` for a text asset, `physics_material` for an engi
   `ex::get_format_version<T>()` for that.
 - A setting that falls back to a project default (texture compression, audio codec) goes into the
   compile-parameters string the manifest records, so a change of the project default recompiles
-  (`needs_recompilation` in `asset_watcher.cpp` compares it).
+  (`needs_recompilation` in `asset_watcher.cpp` compares it, through `compile_parameters.h`, which names these types).
 
 ## A new importer setting type or importer
 

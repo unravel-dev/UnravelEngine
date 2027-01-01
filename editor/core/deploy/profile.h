@@ -233,7 +233,8 @@ auto get_profile_folder(const fs::path& project_root, const std::string& name) -
 
 /// Whether a project settings property may differ per profile. Layers and input actions may not, since
 /// scenes and scripts name them; nor the Game view's list of resolutions, an editor setting the Game view
-/// keeps a choice from; nor the build section, which the deploy writes.
+/// keeps a choice from; nor the build section, which the deploy writes; nor the defaults of models, which every
+/// profile ships as the editor compiled them.
 auto is_overridable_settings_path(hpp::string_view path) -> bool;
 /// Whether a deploy settings property may differ per profile: every one but the deploy location, which
 /// all profiles share (each builds into a folder of its own in it).

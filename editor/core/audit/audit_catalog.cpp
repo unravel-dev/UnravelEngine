@@ -955,6 +955,19 @@ auto make_rules() -> std::vector<rule>
                     "Set Assets > Audio > Default Compression to Normal.",
                     {},
                     true});
+    list.push_back({rules::SMALL_MESHES_FROM_CLUSTERS,
+                    "Small Meshes Drawn From Clusters",
+                    severity::info,
+                    area::cpu | area::gpu,
+                    rule_source::settings,
+                    "The project draws submeshes of fewer triangles from clusters than a new project does. Each copy of them "
+                    "takes a draw call of its own then, while copies that draw LODs share one, so thousands of small props "
+                    "can take twice the time.",
+                    "Keep the lower value when most of the project's small models stand in a scene once or a few times. "
+                    "Otherwise set Assets > Meshes > Default Min Cluster Triangles back to 4096, and lower Min Cluster "
+                    "Triangles in the import settings of the models that gain from it.",
+                    {},
+                    true});
     list.push_back({rules::PHYSICS_RATE,
                     "High Physics Rate",
                     severity::info,

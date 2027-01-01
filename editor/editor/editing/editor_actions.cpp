@@ -5,9 +5,8 @@
 #include "threadpp/thread.h"
 
 #include <asset_compiler/asset_manifest.h>
-#include <asset_compiler/audio_compression.h>
+#include <asset_compiler/compile_parameters.h>
 #include <asset_compiler/project_libraries.h>
-#include <asset_compiler/texture_target.h>
 #include <editor/assets/asset_actions.h>
 #include <editor/assets/asset_watcher.h>
 #include <editor/assets/browser_asset_types.h>
@@ -1331,10 +1330,9 @@ void editor_actions::open_workspace_on_file(const fs::path& file, int line)
 
 namespace
 {
-/// Touches the sources of every asset of type T in `group` (that `is_wanted` keeps, when given), so the asset watcher
-/// imports them again.
-template<typename T>
-void touch_assets(const std::string& group, const std::function<bool(const std::string& key)>& is_wanted = {})
+/// Touches the file `get_file` names for the key of each asset of type T in `group`, where it names one.
+template<typename T, typename GetFile>
+void touch_files_of_assets(const std::string& group, const GetFile& get_file)
 {
     auto& ctx = engine::context();
     auto& am = ctx.get_cached<asset_manager>();
@@ -1344,15 +1342,41 @@ void touch_assets(const std::string& group, const std::function<bool(const std::
         {
             for(auto& asset : assets)
             {
-                if(is_wanted && !is_wanted(asset.id()))
+                const fs::path file = get_file(asset.id());
+                if(!file.empty())
                 {
-                    continue;
+                    fs::watcher::touch(file, false);
                 }
-                fs::error_code ec;
-                auto path = fs::absolute(fs::resolve_protocol(asset.id()).string(), ec);
-                fs::watcher::touch(path, false);
             }
         });
+}
+
+/// Touches the sources of every asset of type T in `group`, so the asset watcher imports them again.
+template<typename T>
+void touch_assets(const std::string& group)
+{
+    touch_files_of_assets<T>(group,
+                             [](const std::string& key)
+                             {
+                                 fs::error_code ec;
+                                 return fs::absolute(fs::resolve_protocol(key).string(), ec);
+                             });
+}
+
+/// Makes the asset watcher compile the assets of type T in `group` that compile with other parameters now than they were
+/// compiled with. Their .meta files are touched: for a touched source the watcher writes the .meta again, where a field that an
+/// older engine did not write makes the source count as changed.
+template<typename T>
+void compile_outdated_assets(const std::string& group)
+{
+    touch_files_of_assets<T>(group,
+                             [](const std::string& key)
+                             {
+                                 const bool is_current =
+                                     asset_compiler::is_compiled_with_parameters(asset_reader::resolve_compiled_path(key),
+                                                                                 asset_compiler::get_editor_compile_parameters<T>(key));
+                                 return is_current ? fs::path{} : asset_writer::resolve_meta_file_for_key(key);
+                             });
 }
 } // namespace
 
@@ -1451,24 +1475,17 @@ void editor_actions::recompile_textures(const std::string& group)
 
 void editor_actions::recompile_outdated_textures(const std::string& group)
 {
-    touch_assets<gfx::texture>(group,
-                               [](const std::string& key)
-                               {
-                                   return !asset_compiler::is_compiled_with_parameters(
-                                       asset_reader::resolve_compiled_path(key),
-                                       asset_compiler::get_editor_texture_compile_parameters(key));
-                               });
+    compile_outdated_assets<gfx::texture>(group);
 }
 
 void editor_actions::recompile_outdated_audio_clips(const std::string& group)
 {
-    touch_assets<audio_clip>(group,
-                             [](const std::string& key)
-                             {
-                                 return !asset_compiler::is_compiled_with_parameters(
-                                     asset_reader::resolve_compiled_path(key),
-                                     asset_compiler::get_editor_audio_compile_parameters(key));
-                             });
+    compile_outdated_assets<audio_clip>(group);
+}
+
+void editor_actions::recompile_outdated_meshes(const std::string& group)
+{
+    compile_outdated_assets<mesh>(group);
 }
 
 auto editor_actions::migrate_prefabs(rtti::context& ctx, size_t* total_count) -> size_t

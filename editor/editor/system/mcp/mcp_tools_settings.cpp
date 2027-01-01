@@ -72,6 +72,7 @@ auto reflected_rows() -> const std::vector<reflected_row>&
         {"splash", "logos"},
         {"assets", "texture"},
         {"assets", "audio"},
+        {"assets", "mesh"},
         {"resolution", "orientation"},
         {"resolution", "resolutions"},
         {"global_illumination", "global_illumination_quality"},

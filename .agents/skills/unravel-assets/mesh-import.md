@@ -14,6 +14,9 @@ Normal maps of a model: [texture-import.md](texture-import.md).
   past the scene's meshes. Keep both checks in any new geometry path (`mesh_import_geometry.cpp`).
 - A file without meshes (animation-only, or Import Meshes off) compiles its clips and materials and an empty model,
   which loads.
+- What a model takes from the project's defaults (`mesh_defaults.h`) goes into its manifest's compile parameters only where
+  it differs from the engine's own default, so a model compiled before such a setting existed stays current. A
+  model that only such a parameter changed for is written again without an import (`update_min_cluster_triangles`).
 - A change to the mesh compile output (geometry, LODs, SDF bake, cards, skin) bumps `ex::get_format_version<mesh>()`, or
   projects keep the old one; the comment there lists what each version changed.
 

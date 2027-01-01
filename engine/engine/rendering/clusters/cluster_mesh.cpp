@@ -374,14 +374,19 @@ auto get_cluster_config() -> clodConfig
     return config;
 }
 
+/// Whether submesh @p submesh of @p source has clusters. One with few triangles draws its levels of detail (takes_clusters).
+auto has_clusters(mesh& source, uint32_t submesh) -> bool
+{
+    const mesh::submesh* info = source.get_submesh(submesh, 0);
+    return info != nullptr && info->dense_lods > 0;
+}
+
 /// The clusters of submesh @p submesh of @p source, as those of a mesh of its own.
 auto build_submesh_clusters(mesh& source, uint32_t submesh) -> cluster_mesh
 {
     cluster_mesh out;
     out.submeshes.emplace_back();
-    const mesh::submesh* info = source.get_submesh(submesh, 0);
-    // One with few triangles draws its levels of detail (takes_clusters).
-    if(info == nullptr || info->dense_lods == 0)
+    if(!has_clusters(source, submesh))
     {
         return out;
     }
@@ -577,6 +582,16 @@ auto build_cluster_mesh(mesh& source, bool is_parallel) -> cluster_mesh
     return out;
 }
 
+auto get_cluster_mesh_fingerprint(mesh& source) -> std::string
+{
+    std::string fingerprint = get_mesh_triangles_fingerprint(source) + '|';
+    for(uint32_t submesh = 0; submesh < uint32_t(source.get_submeshes_count(0)); ++submesh)
+    {
+        fingerprint += has_clusters(source, submesh) ? '1' : '0';
+    }
+    return fingerprint;
+}
+
 auto read_cluster_mesh_file(const fs::path& file, const std::string& fingerprint) -> hpp::optional<cluster_mesh>
 {
     fs::readable_file opened;
@@ -654,7 +669,7 @@ auto load_or_build_cluster_mesh(mesh& source, const fs::path& file) -> cluster_m
     {
         return build_cluster_mesh(source);
     }
-    const std::string fingerprint = get_mesh_triangles_fingerprint(source);
+    const std::string fingerprint = get_cluster_mesh_fingerprint(source);
     if(auto kept = read_cluster_mesh_file(file, fingerprint))
     {
         return std::move(*kept);

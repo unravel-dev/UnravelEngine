@@ -8,8 +8,7 @@
 #include <asset_compiler/asset_dependencies.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <asset_compiler/asset_manifest.h>
-#include <asset_compiler/audio_compression.h>
-#include <asset_compiler/texture_target.h>
+#include <asset_compiler/compile_parameters.h>
 #include <engine/assets/impl/asset_reader.h>
 #include <engine/assets/impl/asset_writer.h>
 #include <engine/assets/asset_dependency_graph.h>
@@ -129,11 +128,11 @@ auto needs_recompilation(const fs::path& source_file_path, const fs::path& compi
         return true;
     }
 
-    // A texture's parameters come from the project's defaults too, and a manifest from before they were recorded
-    // names none: the defaults it was compiled with are unknown, so it compiles again.
-    if constexpr(std::is_same_v<T, gfx::texture>)
+    // An asset on Project Default compiles again when the project's default changed while the project was closed. A texture's
+    // manifest from before its parameters were recorded names none: the defaults it was compiled with are unknown.
+    if constexpr(asset_compiler::follows_import_defaults<T>)
     {
-        if(manifest.compile_parameters != asset_compiler::get_editor_texture_compile_parameters(source_file_path))
+        if(manifest.compile_parameters != asset_compiler::get_editor_compile_parameters<T>(source_file_path))
         {
             // Every texture once after an engine update changes the parameters: no warning each.
             APPLOG_INFO("Compile parameters changed for {}, recompilation needed", compiled_output_path.string());
@@ -161,15 +160,6 @@ auto needs_recompilation(const fs::path& source_file_path, const fs::path& compi
         if(!fs::exists(get_video_data_file(compiled_output_path.string()), err))
         {
             APPLOG_WARNING("Video data file does not exist for {}, recompilation needed", compiled_output_path.string());
-            return true;
-        }
-    }
-    // A clip on Project Default compiles again when the project's default changed while the project was closed.
-    if constexpr(std::is_same_v<T, audio_clip>)
-    {
-        if(manifest.compile_parameters != asset_compiler::get_editor_audio_compile_parameters(source_file_path))
-        {
-            APPLOG_INFO("Compile parameters changed for {}, recompilation needed", compiled_output_path.string());
             return true;
         }
     }

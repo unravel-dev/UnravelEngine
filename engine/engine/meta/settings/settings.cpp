@@ -108,6 +108,26 @@ REFLECT_INLINE(settings::asset_settings::audio_importer_settings)
         });
 }
 
+REFLECT_INLINE(settings::asset_settings::mesh_importer_settings)
+{
+    entt::meta_factory<settings::asset_settings::mesh_importer_settings>{}
+        .type("mesh_importer_settings"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "mesh_importer_settings"},
+            entt::attribute{"pretty_name", "Mesh Importer Settings"},
+        })
+        .data<&settings::asset_settings::mesh_importer_settings::default_min_cluster_triangles>("default_min_cluster_triangles"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "default_min_cluster_triangles"},
+            entt::attribute{"pretty_name", "Default Min Cluster Triangles"},
+            entt::attribute{"tooltip",
+                            "The fewest triangles a submesh needs to be drawn from clusters, for the models whose own "
+                            "value is Project Default. A lower one draws more of a scene from clusters, and 0 all of it, "
+                            "but each copy of a small model then takes a draw call of its own. A change "
+                            "reaches those models without importing them again."},
+        });
+}
+
 REFLECT_INLINE(settings::asset_settings)
 {
     entt::meta_factory<settings::asset_settings>{}
@@ -127,6 +147,12 @@ REFLECT_INLINE(settings::asset_settings)
             entt::attribute{"name", "audio"},
             entt::attribute{"pretty_name", "Audio"},
             entt::attribute{"tooltip", "Import settings an audio clip uses while its own are 'project_default'."},
+        })
+        .data<&settings::asset_settings::mesh>("mesh"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "mesh"},
+            entt::attribute{"pretty_name", "Meshes"},
+            entt::attribute{"tooltip", "Import settings a model uses while its own are 'project_default'."},
         });
 }
 
@@ -152,16 +178,28 @@ LOAD_INLINE(settings::asset_settings::audio_importer_settings)
     try_load(ar, ser20::make_nvp("default_compression", obj.default_compression));
 }
 
+SAVE_INLINE(settings::asset_settings::mesh_importer_settings)
+{
+    try_save(ar, ser20::make_nvp("default_min_cluster_triangles", obj.default_min_cluster_triangles));
+}
+
+LOAD_INLINE(settings::asset_settings::mesh_importer_settings)
+{
+    try_load(ar, ser20::make_nvp("default_min_cluster_triangles", obj.default_min_cluster_triangles));
+}
+
 SAVE_INLINE(settings::asset_settings)
 {
     try_save(ar, ser20::make_nvp("texture", obj.texture));
     try_save(ar, ser20::make_nvp("audio", obj.audio));
+    try_save(ar, ser20::make_nvp("mesh", obj.mesh));
 }
 
 LOAD_INLINE(settings::asset_settings)
 {
     try_load(ar, ser20::make_nvp("texture", obj.texture));
     try_load(ar, ser20::make_nvp("audio", obj.audio));
+    try_load(ar, ser20::make_nvp("mesh", obj.mesh));
 }
 
 

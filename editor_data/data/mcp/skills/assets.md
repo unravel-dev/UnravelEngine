@@ -110,6 +110,15 @@ inside the project).
   project's textures they reach in the editor; assets_recompile_textures
   (prefix, default app:/data; wait_ms to wait for each) compiles them again on
   demand.
+- Models: model.min_cluster_triangles is the fewest triangles a submesh needs to
+  be drawn from clusters while the setting graphics.cluster_rendering is on
+  ("project_default", "triangles_0" for all of them, "triangles_256" to
+  "triangles_16384"). Lower it for a model of many small submeshes that stands in
+  a scene once or a few times, such as a building; models with many copies draw
+  faster with it high, since copies drawn from clusters do not share a draw call.
+  "project_default" follows the setting assets.mesh.default_min_cluster_triangles
+  (triangles_4096), which every profile shares. Changing that one updates the models
+  it reaches without importing them again.
 - assets_reimport_batch imports keys again and waits until each has reloaded.
 - In the editor, several textures, audio clips or meshes selected together
   (Content Browser ctrl-click, or selection_set {asset, "mode":"add"}) share one

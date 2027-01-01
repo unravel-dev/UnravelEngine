@@ -1143,6 +1143,30 @@ void test_audio_voices_rule()
           "128 voices are reported for a phone and not for a desktop");
 }
 
+void test_small_meshes_from_clusters_rule()
+{
+    using triangles = unravel::mesh_importer_meta::model_meta::cluster_triangles;
+    audit::input in;
+    in.profiles = {make_profile("Desktop", target_platform::desktop, {})};
+    auto& resolved = in.profiles.front().resolved;
+    const auto is_reported = [&in]()
+    {
+        return has_issue_for(check_with(in, &audit::detail::check_settings),
+                             audit::rules::SMALL_MESHES_FROM_CLUSTERS,
+                             "assets/mesh/default_min_cluster_triangles",
+                             "Desktop");
+    };
+    resolved.graphics.cluster_rendering = true;
+    check(!is_reported(), "a new project's default is not reported");
+    resolved.assets.mesh.default_min_cluster_triangles = triangles::triangles_0;
+    check(is_reported(), "one that draws small meshes from clusters is");
+    resolved.graphics.cluster_rendering = false;
+    check(!is_reported(), "but not while the project draws nothing from clusters");
+    resolved.graphics.cluster_rendering = true;
+    resolved.assets.mesh.default_min_cluster_triangles = triangles::triangles_16384;
+    check(!is_reported(), "nor one that draws fewer meshes from clusters");
+}
+
 void test_settings_rules()
 {
     unravel::settings base;
@@ -2926,6 +2950,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_heavy_morph_rule());
         RUN_CASE(test_duplicate_files(temp / "duplicates"));
         RUN_CASE(test_settings_rules());
+        RUN_CASE(test_small_meshes_from_clusters_rule());
         RUN_CASE(test_web_phone_settings_rule());
         RUN_CASE(test_physics_slow_motion_rule());
         RUN_CASE(test_audio_voices_rule());

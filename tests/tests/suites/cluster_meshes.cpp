@@ -1152,6 +1152,35 @@ void test_a_faceted_mesh_fills_its_clusters()
     check(finest * cluster_max_vertices / 3 <= triangle_count + triangle_count / 4, "the clusters at full detail are nearly full");
 }
 
+void test_the_file_follows_the_triangle_limit()
+{
+    std::printf("test_the_file_follows_the_triangle_limit\n");
+    const auto load = [](uint32_t min_cluster_triangles, mesh& out)
+    {
+        mesh::load_data data = make_rock_data(80, 120);
+        const uint32_t few = 1000;
+        add_submeshes(data, {data.triangle_count - few, few});
+        data.min_cluster_triangles = min_cluster_triangles;
+        require(out.load_mesh(std::move(data), false), "the rock loads");
+    };
+    const fs::path file = temp_path("cluster_meshes_limit.clusters");
+    fs::error_code ec;
+    fs::remove(file, ec);
+    mesh usual;
+    load(mesh::DEFAULT_MIN_CLUSTER_TRIANGLES, usual);
+    const cluster_mesh few_left_out = load_or_build_cluster_mesh(usual, file);
+    check(!few_left_out.get_ranges(0).empty() && few_left_out.get_ranges(1).empty(), "the small submesh has no clusters");
+    mesh lower;
+    load(512, lower);
+    check(!read_cluster_mesh_file(file, get_cluster_mesh_fingerprint(lower)), "a lower limit that takes it in needs another file");
+    const cluster_mesh all = load_or_build_cluster_mesh(lower, file);
+    check(!all.get_ranges(0).empty() && !all.get_ranges(1).empty(), "which has clusters for it");
+    mesh lowest;
+    load(0, lowest);
+    check(bool(read_cluster_mesh_file(file, get_cluster_mesh_fingerprint(lowest))), "one that takes in no more reads the same file");
+    fs::remove(file, ec);
+}
+
 void test_a_game_reads_its_pack()
 {
     std::printf("test_a_game_reads_its_pack\n");
@@ -1163,7 +1192,7 @@ void test_a_game_reads_its_pack()
     mesh source;
     load_rock(60, 90, source);
     const cluster_mesh built = build_cluster_mesh(source);
-    const std::string fingerprint = get_mesh_triangles_fingerprint(source);
+    const std::string fingerprint = get_cluster_mesh_fingerprint(source);
     require(write_cluster_mesh_file(file, fingerprint, built), "the clusters are written");
     std::string error;
     require(fs::write_pack(folder / "app.pack", {{"compiled/rock.fbx.asset.clusters", file}}, {}, error), "the pack is written: " + error);
@@ -1447,6 +1476,7 @@ void run_cluster_meshes_suite(rtti::context& ctx)
     RUN_CASE(test_submeshes_stay_apart());
     RUN_CASE(test_a_faceted_mesh_fills_its_clusters());
     RUN_CASE(test_cluster_files());
+    RUN_CASE(test_the_file_follows_the_triangle_limit());
     RUN_CASE(test_a_game_reads_its_pack());
     RUN_CASE(test_a_deploy_builds_the_files());
     RUN_CASE(test_a_deploy_of_more_models_than_threads_ends());

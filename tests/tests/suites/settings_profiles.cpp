@@ -51,6 +51,7 @@
 #include <asset_compiler/asset_compiler.h>
 #include <asset_compiler/asset_manifest.h>
 #include <asset_compiler/audio_compression.h>
+#include <asset_compiler/mesh_defaults.h>
 #include <asset_compiler/texture_target.h>
 #include <asset_compiler/vorbis_encoder.h>
 #include <audit/audit_catalog.h>
@@ -74,6 +75,7 @@
 #include <engine/meta/audio/audio_clip.hpp>
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/meta/assets/asset_importer_meta.hpp>
+#include <engine/rendering/mesh.h>
 #include <filesystem/filesystem.h>
 #include <graphics/format.h>
 #include <graphics/utils/bgfx_utils.h>
@@ -306,6 +308,8 @@ void test_sparse_overrides()
     check(deployment::is_overridable_settings_path("assets/audio/default_compression") &&
               deployment::is_overridable_settings_path("assets/texture/default_compression"),
           "the audio and texture defaults are per profile: a profile's deploys cook their own variants");
+    check(!deployment::is_overridable_settings_path("assets/mesh/default_min_cluster_triangles"),
+          "every profile shares the model defaults: deploys ship the models the editor compiled");
 
     {
         settings before;
@@ -897,6 +901,49 @@ void test_texture_parameters()
     android.defaults.default_max_size = desktop.defaults.default_max_size;
     check(ac::resolve_texture_parameters(importer, android) == ac::resolve_texture_parameters(importer, desktop),
           "an uncompressed texture compiles the same for every format family");
+}
+
+void test_mesh_cluster_triangles()
+{
+    std::printf("test_mesh_cluster_triangles\n");
+    using unravel::mesh;
+    using unravel::mesh_importer_meta;
+    using triangles = mesh_importer_meta::model_meta::cluster_triangles;
+    mesh_importer_meta importer;
+    settings::asset_settings::mesh_importer_settings defaults;
+    check(importer.model.min_cluster_triangles == triangles::project_default &&
+              ac::resolve_min_cluster_triangles(importer, defaults) == mesh::DEFAULT_MIN_CLUSTER_TRIANGLES,
+          "a new model follows a new project's default, which is the engine's");
+    check(ac::get_mesh_compile_parameters(mesh::DEFAULT_MIN_CLUSTER_TRIANGLES).empty(),
+          "its manifest records nothing, as that of a model compiled before the setting");
+    defaults.default_min_cluster_triangles = triangles::project_default;
+    check(ac::resolve_min_cluster_triangles(importer, defaults) == mesh::DEFAULT_MIN_CLUSTER_TRIANGLES,
+          "a project default of Project Default is the engine's too");
+    defaults.default_min_cluster_triangles = triangles::triangles_0;
+    check(ac::resolve_min_cluster_triangles(importer, defaults) == 0, "it follows a changed project default");
+    importer.model.min_cluster_triangles = triangles::triangles_1024;
+    check(ac::resolve_min_cluster_triangles(importer, defaults) == 1024, "a model's own setting wins");
+    check(!ac::get_mesh_compile_parameters(0).empty() && ac::get_mesh_compile_parameters(0) != ac::get_mesh_compile_parameters(1024),
+          "the parameters a manifest records tell the numbers apart");
+
+    const std::string key = std::string("app:/") + TEXTURE_FOLDER + "/house.fbx";
+    const fs::path source = fs::resolve_protocol(key);
+    fs::error_code ec;
+    fs::create_directories(source.parent_path(), ec);
+    unravel::asset_meta meta;
+    meta.importer = std::make_shared<mesh_importer_meta>(importer);
+    unravel::save_to_file(source.string() + ".meta", meta);
+    check(ac::read_mesh_importer(key).model.min_cluster_triangles == triangles::triangles_1024, "a model's .meta keeps the setting");
+
+    const auto previous_defaults = ac::get_editor_mesh_defaults();
+    ac::set_editor_mesh_defaults(defaults);
+    check(ac::get_editor_mesh_compile_parameters(key) == ac::get_mesh_compile_parameters(1024), "the editor compiles the model with it");
+    fs::remove(source.string() + ".meta", ec);
+    check(ac::get_editor_mesh_compile_parameters(key) == ac::get_mesh_compile_parameters(0),
+          "and with the project's default once the model names none");
+    check(ac::get_editor_mesh_compile_parameters("engine:/data/meshes/cube.emesh").empty(),
+          "the engine's models follow a new project's default");
+    ac::set_editor_mesh_defaults(previous_defaults);
 }
 
 void test_srgb_textures(const fs::path& root)
@@ -1845,6 +1892,7 @@ void run_settings_profiles_suite(rtti::context& ctx)
         RUN_CASE(test_unreadable_profile(temp / "unreadable"));
         RUN_CASE(test_astc_blocks());
         RUN_CASE(test_texture_parameters());
+        RUN_CASE(test_mesh_cluster_triangles());
         RUN_CASE(test_srgb_textures(temp / "srgb"));
         RUN_CASE(test_alpha_coverage_mips(temp / "alpha_coverage"));
         RUN_CASE(test_engine_texture_plan(temp / "engine_texture_plan"));

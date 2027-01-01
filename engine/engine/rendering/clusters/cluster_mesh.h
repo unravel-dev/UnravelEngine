@@ -190,11 +190,16 @@ ENGINE_EXPORT auto build_cluster_mesh(mesh& source, bool is_parallel = true) -> 
 /// there. An empty @p file keeps nothing. Runs as build_cluster_mesh does.
 ENGINE_EXPORT auto load_or_build_cluster_mesh(mesh& source, const fs::path& file) -> cluster_mesh;
 
-/// The clusters of the mesh whose fingerprint is @p fingerprint from @p file; nothing when the file holds another mesh or
-/// another version, or is missing or damaged.
+/// What the clusters of @p source are built from, to tell whether a file holds them: its triangles, and which of its submeshes
+/// have enough to be drawn from clusters.
+ENGINE_EXPORT auto get_cluster_mesh_fingerprint(mesh& source) -> std::string;
+
+/// The clusters in @p file of the mesh whose get_cluster_mesh_fingerprint is @p fingerprint; nothing when the file holds those of
+/// another mesh or another version, or is missing or damaged.
 ENGINE_EXPORT auto read_cluster_mesh_file(const fs::path& file, const std::string& fingerprint) -> hpp::optional<cluster_mesh>;
 
-/// Writes @p built, the clusters of the mesh whose fingerprint is @p fingerprint, to @p file, whole or not at all.
+/// Writes @p built, the clusters of the mesh whose get_cluster_mesh_fingerprint is @p fingerprint, to @p file, whole or not at
+/// all.
 ENGINE_EXPORT auto write_cluster_mesh_file(const fs::path& file, const std::string& fingerprint, const cluster_mesh& built)
     -> bool;
 

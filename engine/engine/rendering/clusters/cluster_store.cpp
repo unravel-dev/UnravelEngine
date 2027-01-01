@@ -31,7 +31,7 @@ constexpr uint32_t most_pool_wait_frames = 300;
 /// The clusters of @p source, which a game shipped in @p file; none without them.
 auto read_shipped_clusters(mesh& source, const fs::path& file) -> cluster_mesh
 {
-    if(auto shipped = read_cluster_mesh_file(file, get_mesh_triangles_fingerprint(source)))
+    if(auto shipped = read_cluster_mesh_file(file, get_cluster_mesh_fingerprint(source)))
     {
         return std::move(*shipped);
     }

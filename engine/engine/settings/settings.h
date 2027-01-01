@@ -93,9 +93,12 @@ struct settings
             friend auto operator==(const audio_importer_settings& lhs, const audio_importer_settings& rhs) -> bool = default;
         } audio;
 
-        struct mesh_settings
+        /// Import settings a model uses while its own are Project Default.
+        struct mesh_importer_settings
         {
-            friend auto operator==(const mesh_settings& lhs, const mesh_settings& rhs) -> bool = default;
+            mesh_importer_meta::model_meta::cluster_triangles default_min_cluster_triangles{
+                mesh_importer_meta::model_meta::cluster_triangles::triangles_4096};
+            friend auto operator==(const mesh_importer_settings& lhs, const mesh_importer_settings& rhs) -> bool = default;
         } mesh;
 
         friend auto operator==(const asset_settings& lhs, const asset_settings& rhs) -> bool = default;

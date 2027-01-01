@@ -34,7 +34,7 @@ auto cook_clusters_of(const std::string& key) -> cook_outcome
     mesh model;
     if(load_compiled_model(compiled, model))
     {
-        const std::string fingerprint = get_mesh_triangles_fingerprint(model);
+        const std::string fingerprint = get_cluster_mesh_fingerprint(model);
         if(read_cluster_mesh_file(file, fingerprint))
         {
             outcome.files.push_back(file.generic_string());

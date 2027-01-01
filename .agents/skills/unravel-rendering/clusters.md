@@ -11,6 +11,10 @@ the buffers.
   the mask pass, the G-buffer of probe captures and thumbnails, draw LODs. Both paths keep their error under a third of a pixel
   of a view 1080 high (`lod_screen_sizes.h`); a project may allow clusters more, up to a pixel
   (`graphics.cluster_pixel_error`).
+- A submesh has clusters from `mesh::load_data::min_cluster_triangles` triangles on: a model's Min Cluster Triangles, or the
+  project's default (`editor/core/asset_compiler/mesh_defaults.h`). Each copy drawn from clusters costs an indirect draw, where
+  copies that draw LODs share one, so a low number suits models that stand in a scene a few times. The number is compiled into
+  the model, and the file of clusters is built again when it takes in other submeshes (`get_cluster_mesh_fingerprint`).
 - Compute writes an index buffer over the mesh's own vertices, and the batches' own programs draw it indirectly, so a material
   needs nothing for it. One whose graph moves vertices keeps its LODs: its clusters' bounds and their stored positions hold the
   mesh as it is.
