@@ -197,6 +197,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `scene change recorder` | the record a script command's undo step is made from: undo and redo give byte-equal scene saves; it saves only what it touches |
 | `transform math` | `math::transform_t` and the rotation helpers |
 | `transform parity` | `math::transform_t` against `math::transform_legacy_t` and double references, far from the origin included |
+| `crash log` | `engine/core/crash/`: what `CrashLog.txt` says after an exception that nothing catches, on a bare thread, on a `std::thread` and from a noexcept function, and after a fault; each crash is a runner of its own |
 | `curve` | `math::curve` and `math::gradient` |
 
 ## Physics, animation, audio

@@ -50,9 +50,14 @@ struct crash_handlers
 /**
  * @brief Install crash handlers once for the process.
  *
- * On Windows installs SetUnhandledExceptionFilter (primary for AVs) plus CRT
- * signals. On POSIX installs sigaction with an alternate stack. Always installs
- * std::terminate. User callbacks are best-effort after a crash-safe log write.
+ * On Windows installs SetUnhandledExceptionFilter (faults and C++ exceptions that
+ * nothing catches, on every thread) plus CRT signals. On POSIX installs sigaction
+ * with an alternate stack. Always installs std::terminate. User callbacks are
+ * best-effort after a crash-safe log write.
+ *
+ * An exception that nothing catches is reported with its type and message. On Windows
+ * the runtime keeps those to itself when the exception leaves a std::thread or a
+ * noexcept function: the entry then has the stack of the throw and the minidump.
  */
 auto install_handlers(const crash_handlers& handlers) -> void;
 
