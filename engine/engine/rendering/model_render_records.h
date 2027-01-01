@@ -80,7 +80,9 @@ struct model_draw_material
     bool splits_mirrored{false};
     /// The translucency pass draws the surface, not the G-buffer (graph_material::is_forward).
     bool is_forward{false};
-    /// Draws of clusters can take the materials of the surface and of its shadow (can_draw_clusters).
+    /// Its rigid submeshes may be drawn from clusters, whatever level of detail they ask for (model_draw::takes_clusters): draws of
+    /// clusters can take the materials of the surface and of its shadow (can_draw_clusters), and nothing but the size on screen
+    /// picks the model's level (model::has_lod_settings), among those of one mesh.
     bool takes_clusters{false};
 };
 
@@ -111,8 +113,12 @@ struct model_draw
     uint32_t model_lod{0};
     bool is_skinned{false};
     bool is_mirrored{false};
-    /// mesh::submesh::dense_lods.
-    uint8_t dense_lods{0};
+
+    /// Whether it may be drawn from clusters.
+    auto takes_clusters() const -> bool
+    {
+        return !is_skinned && material->takes_clusters;
+    }
 
     /// What the G-buffer batches it by.
     auto get_key() const -> batch_key_view
@@ -163,13 +169,11 @@ struct alignas(64) model_draw_record
     bool casts_shadow{false};
     /// The submesh's own box is tighter than the model's (model_render_records::draw_bounds_).
     bool has_tighter_bounds{false};
-    /// mesh::submesh::dense_lods.
-    uint8_t dense_lods{0};
 
     /// The model at level of detail @p lod_index.
     auto get_draw(uint32_t lod_index) const -> model_draw
     {
-        return {mesh_ptr, &material, &world, prev_world, 0, lod_index, lod_index, false, is_mirrored, dense_lods};
+        return {mesh_ptr, &material, &world, prev_world, 0, lod_index, lod_index, false, is_mirrored};
     }
 };
 static_assert(sizeof(model_draw_record) == 128, "All but the matrix fits one cache line, the only one collecting draws reads.");
@@ -336,15 +340,6 @@ public:
         return parts_ != nullptr;
     }
 
-    /// Its levels of detail are meshes of their own, or have other submeshes each (model_draw_parts::has_levels).
-    auto has_levels() const -> bool
-    {
-        return parts_ != nullptr && parts_->has_levels;
-    }
-
-    /// Whether settings of its own pick its level of detail: an override, a bias, or screen sizes.
-    auto has_set_level() const -> bool;
-
     /// The handle of the mesh @p draw, one of its own, draws.
     auto get_mesh(const model_draw& draw) const -> const asset_handle<mesh>&;
 
@@ -427,6 +422,7 @@ private:
     friend class model_render_records;
     drawn_model(const model_render_records& records, uint32_t slot);
 
+    /// The draw of @p part, one of @ref parts_.
     static auto make_draw(const model_draw_level& level,
                           const model_draw_material& material,
                           const model_draw_part& part,
@@ -441,8 +437,7 @@ private:
                 lod_index,
                 model_lod,
                 part.is_skinned,
-                part.is_mirrored,
-                part.dense_lods};
+                part.is_mirrored};
     }
 
     /// It waits for its materials or for the mesh of level @p model_lod.

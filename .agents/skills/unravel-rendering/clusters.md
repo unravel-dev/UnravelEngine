@@ -1,6 +1,6 @@
 # Clusters
 
-Large static submeshes are drawn from clusters of up to `cluster_max_triangles` triangles, picked on the GPU by what their
+Static submeshes are drawn from clusters of up to `cluster_max_triangles` triangles, picked on the GPU by what their
 error shows (`engine/engine/rendering/clusters/`, `cluster_pass`, `cluster_draw_writer`, `shadow_cluster_draws`;
 `graphics.cluster_rendering`, off by default). Read this before changing the builder, the file, the culls, the triangle test or
 the buffers.
@@ -11,10 +11,10 @@ the buffers.
   the mask pass, the G-buffer of probe captures and thumbnails, draw LODs. Both paths keep their error under a third of a pixel
   of a view 1080 high (`lod_screen_sizes.h`); a project may allow clusters more, up to a pixel
   (`graphics.cluster_pixel_error`).
-- A submesh has clusters from `mesh::load_data::min_cluster_triangles` triangles on: a model's Min Cluster Triangles, or the
-  project's default (`editor/core/asset_compiler/mesh_defaults.h`). Each copy drawn from clusters costs an indirect draw, where
-  copies that draw LODs share one, so a low number suits models that stand in a scene a few times. The number is compiled into
-  the model, and the file of clusters is built again when it takes in other submeshes (`get_cluster_mesh_fingerprint`).
+- Every rigid submesh does, however few triangles it has, unless its material cannot, its model morphs or has a level of detail
+  override, bias or screen sizes of its own, or its levels are meshes of their own. The walk that writes the model records answers
+  that once a frame for each material of a model (`model_draw_material::takes_clusters`), so no view opens a component for it.
+  A mesh without a compiled file, as the pieces of a destructible, has no clusters either: a game would build them in play.
 - One indirect draw holds everything of a view that shares mesh, material and winding: any submeshes, in any places
   (`cluster_draw_list::begin_draw`). Nothing comes in as an attribute. An index names a cluster among those drawn and a corner
   of it, and the vertex shader finds the rest in the buffers (`cluster_vertex.sh`, the `clustered` variants): the instance, its
@@ -47,6 +47,8 @@ the buffers.
   uploads beside the draws; `cluster_chunks.sh` lists the chunks of those, and `cluster_cull.sh` tests the clusters of these. The
   first two are made with what the clusters have in common (`cluster_extent`) and only ever keep too much. A chunk hidden as a
   whole is put aside with its clusters untested: the second pass makes the choice for all that were put aside.
+- A small mesh has one range of one chunk. The CPU lists it untested and apart (`get_lone_ranges`): every view that sees the mesh
+  draws of it, and a thread group tests 64 such ranges, where it tests one of the others.
 - `cluster_draw_list` cannot know what a view draws of a range, only the most it can: what it appends for larger errors is there
   for views that may find no room, most of which do.
 

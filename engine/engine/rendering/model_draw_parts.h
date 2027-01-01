@@ -27,8 +27,6 @@ struct model_draw_part
     bool is_mirrored{false};
     /// The node that places it lets it cast a shadow.
     bool casts_shadow{true};
-    /// mesh::submesh::dense_lods.
-    uint8_t dense_lods{0};
 };
 
 /// What places the submeshes of a model.

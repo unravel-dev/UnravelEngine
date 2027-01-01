@@ -631,6 +631,10 @@ public:
      */
     void set_lod_selection_bias(float bias);
 
+    /// Whether settings of its own pick its level of detail: an override, a bias, or screen sizes. Without them its size on screen
+    /// does, by the sizes its mesh was given.
+    auto has_lod_settings() const -> bool;
+
     /**
      * @brief Gets the LOD transition time in seconds.
      * @return The transition duration (0 = instant switch, >0 = smooth dithered crossfade).

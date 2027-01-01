@@ -199,7 +199,7 @@ public:
      * the frame a scene appears in pays for them rather than the one a light comes into view in, and a project whose
      * lights cast no shadows never does. Wishes for the ones the run may use (shadow_programs::request), and releases
      * those no caster used for a while.
-     * @param clusters What the run draws its large casters from clusters with; without a store it draws their levels of detail.
+     * @param clusters What the run draws its rigid casters from clusters with; without a store it draws their levels of detail.
      */
     void begin_run(const feature_limits& limits, const casting_lights& lights, const shadow_cluster_run& clusters);
 

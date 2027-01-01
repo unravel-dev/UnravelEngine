@@ -83,7 +83,7 @@ Compile and recompile:
   `fs::watcher::scoped_pause`, as `editor_actions::import_files` does, so no compile sees half a set.
 - A compiled file is current while its manifest (`<compiled>.manifest`) matches: the fingerprint of
   source + `.meta` + `asset_compiler::resolve_dependencies<T>` files (text hashed with line endings
-  normalized), `ex::get_format_version<T>()`, and for textures, audio clips and meshes the compile-parameters
+  normalized), `ex::get_format_version<T>()`, and for textures and audio clips the compile-parameters
   string (project defaults included). A material also needs its shader for the editor's renderer, of the code
   its graph generates now, and a Video Clip its data file (`needs_recompilation`, `asset_watcher.cpp`). An
   output change that moves none of these is never recompiled.

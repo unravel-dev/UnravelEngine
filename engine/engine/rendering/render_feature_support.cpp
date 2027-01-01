@@ -319,7 +319,7 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .render_targets = TERRAIN_SUN_SHADOW_TARGETS},
     {.name = "Clusters",
      .key = "cluster_rendering",
-     .fallback = "Large meshes are drawn whole, at one level of detail each.",
+     .fallback = "Meshes are drawn whole, at one level of detail each.",
      .needs_compute = true,
      .needs_draw_indirect = true,
      .needs_dispatch_indirect = true,

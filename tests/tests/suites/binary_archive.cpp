@@ -132,7 +132,6 @@ auto make_mesh_data() -> mesh::load_data
     data.canopy_bbox = math::bbox(math::vec3(-1.25f, 2.0f, -1.0f), math::vec3(1.25f, 5.0f, 1.0f));
     data.canopy_normals = 0.6f;
     data.canopy_leaf_area = 12.5f;
-    data.min_cluster_triangles = 256;
     data.trunk_bbox = math::bbox(math::vec3(-0.25f, 0.0f, -0.25f), math::vec3(0.25f, 2.0f, 0.25f));
     data.hull_points = {math::vec3(-2.0f, 0.0f, -2.0f), math::vec3(2.0f, 0.0f, -2.0f), math::vec3(0.0f, 6.0f, 0.0f), math::vec3(0.0f, 0.0f, 2.0f)};
     return data;
@@ -151,7 +150,6 @@ auto is_same_mesh_data(const mesh::load_data& lhs, const mesh::load_data& rhs) -
        lhs.gi_source_geometry.indices != rhs.gi_source_geometry.indices || !is_same_box(lhs.bbox, rhs.bbox) ||
        !is_same_box(lhs.detail_bbox, rhs.detail_bbox) || !is_same_box(lhs.canopy_bbox, rhs.canopy_bbox) ||
        lhs.canopy_normals != rhs.canopy_normals || lhs.canopy_leaf_area != rhs.canopy_leaf_area ||
-       lhs.min_cluster_triangles != rhs.min_cluster_triangles ||
        !is_same_box(lhs.trunk_bbox, rhs.trunk_bbox) || lhs.hull_points != rhs.hull_points)
     {
         return false;

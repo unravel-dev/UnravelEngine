@@ -14,7 +14,7 @@
 #define CLUSTER_RECORD_ROWS 3
 #define CLUSTER_GROUP_ROWS 2
 #define CLUSTER_CHUNK_ROWS 3
-#define CLUSTER_INSTANCE_ROWS 9
+#define CLUSTER_INSTANCE_ROWS 4
 
 /// The words of a cluster picked, in the buffer of those drawn: the cluster, its instance, how many triangles of the draw lie
 /// before its own, a bit for each of its triangles that is drawn, in CLUSTER_MASK_WORDS words, and what the vertex shader finds its
@@ -50,10 +50,10 @@
 #define CLUSTER_ENDLESS_ERROR 1.0e30
 
 /// What a program works for. [0]: x = the first draw of the pass, 0 for the first pass alone, y = whether a second one follows,
-/// z = the draws of a pass, w = the ranges of chunks listed. [1]: x = the triangles the index buffer holds, y = the clusters the
+/// z = the draws of a pass, w = the groups that test the ranges of chunks listed. [1]: x = the triangles the index buffer holds, y = the clusters the
 /// buffer of those drawn does, z = the share of both that the first pass may take, w = how many times larger than the view's the
-/// error allowance may get.
-uniform vec4 u_cluster_pass[2];
+/// error allowance may get. [2]: x = the ranges listed that are of one chunk, which come first and share groups.
+uniform vec4 u_cluster_pass[3];
 
 /// How far off the positions of a cluster may be, in its steps, how much of what adds up to a place in clip space the shaders may
 /// round away, and how much of a place in pixels.
@@ -154,10 +154,10 @@ float ClusterCoarsening(uint _step)
 	return exp2(log2(u_cluster_pass[1].w) * float(_step) / float(CLUSTER_COARSENING_STEPS - 1));
 }
 
-/// cluster_view::get_times_allowed: @p _eye holds the eye and, in w, the error scale.
-float ClusterTimesAllowed(vec4 _eye, float _nearDistance, float _distance, float _error)
+/// cluster_view::get_times_allowed.
+float ClusterTimesAllowed(float _errorScale, float _nearDistance, float _distance, float _error)
 {
-	return _error * _eye.w / (_nearDistance > 0.0 ? max(_distance, _nearDistance) : 1.0);
+	return _error * _errorScale / (_nearDistance > 0.0 ? max(_distance, _nearDistance) : 1.0);
 }
 
 /// Where @p _position lies in the view, by the rows of an instance's matrix.

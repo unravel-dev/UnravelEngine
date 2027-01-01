@@ -180,8 +180,8 @@ ENGINE_EXPORT auto get_least_coarsening(const cluster_view& view, const cluster_
 ENGINE_EXPORT auto get_cluster_mesh_file(const std::string& compiled_mesh_path) -> std::string;
 
 /**
- * @brief Cuts the full detail of the submeshes of @p source that draw from clusters (takes_clusters), those with many
- *        triangles that no bone moves, into clusters, and simplifies them level by level until nothing gets simpler.
+ * @brief Cuts the full detail of the submeshes of @p source that no bone moves into clusters, and simplifies them level by level
+ *        until nothing gets simpler.
  *
  * Slow: run it off the main thread, on a mesh no one changes or releases meanwhile (the caller holds it on the main
  * thread, which also releases it: a mesh frees GPU buffers).
@@ -195,15 +195,11 @@ ENGINE_EXPORT auto build_cluster_mesh(mesh& source, bool is_parallel = true) -> 
 /// there. An empty @p file keeps nothing. Runs as build_cluster_mesh does.
 ENGINE_EXPORT auto load_or_build_cluster_mesh(mesh& source, const fs::path& file) -> cluster_mesh;
 
-/// What the clusters of @p source are built from, to tell whether a file holds them: its triangles, and which of its submeshes
-/// have enough to be drawn from clusters.
-ENGINE_EXPORT auto get_cluster_mesh_fingerprint(mesh& source) -> std::string;
-
-/// The clusters in @p file of the mesh whose get_cluster_mesh_fingerprint is @p fingerprint; nothing when the file holds those of
+/// The clusters in @p file of the mesh whose get_mesh_triangles_fingerprint is @p fingerprint; nothing when the file holds those of
 /// another mesh or another version, or is missing or damaged.
 ENGINE_EXPORT auto read_cluster_mesh_file(const fs::path& file, const std::string& fingerprint) -> hpp::optional<cluster_mesh>;
 
-/// Writes @p built, the clusters of the mesh whose get_cluster_mesh_fingerprint is @p fingerprint, to @p file, whole or not at
+/// Writes @p built, the clusters of the mesh whose get_mesh_triangles_fingerprint is @p fingerprint, to @p file, whole or not at
 /// all.
 ENGINE_EXPORT auto write_cluster_mesh_file(const fs::path& file, const std::string& fingerprint, const cluster_mesh& built)
     -> bool;

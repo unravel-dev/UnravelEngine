@@ -563,9 +563,7 @@ auto deferred::begin_clustered_programs() const -> bool
 
 auto deferred::find_cluster_store(const run_context& run) const -> cluster_store*
 {
-    // Their draws are batches.
-    const bool draws_clusters = run.params.draws_clusters && batch_collector::is_static_mesh_batching_enabled();
-    return draws_clusters ? &engine::context().get_cached<rendering_system>().get_cluster_store() : nullptr;
+    return run.params.draws_clusters ? &engine::context().get_cached<rendering_system>().get_cluster_store() : nullptr;
 }
 
 void deferred::count_gpu_draws()

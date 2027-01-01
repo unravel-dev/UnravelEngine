@@ -69,9 +69,17 @@ auto make_draw_pose(const math::mat4& world, const model_component& model_comp) 
             model_comp.find_current_proxies()};
 }
 
+/// model_draw_material::takes_clusters of @p materials, those of a data group of @p drawn, whose levels are of one mesh.
+auto takes_clusters(const model& drawn, const model::batch_materials& materials) -> bool
+{
+    const bool has_own_shadow = materials.shadow != nullptr && materials.shadow != materials.drawn;
+    return !drawn.has_lod_settings() && can_draw_clusters(*materials.drawn) && (!has_own_shadow || can_draw_clusters(*materials.shadow));
+}
+
 /// What the material of data group @p group of @p drawn decides about batches; nothing while it is still loading. Call
 /// under an epoch_domain::guard (model::find_batch_materials).
-auto read_draw_material(const model& drawn, uint32_t group) -> hpp::optional<model_draw_material>
+/// @param has_levels model_draw_parts::has_levels.
+auto read_draw_material(const model& drawn, uint32_t group, bool has_levels) -> hpp::optional<model_draw_material>
 {
     const auto materials = drawn.find_batch_materials(group);
     if(materials.is_loading)
@@ -93,7 +101,7 @@ auto read_draw_material(const model& drawn, uint32_t group) -> hpp::optional<mod
                                shadow.casts_shadow,
                                is_mirrored_batch(*materials.drawn, true),
                                is_forward,
-                               can_draw_clusters(*materials.drawn) && (materials.shadow == nullptr || can_draw_clusters(*materials.shadow))};
+                               !has_levels && takes_clusters(drawn, materials)};
 }
 
 /// Adds to @p drawn the parts of level @p mesh_lod of the mesh of @p handle.
@@ -188,7 +196,7 @@ void read_materials(const model& shown, model_draw_parts& drawn)
     drawn.traits.has_forward = false;
     for(uint32_t group = 0; group < drawn.group_count; ++group)
     {
-        const auto drawn_material = read_draw_material(shown, group);
+        const auto drawn_material = read_draw_material(shown, group, drawn.has_levels);
         drawn.is_loading = drawn.is_loading || !drawn_material;
         drawn.materials.push_back(drawn_material ? *drawn_material : model_draw_material{});
         drawn.traits.has_forward = drawn.traits.has_forward || drawn.materials.back().is_forward;
@@ -296,7 +304,7 @@ auto model_render_records::write_sole_draw(uint32_t slot, const math::mat4& worl
     {
         return false;
     }
-    const auto drawn_material = read_draw_material(shown, *group);
+    const auto drawn_material = read_draw_material(shown, *group, false);
     if(!drawn_material)
     {
         return false;
@@ -318,7 +326,6 @@ auto model_render_records::write_sole_draw(uint32_t slot, const math::mat4& worl
         return false;
     }
     draw.mesh_ptr = shape;
-    draw.dense_lods = shape->get_submesh(0, 0)->dense_lods;
     draw.material = *drawn_material;
     draw.pass = pass_;
     const auto* proxies = model_comp.find_current_proxies();
@@ -380,12 +387,6 @@ auto model_draw_ways::get_lone_skinning(const model_component& model_comp) const
 auto drawn_model::is_morphed() const -> bool
 {
     return records_->get_component(slot_).get_morph_deform_binding() != nullptr;
-}
-
-auto drawn_model::has_set_level() const -> bool
-{
-    const auto& shown = records_->get_component(slot_).get_drawn_model();
-    return shown.get_lod_override_enabled() || shown.get_lod_selection_bias() != 0.0f || !shown.get_lod_screen_sizes().empty();
 }
 
 auto drawn_model::get_mesh(const model_draw& draw) const -> const asset_handle<mesh>&

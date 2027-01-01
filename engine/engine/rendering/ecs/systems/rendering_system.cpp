@@ -64,7 +64,7 @@ void apply_view_params(rtti::context& ctx,
         const auto& graphics = ctx.get<settings>().graphics;
         limits = intersect_feature_limits(graphics.limits, limits);
         params.render_scale = graphics.render_scale;
-        params.draws_clusters = graphics.cluster_rendering;
+        params.draws_clusters = graphics.draws_clusters();
         params.cluster_pixel_error = graphics.get_cluster_pixel_error();
     }
     // A camera's own Allowed Features only lower what the project and the device allow.
@@ -219,7 +219,7 @@ void rendering_system::update_cluster_store(rtti::context& ctx)
         return;
     }
     // Closing a project removes its settings before the frame ends.
-    if(ctx.has<settings>() && ctx.get<settings>().graphics.cluster_rendering)
+    if(ctx.has<settings>() && ctx.get<settings>().graphics.draws_clusters())
     {
         // For the meshes that were drawn by views which do not run any more.
         cluster_store_->update();

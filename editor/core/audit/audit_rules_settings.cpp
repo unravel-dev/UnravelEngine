@@ -2,8 +2,6 @@
 #include "audit_rules.h"
 #include "audit_settings_table.h"
 
-#include <asset_compiler/mesh_defaults.h>
-#include <engine/rendering/mesh.h>
 #include <logging/logging.h>
 
 #include <cmath>
@@ -70,22 +68,6 @@ void check_default_compression(rule_context& context, const profile_record& prof
         item.profiles.push_back(profile.name);
         context.add(std::move(item));
     }
-}
-
-void check_cluster_triangles(rule_context& context, const profile_record& profile)
-{
-    const auto min_triangles = asset_compiler::resolve_min_cluster_triangles({}, profile.resolved.assets.mesh);
-    if(!profile.resolved.graphics.cluster_rendering || min_triangles >= mesh::DEFAULT_MIN_CLUSTER_TRIANGLES)
-    {
-        return;
-    }
-    auto item = context.make(rules::SMALL_MESHES_FROM_CLUSTERS,
-                             make_setting_subject("assets/mesh/default_min_cluster_triangles"),
-                             fmt::format("Assets > Meshes > Default Min Cluster Triangles is {}, where a new project has {}.",
-                                         min_triangles,
-                                         mesh::DEFAULT_MIN_CLUSTER_TRIANGLES));
-    item.profiles.push_back(profile.name);
-    context.add(std::move(item));
 }
 
 /// Whether a rate is over a guideline, where 0 is no guideline. A rate a rounding error above it (1 / 0.008333) is not.
@@ -179,7 +161,6 @@ void check_settings(rule_context& context)
     {
         check_costlier_than_start(context, profile);
         check_default_compression(context, profile);
-        check_cluster_triangles(context, profile);
         check_physics_rate(context, profile);
         check_physics_slow_motion(context, profile);
         check_audio_voices(context, profile);

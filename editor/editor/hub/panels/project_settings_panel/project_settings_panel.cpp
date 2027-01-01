@@ -883,19 +883,11 @@ void draw_audio_defaults(rtti::context& ctx, settings_edit_target& target)
     }
 }
 
-void draw_mesh_defaults(rtti::context& ctx, settings_edit_target& target)
-{
-    deploy_widgets::draw_section_title("Meshes");
-    inspect_and_save(ctx, target, "assets/mesh", [](settings& s) -> auto& { return s.assets.mesh; });
-}
-
 void draw_asset_settings(rtti::context& ctx, settings_edit_target& target)
 {
     draw_texture_defaults(ctx, target);
     ImGui::Spacing();
     draw_audio_defaults(ctx, target);
-    ImGui::Spacing();
-    draw_mesh_defaults(ctx, target);
 }
 
 void draw_graphics_settings(rtti::context& ctx, settings_edit_target& target)

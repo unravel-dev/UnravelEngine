@@ -27,6 +27,23 @@ constexpr uint32_t cluster_args_group_size = 64;
 /// The share of its room that the first of two passes may take: what it hides wrongly needs room too.
 constexpr float cluster_first_pass_share = 0.8f;
 
+/// The thread groups that test the lone ranges of @p list and @p range_count others.
+auto get_range_groups(const cluster_draw_list& list, uint32_t range_count) -> uint32_t
+{
+    return compute_group_count(uint32_t(list.get_lone_ranges().size()), cluster_range_size) + range_count;
+}
+
+/// Writes @p rows to @p to and returns where they end.
+template<typename Row>
+auto copy_rows(hpp::span<const Row> rows, uint8_t* to) -> uint8_t*
+{
+    if(!rows.empty())
+    {
+        std::memcpy(to, rows.data(), rows.size_bytes());
+    }
+    return to + rows.size_bytes();
+}
+
 /// Of cluster_tests.sh.
 constexpr uint8_t cluster_tests_instances_stage = 1;
 constexpr uint8_t cluster_tests_counters_stage = 3;
@@ -98,8 +115,8 @@ void add_cluster_counts(gpu_frame_counts& counts,
 void cluster_draw_writer::cluster_programs::cache_uniforms()
 {
     cache_uniform(cull.get(), u_cluster_view, "u_cluster_view", bgfx::UniformType::Vec4, 8);
-    cache_uniform(draw_args.get(), u_cluster_pass, "u_cluster_pass", bgfx::UniformType::Vec4, 2);
-    cache_uniform(triangles.get(), u_cluster_raster, "u_cluster_raster", bgfx::UniformType::Vec4);
+    cache_uniform(draw_args.get(), u_cluster_pass, "u_cluster_pass", bgfx::UniformType::Vec4, 3);
+    cache_uniform(triangles.get(), u_cluster_raster, "u_cluster_raster", bgfx::UniformType::Vec4, 5);
     occlusion.cache_uniforms();
 }
 
@@ -186,14 +203,15 @@ void cluster_draw_writer::set_pass(const pass_context& pass) const
 {
     const cluster_draw_buffers& buffers = pass.buffers;
     const float share = buffers.has_second_pass ? cluster_first_pass_share : 1.0f;
-    const std::array<math::vec4, 2> uniform{math::vec4(pass.is_revealed ? float(buffers.draw_count) : 0.0f,
+    const std::array<math::vec4, 3> uniform{math::vec4(pass.is_revealed ? float(buffers.draw_count) : 0.0f,
                                                        buffers.has_second_pass ? 1.0f : 0.0f,
                                                        float(buffers.draw_count),
-                                                       float(pass.list.get_ranges().size())),
+                                                       float(get_range_groups(pass.list, uint32_t(pass.list.get_ranges().size())))),
                                             math::vec4(float(buffers.triangle_capacity),
                                                        float(buffers.drawn_capacity),
                                                        share,
-                                                       pass.list.get_most_coarsening())};
+                                                       pass.list.get_most_coarsening()),
+                                            math::vec4(float(pass.list.get_lone_ranges().size()), 0.0f, 0.0f, 0.0f)};
     gfx::set_uniform(programs_.u_cluster_pass, uniform.data(), uint16_t(uniform.size()));
 }
 
@@ -202,8 +220,8 @@ void cluster_draw_writer::bind_tests(const pass_context& pass) const
     const cluster_view& seen = pass.list.get_view();
     std::array<math::vec4, 8> uniform{};
     std::copy(seen.planes.begin(), seen.planes.end(), uniform.begin());
-    uniform[6] = math::vec4(math::vec3(seen.viewpoint), seen.error_scale);
-    uniform[7] = math::vec4(seen.near_distance, 0.0f, 0.0f, 0.0f);
+    uniform[6] = seen.viewpoint;
+    uniform[7] = math::vec4(seen.error_scale, seen.near_distance, 0.0f, 0.0f);
     gfx::set_uniform(programs_.u_cluster_view, uniform.data(), uint16_t(uniform.size()));
     set_pass(pass);
     bgfx::setBuffer(cluster_tests_instances_stage, pass.buffers.instances, bgfx::Access::Read);
@@ -229,7 +247,7 @@ void cluster_draw_writer::dispatch_chunks(const pass_context& pass, bool lists_a
     }
     else
     {
-        dispatch_folded_groups(pass.view, program, pass.list.get_view_range_count());
+        dispatch_folded_groups(pass.view, program, get_range_groups(pass.list, pass.list.get_view_range_count()));
     }
     dispatch_args(pass, *programs_.listed);
 }
@@ -278,7 +296,9 @@ void cluster_draw_writer::dispatch_triangles(const pass_context& pass, uint32_t 
 {
     const cluster_draw_buffers& buffers = pass.buffers;
     const cluster_raster& raster = pass.list.get_view().raster;
-    gfx::set_uniform(programs_.u_cluster_raster, math::vec4(raster.size, raster.slack, 0.0f));
+    const math::mat4 rows = math::transpose(raster.view_proj);
+    const std::array<math::vec4, 5> uniform{math::vec4(raster.size, raster.slack, 0.0f), rows[0], rows[1], rows[2], rows[3]};
+    gfx::set_uniform(programs_.u_cluster_raster, uniform.data(), uint16_t(uniform.size()));
     set_pass(pass);
     pass.store.bind(cluster_array::words, cluster_triangles_words_stage);
     pass.store.bind(cluster_array::clusters, cluster_triangles_records_stage);
@@ -339,21 +359,15 @@ auto cluster_draw_writer::dispatch(bgfx::ViewId view,
     buffers.instances = instance_rows_.upload(uint32_t(instances.size()) * cluster_instance_rows + uint32_t(extra_rows.size()),
                                               [&](uint8_t* rows)
                                               {
-                                                  std::memcpy(rows, instances.data(), instances.size_bytes());
-                                                  if(!extra_rows.empty())
-                                                  {
-                                                      std::memcpy(rows + instances.size_bytes(), extra_rows.data(), extra_rows.size_bytes());
-                                                  }
+                                                  copy_rows(extra_rows, copy_rows(instances, rows));
                                               });
     // A view that sees none of the clusters still empties its indirect draws.
+    const auto lone_ranges = list.get_lone_ranges();
     const auto ranges = list.get_ranges();
-    const auto range_rows = range_rows_.upload(std::max(uint32_t(ranges.size()), 1u),
+    const auto range_rows = range_rows_.upload(std::max(uint32_t(lone_ranges.size() + ranges.size()), 1u),
                                                [&](uint8_t* rows)
                                                {
-                                                   if(!ranges.empty())
-                                                   {
-                                                       std::memcpy(rows, ranges.data(), ranges.size_bytes());
-                                                   }
+                                                   copy_rows(ranges, copy_rows(lone_ranges, rows));
                                                });
 
     // The dispatches of a view run one after another.

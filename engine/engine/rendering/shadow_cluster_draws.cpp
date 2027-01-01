@@ -54,9 +54,9 @@ auto shadow_cluster_draws::is_ready(const mesh* shape) const -> bool
     return run_.store->find(shape) != nullptr;
 }
 
-auto shadow_cluster_draws::takes(const drawn_model& drawn, const model_draw& draw, uint32_t lod_index) const -> bool
+auto shadow_cluster_draws::takes(const drawn_model& drawn, const model_draw& draw) const -> bool
 {
-    return draws_from_clusters(*run_.store, drawn, draw, lod_index);
+    return draws_from_clusters(*run_.store, drawn, draw);
 }
 
 void shadow_cluster_draws::keep(const mesh* shape)
@@ -92,7 +92,7 @@ auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
                });
     stats_.submeshes += uint32_t(list_.get_instances().size());
     stats_.candidate_clusters += list_.get_cluster_count();
-    if(list_.get_ranges().empty())
+    if(list_.get_chunk_count() == 0)
     {
         return nullptr;
     }

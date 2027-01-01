@@ -489,7 +489,6 @@ SAVE(mesh::load_data)
     try_save(ar, ser20::make_nvp("canopy_bbox", obj.canopy_bbox));
     try_save(ar, ser20::make_nvp("canopy_normals", obj.canopy_normals));
     try_save(ar, ser20::make_nvp("canopy_leaf_area", obj.canopy_leaf_area));
-    try_save(ar, ser20::make_nvp("min_cluster_triangles", obj.min_cluster_triangles));
     try_save(ar, ser20::make_nvp("trunk_bbox", obj.trunk_bbox));
     try_save(ar, ser20::make_nvp("hull_points", serialization::packed(obj.hull_points)));
     try_save(ar, ser20::make_nvp("skin_is_prepared", obj.skin_is_prepared));
@@ -529,7 +528,6 @@ LOAD(mesh::load_data)
     try_load(ar, ser20::make_nvp("canopy_bbox", obj.canopy_bbox));
     try_load(ar, ser20::make_nvp("canopy_normals", obj.canopy_normals));
     try_load(ar, ser20::make_nvp("canopy_leaf_area", obj.canopy_leaf_area));
-    try_load(ar, ser20::make_nvp("min_cluster_triangles", obj.min_cluster_triangles));
     try_load(ar, ser20::make_nvp("trunk_bbox", obj.trunk_bbox));
     try_load(ar, ser20::make_nvp("hull_points", serialization::packed(obj.hull_points)));
     try_load(ar, ser20::make_nvp("skin_is_prepared", obj.skin_is_prepared));

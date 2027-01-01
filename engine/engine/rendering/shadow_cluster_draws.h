@@ -56,7 +56,7 @@ struct shadow_map_occlusion
 };
 
 /**
- * @brief Draws the large rigid casters of the lights' shadow maps from clusters (cluster_mesh). Every light shares it.
+ * @brief Draws the rigid casters of the lights' shadow maps from clusters (cluster_mesh). Every light shares it.
  *
  * A map picks its clusters itself, by the size of its texels where they stand from the light, and not by the camera: a map
  * whose casters stand still is kept while the camera moves. Its dispatches run in its own view, ahead of its draws.
@@ -83,8 +83,8 @@ public:
     /// Whether the clusters of @p shape are ready to be drawn.
     auto is_ready(const mesh* shape) const -> bool;
 
-    /// Whether @p draw, a cast of @p drawn at level of detail @p lod_index, is drawn from clusters (draws_from_clusters).
-    auto takes(const drawn_model& drawn, const model_draw& draw, uint32_t lod_index) const -> bool;
+    /// Whether @p draw, a cast of @p drawn, is drawn from clusters (draws_from_clusters).
+    auto takes(const drawn_model& drawn, const model_draw& draw) const -> bool;
 
     /// Keeps the clusters of @p shape, which a map holds that may not be drawn again this frame: drawing it again would read them
     /// from the disk.

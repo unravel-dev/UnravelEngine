@@ -45,58 +45,6 @@ REFLECT(mesh_importer_meta)
             entt::attribute{"pretty_name", "None"},
         });
 
-    entt::meta_factory<mesh_importer_meta::model_meta::cluster_triangles>{}
-        .type("cluster_triangles"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "cluster_triangles"},
-            entt::attribute{"pretty_name", "Cluster Triangles"},
-        })
-        .data<mesh_importer_meta::model_meta::cluster_triangles::project_default>("project_default"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "project_default"},
-            entt::attribute{"pretty_name", "Project Default"},
-        })
-        .data<mesh_importer_meta::model_meta::cluster_triangles::triangles_0>("triangles_0"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "triangles_0"},
-            entt::attribute{"pretty_name", "0"},
-        })
-        .data<mesh_importer_meta::model_meta::cluster_triangles::triangles_256>("triangles_256"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "triangles_256"},
-            entt::attribute{"pretty_name", "256"},
-        })
-        .data<mesh_importer_meta::model_meta::cluster_triangles::triangles_512>("triangles_512"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "triangles_512"},
-            entt::attribute{"pretty_name", "512"},
-        })
-        .data<mesh_importer_meta::model_meta::cluster_triangles::triangles_1024>("triangles_1024"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "triangles_1024"},
-            entt::attribute{"pretty_name", "1024"},
-        })
-        .data<mesh_importer_meta::model_meta::cluster_triangles::triangles_2048>("triangles_2048"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "triangles_2048"},
-            entt::attribute{"pretty_name", "2048"},
-        })
-        .data<mesh_importer_meta::model_meta::cluster_triangles::triangles_4096>("triangles_4096"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "triangles_4096"},
-            entt::attribute{"pretty_name", "4096"},
-        })
-        .data<mesh_importer_meta::model_meta::cluster_triangles::triangles_8192>("triangles_8192"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "triangles_8192"},
-            entt::attribute{"pretty_name", "8192"},
-        })
-        .data<mesh_importer_meta::model_meta::cluster_triangles::triangles_16384>("triangles_16384"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "triangles_16384"},
-            entt::attribute{"pretty_name", "16384"},
-        });
-
     // The LOD settings only matter while LODs are generated.
     const auto generates_lods = entt::property_predicate<bool>(
         [](const entt::meta_any& object)
@@ -229,18 +177,6 @@ REFLECT(mesh_importer_meta)
                             "a tree keeps its canopy at a distance instead of thinning out. A Foliage Type turns it "
                             "on for the mesh it draws."},
             entt::attribute{"predicate", generates_lods},
-        })
-        .data<&mesh_importer_meta::model_meta::min_cluster_triangles>("min_cluster_triangles"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "min_cluster_triangles"},
-            entt::attribute{"pretty_name", "Min Cluster Triangles"},
-            entt::attribute{"tooltip",
-                            "The fewest triangles a submesh needs to be drawn from clusters while the project's Clusters "
-                            "setting is on. One with fewer draws its LODs. Lower it for a model made of many small "
-                            "submeshes that stands in a scene once or a few times, such as a building: 0 draws all of "
-                            "them from clusters. Keep it high for a model with many copies, since each copy drawn from "
-                            "clusters takes a draw call of its own, while copies that draw LODs share one. Project "
-                            "Default uses the project settings' value."},
         })
         .data<&mesh_importer_meta::model_meta::canopy_normals>("canopy_normals"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -541,7 +477,6 @@ SAVE(mesh_importer_meta::model_meta)
     try_save(ar, ser20::make_nvp("generate_lods", obj.generate_lods));
     try_save(ar, ser20::make_nvp("lod_target_error", obj.lod_target_error));
     try_save(ar, ser20::make_nvp("lod_preserve_area", obj.lod_preserve_area));
-    try_save(ar, ser20::make_nvp("min_cluster_triangles", obj.min_cluster_triangles));
     try_save(ar, ser20::make_nvp("canopy_normals", obj.canopy_normals));
     try_save(ar, ser20::make_nvp("import_meshes", obj.import_meshes));
 }
@@ -562,7 +497,6 @@ LOAD(mesh_importer_meta::model_meta)
     try_load(ar, ser20::make_nvp("generate_lods", obj.generate_lods));
     try_load(ar, ser20::make_nvp("lod_target_error", obj.lod_target_error));
     try_load(ar, ser20::make_nvp("lod_preserve_area", obj.lod_preserve_area));
-    try_load(ar, ser20::make_nvp("min_cluster_triangles", obj.min_cluster_triangles));
     try_load(ar, ser20::make_nvp("canopy_normals", obj.canopy_normals));
     try_load(ar, ser20::make_nvp("import_meshes", obj.import_meshes));
 }

@@ -13,7 +13,6 @@
 #include "bimg/bimg.h"
 #include "fracture/destructible_build.h"
 #include "importers/mesh_importer.h"
-#include "mesh_defaults.h"
 #include "importers/video/mp4_reader.h"
 
 #include <bx/string.h>
@@ -2274,12 +2273,6 @@ auto read_audio_importer(const fs::path& key) -> audio_importer_meta
     return importer ? *importer : audio_importer_meta{};
 }
 
-auto read_mesh_importer(const fs::path& key) -> mesh_importer_meta
-{
-    const auto importer = read_saved_importer<mesh_importer_meta>(resolve_input_file(key));
-    return importer ? *importer : mesh_importer_meta{};
-}
-
 auto is_texture_compiled_for_target(const fs::path& key, const fs::path& output, const texture_target& target) -> bool
 {
     return is_texture_compiled_with(key, output, get_texture_parameters(key, target));
@@ -2343,39 +2336,6 @@ auto read_importer<mesh>(asset_manager& am, const fs::path& key) -> std::shared_
     return read_or_create_importer(am, key);
 }
 
-/**
- * @brief Gives the compiled model at `output` another mesh::load_data::min_cluster_triangles without importing its source again.
- *
- * For a model whose compile parameters alone changed, as when the project's default does: the number decides nothing else
- * that a compiled model holds.
- * @return False, with nothing written, for a model that has to be imported.
- */
-auto update_min_cluster_triangles(const fs::path& key, const fs::path& output, std::uint32_t min_cluster_triangles) -> bool
-{
-    fs::error_code err;
-    const auto manifest_path = get_manifest_path(output);
-    asset_manifest manifest;
-    if(!fs::exists(manifest_path, err) || !load_manifest(manifest_path, manifest))
-    {
-        return false;
-    }
-    const std::string parameters = get_mesh_compile_parameters(min_cluster_triangles);
-    if(manifest.compile_parameters == parameters || !is_compiled_with<mesh>(key, output, manifest.compile_parameters))
-    {
-        return false;
-    }
-    mesh::load_data data;
-    load_from_file_bin(output.string(), data);
-    if(data.vertex_data.empty())
-    {
-        return false;
-    }
-    data.min_cluster_triangles = min_cluster_triangles;
-    asset_writer::atomic_write_file(output, [&](const fs::path& temp) { save_to_file_bin(temp.string(), data); }, err);
-    manifest.compile_parameters = parameters;
-    return !err && write_manifest(output, manifest);
-}
-
 template<>
 auto compile<mesh>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
 {
@@ -2383,12 +2343,6 @@ auto compile<mesh>(asset_manager& am, const fs::path& key, const fs::path& outpu
     // Try to import first.
     auto importer = safe_pointer_cast<mesh_importer_meta>(read_importer<mesh>(am, key));
     if(!importer)
-    {
-        return true;
-    }
-
-    const auto min_cluster_triangles = resolve_editor_min_cluster_triangles(key, *importer);
-    if(update_min_cluster_triangles(key, output, min_cluster_triangles))
     {
         return true;
     }
@@ -3094,7 +3048,6 @@ auto compile<mesh>(asset_manager& am, const fs::path& key, const fs::path& outpu
     }
     // Hand-set humanoid roles hold for the model and for every clip of the file.
     data.humanoid_overrides = importer->rig.humanoid_overrides;
-    data.min_cluster_triangles = min_cluster_triangles;
     for(auto& animation : animations)
     {
         animation.humanoid_overrides = importer->rig.humanoid_overrides;
@@ -3131,7 +3084,7 @@ auto compile<mesh>(asset_manager& am, const fs::path& key, const fs::path& outpu
         return false;
     }
 
-    if(!write_manifest_file<mesh>(absolute_path, output, get_mesh_compile_parameters(min_cluster_triangles)))
+    if(!write_manifest_file<mesh>(absolute_path, output))
     {
         APPLOG_ERROR("Failed to write manifest for compiled mesh: {0}", output.string());
         return false;

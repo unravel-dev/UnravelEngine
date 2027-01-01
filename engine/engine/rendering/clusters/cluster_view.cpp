@@ -76,12 +76,6 @@ auto cluster_raster::make(const math::mat4& view_proj, const math::vec2& size) -
     return {view_proj, size, gfx::get_device_caps().max_corner_move};
 }
 
-auto cluster_raster::get_clip_rows(const math::mat4& world) const -> std::array<math::vec4, 4>
-{
-    const math::mat4 rows = math::transpose(view_proj * world);
-    return {rows[0], rows[1], rows[2], rows[3]};
-}
-
 cluster_triangle_test::cluster_triangle_test(const cluster_raster& raster,
                                              const math::mat4& world,
                                              const packed_cluster& cluster,
@@ -89,7 +83,7 @@ cluster_triangle_test::cluster_triangle_test(const cluster_raster& raster,
     : size_(raster.size)
     , culled_winding_(culled_winding)
 {
-    const auto rows = raster.get_clip_rows(world);
+    const math::mat4 rows = math::transpose(raster.view_proj * world);
     row_x_ = rows[0];
     row_y_ = rows[1];
     row_w_ = rows[3];
@@ -241,15 +235,15 @@ auto cluster_facing::make(const cluster_view& view, const math::mat4& world, cul
     const math::vec3 row_z = math::cross(math::vec3(world[0]), math::vec3(world[1]));
     const float determinant = math::dot(math::vec3(world[0]), row_x);
     // A matrix that flattens the mesh has no inverse: its triangles have no side.
-    if(cull == cull_type::none || determinant == 0.0f)
+    if(determinant == 0.0f)
     {
         return {};
     }
     // A mirrored draw culls the other winding to show the same side of the mesh.
-    const bool shows_fronts = get_drawn_cull(cull, determinant < 0.0f) == cull_type::counter_clockwise;
+    const float side = get_culled_winding(cull) * (determinant < 0.0f ? -1.0f : 1.0f);
     const math::vec3 from_origin = math::vec3(view.viewpoint) - math::vec3(world[3]) * view.viewpoint.w;
     const math::vec3 viewpoint = math::vec3(math::dot(row_x, from_origin), math::dot(row_y, from_origin), math::dot(row_z, from_origin)) / determinant;
-    return {math::vec4(viewpoint, view.viewpoint.w) * (shows_fronts ? 1.0f : -1.0f)};
+    return {math::vec4(viewpoint, view.viewpoint.w) * side};
 }
 
 auto cluster_placement::make(const math::mat4& world, const math::vec3& origin) -> cluster_placement

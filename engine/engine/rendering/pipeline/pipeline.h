@@ -396,7 +396,7 @@ public:
         /// asset preview takes its picture in one render, with its reflections resolved.
         bool shares_probe_face_budget = true;
 
-        /// Large meshes draw from clusters (graphics.cluster_rendering): in the G-buffer of camera runs (cluster_pass) and
+        /// Static meshes draw from clusters (graphics.cluster_rendering): in the G-buffer of camera runs (cluster_pass) and
         /// in every run's shadow maps (shadow::shadow_cluster_draws). apply_feature_support clears it where the device cannot.
         /// Off in a view on the engine's defaults: a thumbnail would build the clusters of its mesh for one picture.
         bool draws_clusters = false;

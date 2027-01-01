@@ -17,7 +17,7 @@ BUFFER_RW(s_cluster_filled, uint, 5);
 /// front of the eye. A pixel whose center is on a side counts for both of its triangles.
 bool ClusterFill(vec2 _a, vec2 _b, vec2 _c, vec3 _depths)
 {
-	vec2 size = u_cluster_raster.xy;
+	vec2 size = u_cluster_raster[0].xy;
 	vec2 first = max(ceil(min(_a, min(_b, _c)) - 0.5), vec2_splat(0.0));
 	vec2 last = min(floor(max(_a, max(_b, _c)) - 0.5), size - 1.0);
 	vec2 steps = last - first;

@@ -69,6 +69,28 @@ bool is_hidden(uint _cluster, uint _instance)
 }
 #endif
 
+/// cluster_facing::make: the viewpoint of the view in the space of the mesh that stands at @p _placement, for ClusterFacesAway.
+/// @param _culledWinding ClusterCulledWinding of its instance.
+vec4 get_facing(ClusterPlacement _placement, float _culledWinding)
+{
+	// The columns of the inverse, still to be divided by the determinant.
+	vec3 column0 = cross(_placement.row1.xyz, _placement.row2.xyz);
+	vec3 column1 = cross(_placement.row2.xyz, _placement.row0.xyz);
+	vec3 column2 = cross(_placement.row0.xyz, _placement.row1.xyz);
+	float determinant = dot(_placement.row0.xyz, column0);
+	// A matrix that flattens the mesh has no inverse: its triangles have no side.
+	if(determinant == 0.0)
+	{
+		return vec4_splat(0.0);
+	}
+	// A mirrored draw culls the other winding to show the same side of the mesh.
+	float side = determinant < 0.0 ? -_culledWinding : _culledWinding;
+	float has_eye = u_cluster_view[6].w;
+	vec3 from_origin = u_cluster_view[6].xyz - vec3(_placement.row0.w, _placement.row1.w, _placement.row2.w) * has_eye;
+	vec3 viewpoint = (column0 * from_origin.x + column1 * from_origin.y + column2 * from_origin.z) / determinant;
+	return vec4(viewpoint, has_eye) * side;
+}
+
 /// The error allowances with which the view draws cluster @p _cluster of instance @p _instance: those from x on to before y, so
 /// none unless x is less.
 uvec2 get_drawn_steps(uint _cluster, uint _instance)
@@ -97,8 +119,8 @@ uvec2 get_drawn_steps(uint _cluster, uint _instance)
 	if(steps.x < steps.y)
 	{
 		uvec4 bounds = s_cluster_records[record];
-		vec4 viewpoint = uintBitsToFloat(s_cluster_instances[_instance * uint(CLUSTER_INSTANCE_ROWS) + 4u]);
-		if(!is_seen(place_box(placement, bounds)) || ClusterFacesAway(viewpoint, bounds, about.z))
+		float culled_winding = ClusterCulledWinding(s_cluster_instances[_instance * uint(CLUSTER_INSTANCE_ROWS) + 3u].z);
+		if(!is_seen(place_box(placement, bounds)) || ClusterFacesAway(get_facing(placement, culled_winding), bounds, about.z))
 		{
 			steps = uvec2(0u, 0u);
 		}

@@ -49,25 +49,13 @@ auto can_draw_clusters(const material& mat) -> bool
     {
         return true;
     }
-    const auto& textures = graph->get_textures();
     return !graph->uses_world_position_offset() && !graph->uses_terrain_blend() &&
-           std::all_of(textures.begin(),
-                       textures.end(),
-                       [](const material_graph_texture& texture)
-                       {
-                           return texture.stage < cluster_vertex_first_stage;
-                       });
+           graph->get_texture_stage_end() <= cluster_vertex_first_stage;
 }
 
-auto takes_clusters(const drawn_model& drawn, const model_draw& draw, uint32_t finest_lod) -> bool
+auto draws_from_clusters(cluster_store& store, const drawn_model& drawn, const model_draw& draw) -> bool
 {
-    return finest_lod < draw.dense_lods && !draw.is_skinned && draw.material->takes_clusters && !drawn.has_levels() &&
-           !drawn.has_set_level();
-}
-
-auto draws_from_clusters(cluster_store& store, const drawn_model& drawn, const model_draw& draw, uint32_t finest_lod) -> bool
-{
-    if(!takes_clusters(drawn, draw, finest_lod))
+    if(!draw.takes_clusters())
     {
         return false;
     }
@@ -85,6 +73,7 @@ void cluster_draw_list::clear()
     extra_rows_.clear();
     first_with_extras_ = UINT32_MAX;
     draw_count_ = 0;
+    lone_ranges_.clear();
     ranges_.clear();
     coarser_ranges_.clear();
     view_range_count_ = 0;
@@ -110,6 +99,7 @@ void cluster_draw_list::end()
         most_coarsening_ = cluster_most_coarsening;
         ranges_.insert(ranges_.end(), coarser_ranges_.begin(), coarser_ranges_.end());
     }
+    chunk_count_ = uint32_t(lone_ranges_.size());
     for(const cluster_range_draw& range : ranges_)
     {
         chunk_count_ += range.chunk_count;
@@ -123,7 +113,6 @@ void cluster_draw_list::end()
 
 auto cluster_draw_list::begin_draw(const cluster_draw_traits& traits) -> uint32_t
 {
-    traits_ = traits;
     shared_flags_ = get_shared_flags(traits);
     return draw_count_++;
 }
@@ -137,18 +126,19 @@ void cluster_draw_list::add(const stored_clusters& mesh, uint32_t submesh, const
     instance.scale = placement.scale;
     instance.draw = draw_count_ - 1;
     instance.flags = shared_flags_ | extras.model_slot << cluster_model_slot_shift;
-    instance.facing = cluster_facing::make(view_, placement.world, traits_.cull);
-    instance.clip = view_.raster.get_clip_rows(placement.world);
     if(extras.prev_world != nullptr || extras.values != nullptr)
     {
         first_with_extras_ = std::min(first_with_extras_, place);
         instance.extra_row = add_extra_rows(extras);
     }
     uint64_t triangles = 0;
-    for(const cluster_range& range : mesh.clusters->get_ranges(submesh))
+    const auto ranges = mesh.clusters->get_ranges(submesh);
+    // A lone one holds every level of detail, so each view draws of it, and its bounds are the submesh's, which was seen.
+    const bool is_lone = ranges.size() == 1;
+    for(const cluster_range& range : ranges)
     {
         const cluster_range_draw drawn{place, mesh.first_chunk + range.first_chunk, range.chunk_count};
-        const float least_coarsening = get_least_coarsening(view_, placement, range.extent);
+        const float least_coarsening = is_lone ? 1.0f : get_least_coarsening(view_, placement, range.extent);
         if(least_coarsening > 1.0f)
         {
             // Most lists need none of these, so whether the view sees them is left to the graphics card.
@@ -158,9 +148,9 @@ void cluster_draw_list::add(const stored_clusters& mesh, uint32_t submesh, const
             }
             continue;
         }
-        if(view_.sees(placement.place(range.extent.bounds)))
+        if(is_lone || view_.sees(placement.place(range.extent.bounds)))
         {
-            add_range(drawn, ranges_);
+            add_range(drawn, is_lone && range.chunk_count == 1 ? lone_ranges_ : ranges_);
             cluster_count_ += range.cluster_count;
             triangles += range.triangle_count;
         }
@@ -168,7 +158,7 @@ void cluster_draw_list::add(const stored_clusters& mesh, uint32_t submesh, const
     // The ranges of several levels of detail hold the same part of the mesh.
     triangles = std::min<uint64_t>(triangles, mesh.clusters->submeshes[submesh].triangle_count);
     triangle_count_ += triangles;
-    fillable_triangle_count_ += traits_.may_fill ? triangles : 0;
+    fillable_triangle_count_ += (shared_flags_ & cluster_flag_may_fill) != 0 ? triangles : 0;
 }
 
 auto cluster_draw_list::add_extra_rows(const cluster_instance_extras& extras) -> uint32_t

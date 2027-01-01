@@ -85,7 +85,6 @@ constexpr const char* DUPLICATE_FILES = "asset.duplicate_files";
 constexpr const char* COSTLIER_THAN_START = "settings.costlier_than_start";
 constexpr const char* TEXTURE_DEFAULT_UNCOMPRESSED = "settings.texture_default_uncompressed";
 constexpr const char* AUDIO_DEFAULT_UNCOMPRESSED = "settings.audio_default_uncompressed";
-constexpr const char* SMALL_MESHES_FROM_CLUSTERS = "settings.small_meshes_from_clusters";
 constexpr const char* PHYSICS_RATE = "settings.physics_rate";
 constexpr const char* PHYSICS_SLOW_MOTION = "settings.physics_slow_motion";
 constexpr const char* AUDIO_VOICES = "settings.audio_voices";

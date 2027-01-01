@@ -307,10 +307,6 @@ struct lod_options
 class mesh
 {
 public:
-    /// The fewest triangles of a submesh that is drawn from clusters (cluster_pass) where its mesh names no other number: each
-    /// instance costs an indirect draw then, where those of a batch share one.
-    static constexpr uint32_t DEFAULT_MIN_CLUSTER_TRIANGLES = 4096;
-
     /**
      * @brief Structure describing an individual "piece" of the mesh, often grouped by material, but can be any
      * arbitrary collection of triangles.
@@ -331,9 +327,6 @@ public:
         math::bbox bbox{};
 
         bool skinned{};
-        ///< How many levels of detail, from full detail on, draw it with at least load_data::min_cluster_triangles triangles.
-        ///< Known at full detail alone.
-        uint8_t dense_lods{0};
 
         ///< Import-stable identifier (hash of the source mesh name + disambiguation).
         ///< Survives reimports that reorder submeshes; 0 means "not assigned" and callers
@@ -523,8 +516,6 @@ public:
         ///< The area of the leaf cards' faces at full detail in the mesh's root space, one side counted (mesh::bake_canopy):
         ///< the plant's leaf area, which its canopy spreads through. 0 without separate cards.
         float canopy_leaf_area = 0.0f;
-        ///< The fewest triangles of a level of a submesh that is drawn from clusters.
-        uint32_t min_cluster_triangles = DEFAULT_MIN_CLUSTER_TRIANGLES;
         ///< The box of a plant's trunk in the mesh's root space (mesh::bake_canopy): square across, its half width the
         ///< trunk's radius, from the trunk's foot up to half the plant's height, or to where its canopy starts if that is
         ///< higher; what a Foliage Type's trunk collider is.
@@ -1614,12 +1605,10 @@ protected:
     /// See get_lod_unseen_sizes.
     lod_unseen_sizes lod_unseen_sizes_{};
 
-    /// Compares the submeshes of the levels, whenever those are set: has_same_submeshes(), and submesh::dense_lods.
+    /// Compares the submeshes of the levels, whenever those are set: has_same_submeshes().
     void update_same_submeshes();
     /// See has_same_submeshes.
     bool has_same_submeshes_ = false;
-    /// See load_data::min_cluster_triangles.
-    uint32_t min_cluster_triangles_ = DEFAULT_MIN_CLUSTER_TRIANGLES;
 
     ///< The actual list of submeshes maintained by this mesh.
     submesh_array_t mesh_submeshes_;

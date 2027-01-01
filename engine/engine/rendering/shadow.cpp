@@ -1527,8 +1527,8 @@ auto collect_model_casts(const drawn_model& drawn,
                 return;
             }
         }
-        const bool asks_clusters = cluster_draws != nullptr && takes_clusters(drawn, draw, lod_index);
-        const bool is_clustered = asks_clusters && cluster_draws->takes(drawn, draw, lod_index);
+        const bool asks_clusters = cluster_draws != nullptr && draw.takes_clusters();
+        const bool is_clustered = asks_clusters && cluster_draws->takes(drawn, draw);
         if(asks_clusters)
         {
             // The parts of a model often follow one another.

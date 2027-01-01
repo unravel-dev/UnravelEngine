@@ -170,7 +170,7 @@ Pipeline, targets and draws:
 - Foliage (`engine/engine/foliage/`, `pipeline_foliage.cpp`): plants drawn from a store's records, their wind and
   bends, impostors, GPU cull and occlusion, GI canopy and far canopy. Their contracts (the record layout, the C++
   and shader mirrors that change together, the A/B switches) are in [foliage.md](foliage.md).
-- Clusters (`engine/engine/rendering/clusters/`, `cluster_pass`; `graphics.cluster_rendering`, off by default) draw large
+- Clusters (`engine/engine/rendering/clusters/`, `cluster_pass`; `graphics.cluster_rendering`, off by default) draw
   static submeshes in the G-buffer, the velocity pass and the shadow maps with the batches' own programs, from an index
   buffer that compute writes; everything else draws LODs. The rules that keep them free of cracks, holes and flicker, their
   file and the buffers' sizes: [clusters.md](clusters.md).

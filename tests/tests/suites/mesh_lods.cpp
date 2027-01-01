@@ -1285,36 +1285,6 @@ void test_every_picker_takes_unseen_sizes()
     check(get_level_at(drawn, between) == 0 && get_next_level_at(drawn, between, 0) == 0, "a size of the model's own holds it back");
 }
 
-void test_dense_levels_are_counted()
-{
-    const auto count_dense = [](const mesh& shape, uint32_t least)
-    {
-        uint32_t dense_lods = 0;
-        while(dense_lods < shape.get_lod_count() && shape.get_submesh(0, dense_lods)->face_count >= least)
-        {
-            ++dense_lods;
-        }
-        return dense_lods;
-    };
-    const auto sphere = test::publish_mesh("test/lod_sizes/dense_sphere", make_dense_sphere_load_data());
-    const mesh& shape = *sphere.get();
-    const uint32_t dense_lods = shape.get_submesh(0, 0)->dense_lods;
-    check(dense_lods > 0 && dense_lods < shape.get_lod_count() && dense_lods == count_dense(shape, mesh::DEFAULT_MIN_CLUSTER_TRIANGLES),
-          "a submesh knows how many of its levels have many triangles: " + std::to_string(dense_lods));
-    auto fewer = make_dense_sphere_load_data();
-    fewer.min_cluster_triangles = 256;
-    const auto finer = test::publish_mesh("test/lod_sizes/dense_sphere_of_fewer", std::move(fewer));
-    const uint32_t finer_lods = finer.get()->get_submesh(0, 0)->dense_lods;
-    check(finer_lods > dense_lods && finer_lods == count_dense(*finer.get(), 256),
-          "a mesh that asks for fewer triangles has more such levels: " + std::to_string(finer_lods));
-    const auto flat = test::publish_mesh("test/lod_sizes/sparse_square", make_flat_load_data(8, 8));
-    check(flat.get()->get_submesh(0, 0)->dense_lods == 0, "one with few triangles has no such level");
-    auto any = make_flat_load_data(8, 8);
-    any.min_cluster_triangles = 0;
-    const auto all = test::publish_mesh("test/lod_sizes/sparse_square_of_any", std::move(any));
-    check(all.get()->get_submesh(0, 0)->dense_lods == all.get()->get_lod_count(), "with 0 every level counts");
-}
-
 void test_bending_surfaces_keep_the_default_sizes()
 {
     auto skinned = make_flat_load_data();
@@ -1433,7 +1403,6 @@ void run_mesh_lods_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_broken_positions_are_no_known_error());
     RUN_CASE(test_levels_save_their_shape_errors());
     RUN_CASE(test_every_picker_takes_unseen_sizes());
-    RUN_CASE(test_dense_levels_are_counted());
     RUN_CASE(test_bending_surfaces_keep_the_default_sizes());
     RUN_CASE(test_unseen_sizes_of_flat_meshes_and_leaves());
     RUN_CASE(test_model_takes_a_mesh_with_more_levels());

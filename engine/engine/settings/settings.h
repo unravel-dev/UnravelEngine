@@ -93,14 +93,6 @@ struct settings
             friend auto operator==(const audio_importer_settings& lhs, const audio_importer_settings& rhs) -> bool = default;
         } audio;
 
-        /// Import settings a model uses while its own are Project Default.
-        struct mesh_importer_settings
-        {
-            mesh_importer_meta::model_meta::cluster_triangles default_min_cluster_triangles{
-                mesh_importer_meta::model_meta::cluster_triangles::triangles_4096};
-            friend auto operator==(const mesh_importer_settings& lhs, const mesh_importer_settings& rhs) -> bool = default;
-        } mesh;
-
         friend auto operator==(const asset_settings& lhs, const asset_settings& rhs) -> bool = default;
     } assets;
 
@@ -114,7 +106,7 @@ struct settings
         /// Draws the skinned meshes that share a mesh and a material with one instanced draw call instead of a
         /// draw call each; off, the batching programs are not built. The renderer applies it every frame.
         bool skinned_mesh_batching{true};
-        /// Draws the large static meshes of cameras and shadow maps from clusters of triangles, which the graphics card culls
+        /// Draws the static meshes of cameras and shadow maps from clusters of triangles, which the graphics card culls
         /// and picks the level of detail of one by one, on a device that can (render_feature::cluster_rendering). It draws them in
         /// batches, so it needs static_mesh_batching.
         bool cluster_rendering{false};
@@ -125,6 +117,11 @@ struct settings
         /// (min_cluster_pixel_error to max_cluster_pixel_error). A larger one draws fewer triangles.
         float cluster_pixel_error{min_cluster_pixel_error};
 
+        /// Whether the project draws from clusters: they are batches.
+        auto draws_clusters() const -> bool
+        {
+            return cluster_rendering && static_mesh_batching;
+        }
         /// cluster_pixel_error in its range; the default for one that is not a number (a settings file edited by hand).
         auto get_cluster_pixel_error() const -> float
         {

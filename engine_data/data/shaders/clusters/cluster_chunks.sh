@@ -1,5 +1,6 @@
 /*
- * Lists the chunks that the view may draw a cluster of: a group tests the chunks of one range (cluster_draw_list), a thread each.
+ * Lists the chunks that the view may draw a cluster of, a thread each: a group tests the chunks of one range (cluster_draw_list), or
+ * those of many ranges that have one.
  * A chunk that is hidden is put aside whole for the second pass, its clusters untested.
  *
  * Read by cs_cluster_chunks.eshader and, with CLUSTER_OCCLUSION, cs_cluster_occlusion.eshader.
@@ -39,13 +40,22 @@ void main()
 	{
 		return;
 	}
-	uvec4 range = s_cluster_ranges[group_index];
-	if(gl_LocalInvocationID.x >= range.z)
+	uint lone_ranges = uint(u_cluster_pass[2].x);
+	uint lone_groups = (lone_ranges + uint(CLUSTER_RANGE_SIZE) - 1u) / uint(CLUSTER_RANGE_SIZE);
+	bool is_lone = group_index < lone_groups;
+	uint place_of_range = is_lone ? group_index * uint(CLUSTER_RANGE_SIZE) + gl_LocalInvocationID.x : group_index - lone_groups + lone_ranges;
+	uint chunk = is_lone ? 0u : gl_LocalInvocationID.x;
+	if(is_lone && place_of_range >= lone_ranges)
+	{
+		return;
+	}
+	uvec4 range = s_cluster_ranges[place_of_range];
+	if(chunk >= range.z)
 	{
 		return;
 	}
 	uint instance = range.x;
-	uint row = (range.y + gl_LocalInvocationID.x) * uint(CLUSTER_CHUNK_ROWS);
+	uint row = (range.y + chunk) * uint(CLUSTER_CHUNK_ROWS);
 	uvec4 about = s_cluster_chunks[row + 2u];
 	ClusterPlacement placement = get_placement(instance);
 	float least_coarsening = get_least_coarsening(placement,

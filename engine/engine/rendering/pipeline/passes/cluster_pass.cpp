@@ -85,9 +85,9 @@ void cluster_pass::begin_phase()
     phases_[phase_count_++]->view = gfx::render_pass("Clusters/Cull").id;
 }
 
-auto cluster_pass::takes(const drawn_model& drawn, const model_draw& draw, uint32_t finest_lod) -> bool
+auto cluster_pass::takes(const drawn_model& drawn, const model_draw& draw) -> bool
 {
-    return draws_from_clusters(*store_, drawn, draw, finest_lod);
+    return draws_from_clusters(*store_, drawn, draw);
 }
 
 auto cluster_pass::add(const drawn_model& drawn, const model_draw& draw, const batch_instance& instance) -> bool

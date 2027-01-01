@@ -294,7 +294,6 @@ void mesh::dispose()
     canopy_bbox_.reset();
     canopy_normals_ = 0.0f;
     canopy_leaf_area_ = 0.0f;
-    min_cluster_triangles_ = DEFAULT_MIN_CLUSTER_TRIANGLES;
     trunk_bbox_ = {};
     hull_points_.clear();
 }
@@ -579,7 +578,6 @@ auto mesh::load_mesh(load_data&& data, bool hardware_copy) -> bool
     canopy_bbox_ = data.canopy_bbox;
     canopy_normals_ = data.canopy_normals;
     canopy_leaf_area_ = data.canopy_leaf_area;
-    min_cluster_triangles_ = data.min_cluster_triangles;
     trunk_bbox_ = data.trunk_bbox;
     hull_points_ = std::move(data.hull_points);
     result &= set_vertex_source(std::move(data.vertex_data), data.vertex_count, data.vertex_format);
@@ -3790,16 +3788,6 @@ void mesh::update_same_submeshes()
                                          {
                                              return level->skinned == base->skinned && level->data_group_id == base->data_group_id;
                                          });
-    }
-    for(size_t index = 0; index < mesh_submeshes_.size(); ++index)
-    {
-        uint32_t dense_lods = 0;
-        while(has_same_submeshes_ && dense_lods < lod_count_ &&
-              get_submeshes(dense_lods)[index]->face_count >= min_cluster_triangles_)
-        {
-            ++dense_lods;
-        }
-        mesh_submeshes_[index]->dense_lods = uint8_t(std::min<uint32_t>(dense_lods, UINT8_MAX));
     }
 }
 

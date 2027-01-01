@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-/// The clusters a deploy ships with the models of a profile that draws large meshes from them (Clusters in the project's
+/// The clusters a deploy ships with the models of a profile that draws static meshes from them (Clusters in the project's
 /// graphics settings): a game builds none for them. They are the same for every profile, so they lie beside the compiled
 /// models, where the editor keeps those it draws.
 namespace unravel::deployment

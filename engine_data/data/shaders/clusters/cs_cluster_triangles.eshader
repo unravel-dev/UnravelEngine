@@ -22,8 +22,9 @@ BUFFER_RW(s_cluster_counters, uint, 3);
 /// cluster_instance, CLUSTER_INSTANCE_ROWS rows each.
 BUFFER_RO(s_cluster_instances, uvec4, 4);
 
-/// xy = the size of the target in pixels, z = how far the rasterizer may move the corner of a triangle.
-uniform vec4 u_cluster_raster;
+/// 0: xy = the size of the target in pixels, z = how far the rasterizer may move the corner of a triangle. 1 - 4 = the rows of the
+/// matrix from offsets from the view origin to clip space.
+uniform vec4 u_cluster_raster[5];
 
 SHARED uint g_shown[CLUSTER_MASK_WORDS];
 SHARED uint g_shown_count;
@@ -42,6 +43,12 @@ SHARED vec2 g_points[CLUSTER_MAX_VERTICES];
 /// The threads of a group: each takes CLUSTER_THREAD_TRIANGLES triangles.
 #define CLUSTER_THREADS 64
 #define CLUSTER_THREAD_TRIANGLES (CLUSTER_MAX_TRIANGLES / CLUSTER_THREADS)
+
+/// Row @p _row of the matrix to clip space, after the one with the rows @p _world0 to @p _world2.
+vec4 get_clip_row(vec4 _row, vec4 _world0, vec4 _world1, vec4 _world2)
+{
+	return _world0 * _row.x + _world1 * _row.y + _world2 * _row.z + vec4(0.0, 0.0, 0.0, _row.w);
+}
 
 /// How far what @p _row makes of a position goes from what it makes of the middle of a box that reaches @p _half_size to each side.
 float get_row_reach(vec3 _row, vec3 _half_size)
@@ -74,8 +81,8 @@ float get_corner_slack(vec4 _row_x, vec4 _row_y, vec4 _row_w, vec3 _least, vec3 
 	vec2 outermost = abs(clip) + spread;
 	vec2 off = vec2(get_row_reach(moves_x, _position_error), get_row_reach(moves_y, _position_error))
 	         + depth_error * spread + rounded * (outermost + 1.0);
-	vec2 off_pixels = (off / nearest + CLUSTER_PIXEL_ROUNDING * (outermost + 1.0)) * u_cluster_raster.xy * 0.5;
-	return u_cluster_raster.z + max(off_pixels.x, off_pixels.y);
+	vec2 off_pixels = (off / nearest + CLUSTER_PIXEL_ROUNDING * (outermost + 1.0)) * u_cluster_raster[0].xy * 0.5;
+	return u_cluster_raster[0].z + max(off_pixels.x, off_pixels.y);
 }
 
 /// Whether a pixel may show the triangle with the corners @p _a, @p _b and @p _c, in pixels, each off by up to @p _slack.
@@ -85,7 +92,7 @@ bool shows_triangle(vec2 _a, vec2 _b, vec2 _c, float _culled_winding, float _sla
 	vec2 high = max(_a, max(_b, _c));
 	// The pixels whose centers lie within the box around it.
 	vec2 first = max(ceil(low - (_slack + 0.5)), vec2_splat(0.0));
-	vec2 last = min(floor(high + (_slack - 0.5)), u_cluster_raster.xy - 1.0);
+	vec2 last = min(floor(high + (_slack - 0.5)), u_cluster_raster[0].xy - 1.0);
 	vec2 across = last - first;
 	if(min(across.x, across.y) < 0.0)
 	{
@@ -143,23 +150,26 @@ void main()
 	}
 	// Its scale, draw, flags and extra row.
 	uvec4 about = s_cluster_instances[instance_row + 3u];
-	vec4 row_x = uintBitsToFloat(s_cluster_instances[instance_row + 5u]);
-	vec4 row_y = uintBitsToFloat(s_cluster_instances[instance_row + 6u]);
-	vec4 row_w = uintBitsToFloat(s_cluster_instances[instance_row + 8u]);
+	vec4 world0 = uintBitsToFloat(s_cluster_instances[instance_row]);
+	vec4 world1 = uintBitsToFloat(s_cluster_instances[instance_row + 1u]);
+	vec4 world2 = uintBitsToFloat(s_cluster_instances[instance_row + 2u]);
+	vec4 row_x = get_clip_row(u_cluster_raster[1], world0, world1, world2);
+	vec4 row_y = get_clip_row(u_cluster_raster[2], world0, world1, world2);
+	vec4 row_w = get_clip_row(u_cluster_raster[4], world0, world1, world2);
 	vec3 least = ClusterLeastCorner(opened);
 	if(local_index == 0u)
 	{
 		g_slack = get_corner_slack(row_x, row_y, row_w, least, ClusterBoxSize(opened), vec3_splat(CLUSTER_HALF_STEP * opened.position_step));
 	}
 #if CLUSTER_FILL
-	vec4 row_z = uintBitsToFloat(s_cluster_instances[instance_row + 7u]);
+	vec4 row_z = get_clip_row(u_cluster_raster[3], world0, world1, world2);
 #endif
 	for(uint place = local_index; place < vertices; place += uint(CLUSTER_THREADS))
 	{
 		vec4 position = vec4(least + vec3(ClusterPositionSteps(opened, place)) * opened.position_step, 1.0);
 		float over_depth = 1.0 / dot(row_w, position);
 		vec2 clip = vec2(dot(row_x, position), dot(row_y, position)) * over_depth;
-		vec2 pixel = (clip * 0.5 + 0.5) * u_cluster_raster.xy;
+		vec2 pixel = (clip * 0.5 + 0.5) * u_cluster_raster[0].xy;
 #if CLUSTER_FILL
 		g_points[place] = vec3(pixel, dot(row_z, position) * over_depth);
 #else

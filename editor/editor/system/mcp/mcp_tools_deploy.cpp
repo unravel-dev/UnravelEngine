@@ -1451,7 +1451,7 @@ void register_deploy_tools(mcp_tool_registry& registry)
              "Destructible Pieces is below what the editor cut (Cooking Destructibles) and shaders for a renderer the "
              "editor does not compile for (Cooking Shaders: WGSL and, with web_graphics webgpu_then_webgl2 or webgl2, GLSL ES for the web); all are kept in the project's "
              "cache/profiles/<profile> for its next deploys. A profile that turns on graphics.cluster_rendering also "
-             "ships the clusters of its large meshes (Cooking Clusters), which are kept beside the compiled meshes.",
+             "ships the clusters of its static meshes (Cooking Clusters), which are kept beside the compiled meshes.",
          .input_schema_json =
              R"json({"type":"object","properties":{"location":{"type":"string","description":"Deploy folder, absolute or relative to the project folder; the profile builds into <location>/<profile>. Also saved into the deploy settings. Optional when already set"},"run_after_deploy":{"type":"boolean","description":"For this deploy only"},"profile":{"type":"string","description":"The profile to deploy; it becomes the deploy profile. An Android profile builds an .apk; with run_after_deploy it is installed and started on android_device"},"android_device":{"type":"string","description":"adb serial from deploy_get_state's android.devices"},"android_replace_installed":{"type":"boolean","description":"When the game on the device was signed with another key (debug vs release), uninstall it first, which removes its saved data; default false reports android.install_conflict instead"},"wait_ms":{"type":"integer","minimum":1000,"maximum":900000}}})json",
          .handler =

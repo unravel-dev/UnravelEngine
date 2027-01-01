@@ -47,7 +47,7 @@ order: 70
   on; "scale" multiplies the error left in them. A mesh is drawn from its
   levels of detail until its clusters are built (stats_get, scene_view.clusters,
   opening_meshes). These views also print the counts of that frame at the
-  bottom left. scene_view.shadow_clusters counts the clusters that the shadow
+  top left. scene_view.shadow_clusters counts the clusters that the shadow
   maps rendered that frame drew.
 - viewport_set_path_tracer {"enabled":true} shows a path traced reference of
   the Scene view in place of the rendered image, to compare lighting against.

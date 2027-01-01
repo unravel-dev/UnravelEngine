@@ -27,7 +27,7 @@ struct culling_view;
 }
 
 /**
- * @brief Draws the large rigid meshes of a camera's G-buffer from clusters (cluster_mesh), which the graphics card culls and
+ * @brief Draws the rigid meshes of a camera's G-buffer from clusters (cluster_mesh), which the graphics card culls and
  *        picks the level of detail of one by one, in place of one level of detail a mesh.
  *
  * The CPU gathers what shares a mesh and a material in one batch, whichever submeshes of it in whichever places, and lists the
@@ -84,7 +84,7 @@ public:
     /// Makes the view of the next phase's dispatches.
     void begin_phase();
     /// Whether @p draw, one of @p drawn, is drawn from clusters (draws_from_clusters).
-    auto takes(const drawn_model& drawn, const model_draw& draw, uint32_t finest_lod) -> bool;
+    auto takes(const drawn_model& drawn, const model_draw& draw) -> bool;
     /// Adds a draw that it takes to the phase. False when the mesh was reloaded without the submesh.
     auto add(const drawn_model& drawn, const model_draw& draw, const batch_instance& instance) -> bool;
     /// Dispatches what picks the phase's clusters, without what @p occlusion hides when can_test_occlusion(), and writes their

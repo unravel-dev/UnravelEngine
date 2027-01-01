@@ -34,7 +34,7 @@ auto cook_clusters_of(const std::string& key) -> cook_outcome
     mesh model;
     if(load_compiled_model(compiled, model))
     {
-        const std::string fingerprint = get_cluster_mesh_fingerprint(model);
+        const std::string fingerprint = get_mesh_triangles_fingerprint(model);
         if(read_cluster_mesh_file(file, fingerprint))
         {
             outcome.files.push_back(file.generic_string());
@@ -65,7 +65,7 @@ auto cluster_cook_plan::has_work() const -> bool
 auto draws_clusters(const deploy_settings& params, const settings& runtime_settings) -> bool
 {
     const bool is_webgl2_only = params.deploy_target == deploy_platform::web && params.web.graphics == web_graphics::webgl2;
-    return runtime_settings.graphics.cluster_rendering && !is_webgl2_only;
+    return runtime_settings.graphics.draws_clusters() && !is_webgl2_only;
 }
 
 auto make_cluster_cook_plan(const deploy_settings& params,

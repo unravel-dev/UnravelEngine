@@ -1483,11 +1483,6 @@ void editor_actions::recompile_outdated_audio_clips(const std::string& group)
     compile_outdated_assets<audio_clip>(group);
 }
 
-void editor_actions::recompile_outdated_meshes(const std::string& group)
-{
-    compile_outdated_assets<mesh>(group);
-}
-
 auto editor_actions::migrate_prefabs(rtti::context& ctx, size_t* total_count) -> size_t
 {
     if(total_count != nullptr)

@@ -99,9 +99,6 @@ struct cluster_raster
 
     /// The one of this device.
     static auto make(const math::mat4& view_proj, const math::vec2& size) -> cluster_raster;
-
-    /// The rows of the matrix that takes positions of a mesh, which @p world puts among the offsets, to clip space.
-    auto get_clip_rows(const math::mat4& world) const -> std::array<math::vec4, 4>;
 };
 
 /**
@@ -135,7 +132,7 @@ private:
 
     math::vec2 size_{0.0f};
     float culled_winding_ = 0.0f;
-    /// Of cluster_raster::get_clip_rows.
+    /// The rows of the matrix from positions of the mesh to clip space, but for the one that gives z.
     math::vec4 row_x_{0.0f};
     math::vec4 row_y_{0.0f};
     math::vec4 row_w_{0.0f};
@@ -209,7 +206,7 @@ struct cluster_view
  * @brief Where a draw is looked at from, in the space of its mesh, to leave out the clusters that turn only culled sides
  *        there. In that space a scaled, skewed or mirrored draw needs no case of its own.
  *
- * MIRROR of ClusterFacesAway in clusters/clusters.sh.
+ * MIRROR of ClusterFacesAway in clusters/clusters.sh and get_facing in clusters/cluster_cull.sh.
  */
 struct cluster_facing
 {

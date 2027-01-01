@@ -638,7 +638,7 @@ private:
     auto begin_clustered_programs() const -> bool;
     /// Makes cluster_pass_ when @p run draws from clusters, and lets go of it otherwise.
     void update_cluster_pass(const run_context& run);
-    /// What the G-buffer and the shadow maps of @p run draw large meshes from; null for their levels of detail.
+    /// What the G-buffer and the shadow maps of @p run draw static meshes from; null for their levels of detail.
     auto find_cluster_store(const run_context& run) const -> cluster_store*;
     /// Starts drawing from clusters in a phase of the G-buffer, before the phase makes its view. Null when the run draws
     /// none.
@@ -1252,7 +1252,7 @@ private:
         std::unique_ptr<gpu_program> program;
     } particle_overdraw_debug_program_;
 
-    /// Draws the large meshes: null while the runs draw none from clusters (update_cluster_pass).
+    /// Draws the static meshes: null while the runs draw none from clusters (update_cluster_pass).
     std::unique_ptr<cluster_pass> cluster_pass_;
 
     /// Writes a number (fs_surface_overdraw.eshader) where the stencil lets it, for the surface overdraw views: built while

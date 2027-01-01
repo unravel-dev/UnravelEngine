@@ -162,6 +162,11 @@ public:
 
     /// The textures of a draw, each with its sampler and stage; an empty handle reads the default texture.
     auto get_textures() const -> const std::vector<material_graph_texture>&;
+    /// The binding stage after the last of its textures.
+    auto get_texture_stage_end() const -> uint32_t
+    {
+        return texture_stage_end_;
+    }
 
     /// The textures that decide which of the surface's texels are solid, each once: those its Opacity Mask or a Discard
     /// node reads, when the material clips. Their mips keep their alpha's coverage with the texture import's Keep Alpha
@@ -367,6 +372,7 @@ private:
     std::vector<math::vec4> default_registers_;
     std::vector<math::vec4> parameter_registers_;
     std::vector<material_graph_texture> textures_;
+    uint32_t texture_stage_end_ = 0;
     std::vector<graph_parameter_value> parameter_values_;
     std::vector<graph_texture_value> texture_values_;
     live_count_registration vertex_offset_registration_{live_count_kind::vertex_offset};

@@ -23,15 +23,15 @@ namespace
 constexpr uint32_t unused_cluster_frames = 600;
 /// The frames that no draw read the indices of a mesh drawn from clusters for before they go.
 constexpr uint32_t idle_index_frames = 120;
-/// The frames between two looks at them.
-constexpr uint32_t idle_index_check_frames = 32;
+/// The frames between two looks for what is unused or idle.
+constexpr uint32_t idle_check_frames = 32;
 /// The most frames that meshes without room in the pool wait for others that are still being opened: making it anew uploads all.
 constexpr uint32_t most_pool_wait_frames = 300;
 
 /// The clusters of @p source, which a game shipped in @p file; none without them.
 auto read_shipped_clusters(mesh& source, const fs::path& file) -> cluster_mesh
 {
-    if(auto shipped = read_cluster_mesh_file(file, get_cluster_mesh_fingerprint(source)))
+    if(auto shipped = read_cluster_mesh_file(file, get_mesh_triangles_fingerprint(source)))
     {
         return std::move(*shipped);
     }
@@ -58,20 +58,31 @@ void cluster_store::update()
     frame_ = frame;
     last_shape_ = nullptr;
     last_entry_ = nullptr;
+    take_opened();
+    if(frame_ % idle_check_frames == 0)
+    {
+        release_unused();
+        drop_idle_indices();
+    }
+    place_meshes();
+}
+
+void cluster_store::take_opened()
+{
+    if(opening_meshes_ == 0)
+    {
+        return;
+    }
     for(auto& [shape, entry] : meshes_)
     {
         if(entry.job.valid() && entry.job.is_ready())
         {
             entry.stored.clusters = entry.job.get();
             entry.job = {};
+            --opening_meshes_;
+            has_unplaced_ = has_unplaced_ || entry.has_clusters();
             may_remake_ = true;
         }
-    }
-    release_unused();
-    place_meshes();
-    if(frame_ % idle_index_check_frames == 0)
-    {
-        drop_idle_indices();
     }
 }
 
@@ -89,16 +100,18 @@ void cluster_store::drop_idle_indices()
 void cluster_store::place_meshes()
 {
     const bool had_meshes = pool_.get_taken_bytes() > 0;
-    bool is_waiting = false;
-    for(auto& [shape, entry] : meshes_)
+    if(has_unplaced_)
     {
-        if(entry.has_clusters() && !entry.place)
+        has_unplaced_ = false;
+        for(auto& [shape, entry] : meshes_)
         {
-            place(entry);
-            is_waiting = is_waiting || !entry.place;
+            if(entry.has_clusters() && !entry.place)
+            {
+                place(entry);
+            }
         }
     }
-    if(!is_waiting)
+    if(!has_unplaced_)
     {
         waiting_since_ = UINT32_MAX;
         if(may_remake_ && is_pool_loose(pool_.get_taken_bytes(), pool_.get_capacity_bytes()))
@@ -108,7 +121,7 @@ void cluster_store::place_meshes()
         return;
     }
     waiting_since_ = std::min(waiting_since_, frame_);
-    if(may_remake_ && (get_opening_meshes() == 0 || frame_ - waiting_since_ >= most_pool_wait_frames))
+    if(may_remake_ && (opening_meshes_ == 0 || frame_ - waiting_since_ >= most_pool_wait_frames))
     {
         remake_pool(had_meshes);
     }
@@ -121,6 +134,7 @@ void cluster_store::place(mesh_entry& entry)
     {
         entry.stored.first_chunk = (*entry.place)[cluster_array::chunks];
     }
+    has_unplaced_ = has_unplaced_ || !entry.place;
 }
 
 void cluster_store::release_unused()
@@ -171,16 +185,6 @@ auto cluster_store::find(const mesh* shape) const -> const stored_clusters*
     return found != meshes_.end() && found->second.place ? &found->second.stored : nullptr;
 }
 
-auto cluster_store::get_opening_meshes() const -> uint32_t
-{
-    return uint32_t(std::count_if(meshes_.begin(),
-                                  meshes_.end(),
-                                  [](const auto& item)
-                                  {
-                                      return item.second.job.valid();
-                                  }));
-}
-
 void cluster_store::bind(cluster_array array, uint8_t stage) const
 {
     pool_.bind(array, stage);
@@ -207,11 +211,17 @@ auto cluster_store::add_mesh(const mesh& shape, const asset_handle<mesh>& handle
     {
         return nullptr;
     }
-    const fs::path compiled_file = get_compiled_mesh_file(handle);
-    const fs::path file = compiled_file.empty() ? fs::path() : fs::path(get_cluster_mesh_file(compiled_file.string()));
-    const bool is_shipped = !file.empty() && engine::context().has<deploy>();
     mesh_entry& entry = meshes_[&shape];
     entry.source = source;
+    const fs::path compiled_file = get_compiled_mesh_file(handle);
+    if(compiled_file.empty())
+    {
+        // Made while the engine runs: a game could only build its clusters while it is played.
+        return &entry;
+    }
+    const fs::path file = get_cluster_mesh_file(compiled_file.string());
+    const bool is_shipped = engine::context().has<deploy>();
+    ++opening_meshes_;
     entry.job = open_beside_mesh(*engine::context().get_cached<threader>().pool,
                                  "Mesh Clusters",
                                  source,
@@ -257,6 +267,7 @@ void cluster_store::remake_pool(bool has_spare)
                        left_out,
                        meshes_.size());
     }
+    has_unplaced_ = left_out > 0;
     pool_.remake(get_pool_capacity(needed, most, has_spare));
     for(mesh_entry* entry : held)
     {

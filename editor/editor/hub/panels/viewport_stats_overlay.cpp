@@ -1063,7 +1063,7 @@ void draw_clusters_section(rtti::context& ctx, const rendering::pipeline_stats& 
                            ICON_MDI_VECTOR_TRIANGLE,
                            "Clusters",
                            graphics.cluster_rendering,
-                           "Clusters: large static meshes are drawn from clusters of triangles, each at the level of detail\n"
+                           "Clusters: static meshes are drawn from clusters of triangles, each at the level of detail\n"
                            "its distance needs. A project setting, also under Project Settings > Graphics."))
     {
         return;
@@ -1071,7 +1071,7 @@ void draw_clusters_section(rtti::context& ctx, const rendering::pipeline_stats& 
     const std::string hint = get_render_feature_support().get_hint(render_feature::cluster_rendering);
     if(!graphics.cluster_rendering)
     {
-        draw_note("Off: large meshes are drawn whole, at one level of detail each.");
+        draw_note("Off: meshes are drawn whole, at one level of detail each.");
     }
     else if(!hint.empty())
     {
@@ -1085,9 +1085,10 @@ void draw_clusters_section(rtti::context& ctx, const rendering::pipeline_stats& 
     {
         draw_row({"Meshes",
                   fmt::format("{}", pstats.clusters.submeshes),
-                  "Submeshes drawn from clusters. The others keep their levels of detail: those with few triangles,\n"
-                  "skinned and morphed ones, those whose material is translucent or moves its vertices, and models\n"
-                  "with a level of detail override, bias or screen sizes of their own."});
+                  "Submeshes drawn from clusters. The others keep their levels of detail: skinned and morphed ones,\n"
+                  "the pieces of destructibles, those whose material is translucent, blends into the terrain or moves its\n"
+                  "vertices, and models whose levels are meshes of their own or that have a level of detail override, bias or\n"
+                  "screen sizes."});
         draw_row({"Candidates",
                   fmt::format("{}", pstats.clusters.candidate_clusters),
                   "Clusters the graphics card chooses from for the view. It draws those that are in view, not hidden and\n"

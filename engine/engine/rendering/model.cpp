@@ -716,6 +716,11 @@ void model::set_lod_selection_bias(float bias)
     lod_selection_bias_ = bias;
 }
 
+auto model::has_lod_settings() const -> bool
+{
+    return lod_override_enabled_ || lod_selection_bias_ != 0.0f || !lod_screen_sizes_.empty();
+}
+
 auto model::get_cull_screen_size() const -> float
 {
     return cull_screen_size_;

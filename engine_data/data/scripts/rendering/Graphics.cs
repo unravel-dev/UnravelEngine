@@ -75,7 +75,7 @@ namespace Unravel.Core
         FoliageFarCanopy = 24,
         /// <summary>Terrains shadow the sun at any distance through a map of their shadow. Without it, they shadow it only as far as its shadow cascades reach.</summary>
         TerrainSunShadows = 25,
-        /// <summary>Large meshes drawn from clusters of triangles, each at its own level of detail, where the project turns that on. Without it they are drawn whole, at one level of detail each.</summary>
+        /// <summary>Meshes drawn from clusters of triangles, each at its own level of detail, where the project turns that on. Without it they are drawn whole, at one level of detail each.</summary>
         ClusterRendering = 26,
         /// <summary>Clusters hidden behind nearer surfaces are left out. Without it they are drawn too.</summary>
         ClusterOcclusionCulling = 27,

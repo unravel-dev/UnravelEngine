@@ -1030,19 +1030,16 @@ void test_batch_stands_where_the_walk_saw_it()
     }
 }
 
-/// What cluster_pass::takes reads: the levels with many triangles, a material that moves vertices, and a level of detail the
-/// model's own settings pick.
+/// model_draw::takes_clusters: not with a material that moves vertices, nor at a level of detail that settings of the model pick,
+/// nor with levels that are meshes of their own.
 void test_draws_tell_what_clusters_need()
 {
     std::printf("test_draws_tell_what_clusters_need\n");
     draw_scene drawn;
     const auto plain = publish("plain", make_standard_material({}));
     const auto waving = publish("waving", make_waving_material());
-    const auto cube = publish("dense_cube", make_shape_data(mesh_shape_kind::cube));
-    const auto prop = publish("dense_prop", make_prop(mesh_shape_kind::cube));
-    // As if these had many triangles at their first levels.
-    cube.get()->get_submeshes(0)[0]->dense_lods = 3;
-    prop.get()->get_submeshes(0)[1]->dense_lods = 2;
+    const auto cube = publish("clustered_cube", make_shape_data(mesh_shape_kind::cube));
+    const auto prop = publish("clustered_prop", make_prop(mesh_shape_kind::cube));
     auto pinned = make_drawn_model(cube, plain);
     pinned.set_lod_override_enabled(true);
     auto biased = make_drawn_model(cube, plain);
@@ -1054,40 +1051,45 @@ void test_draws_tell_what_clusters_need()
     const std::vector<entt::handle> set{drawn.add("a cube at a level of its own", pinned),
                                         drawn.add("a cube with a bias", biased),
                                         drawn.add("a cube with sizes of its own", sized)};
+    auto leveled = make_drawn_model(cube, plain);
+    leveled.set_lod(prop, 1);
+    const auto levels = drawn.add("a cube that is another mesh from afar", leveled, recorded::parts);
     drawn.walk_drawn();
     auto& records = model_render_records::get_current(*drawn.scn.registry);
     const auto for_each_draw = [&](entt::handle entity, const auto& visit)
     {
         uint32_t count = 0;
-        const auto opened = records.open(drawn.find_slot(entity), 0);
-        opened.for_each_drawn(0,
-                              make_view(math::vec3(0.0f)),
-                              [&](const model_draw& draw)
-                              {
-                                  ++count;
-                                  visit(opened, draw);
-                              });
+        records.open(drawn.find_slot(entity), 0).for_each_drawn(0,
+                                                                make_view(math::vec3(0.0f)),
+                                                                [&](const model_draw& draw)
+                                                                {
+                                                                    ++count;
+                                                                    visit(draw);
+                                                                });
         check(count > 0, "the view sees the model");
     };
     for_each_draw(sole,
-                  [&](const drawn_model& opened, const model_draw& draw)
+                  [&](const model_draw& draw)
                   {
-                      check(draw.dense_lods == 3 && draw.material->takes_clusters, "a draw record tells the dense levels of its submesh");
-                      check(!opened.has_set_level(), "the size on screen picks the level of a model without settings");
+                      check(draw.takes_clusters(), "a model of one submesh takes clusters, however few triangles it has");
                   });
     for_each_draw(parts,
-                  [&](const drawn_model& /*opened*/, const model_draw& draw)
+                  [&](const model_draw& draw)
                   {
                       const bool is_second = draw.submesh_index == 1;
-                      check(draw.dense_lods == (is_second ? 2 : 0), "so does a part");
-                      check(draw.material->takes_clusters != is_second, "a draw of a material that moves vertices takes no clusters");
+                      check(draw.takes_clusters() != is_second, "so does a part, unless its material moves vertices");
+                  });
+    for_each_draw(levels,
+                  [&](const model_draw& draw)
+                  {
+                      check(!draw.takes_clusters(), "levels that are meshes of their own take none");
                   });
     for(auto entity : set)
     {
         for_each_draw(entity,
-                      [&](const drawn_model& opened, const model_draw& /*draw*/)
+                      [&](const model_draw& draw)
                       {
-                          check(opened.has_set_level(), "a level override, a bias and sizes of its own are settings of the model");
+                          check(!draw.takes_clusters(), "nor does a model whose override, bias or sizes pick its level");
                       });
     }
 }

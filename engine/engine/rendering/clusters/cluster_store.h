@@ -80,7 +80,10 @@ public:
     auto find(const mesh* shape) const -> const stored_clusters*;
 
     /// The meshes whose clusters are being read or built.
-    auto get_opening_meshes() const -> uint32_t;
+    auto get_opening_meshes() const -> uint32_t
+    {
+        return opening_meshes_;
+    }
 
     /// The buffers for phase @p phase of a run, which what another run wrote is still in. Valid until the next update().
     auto get_draw_buffers(size_t phase) -> cluster_draw_buffers&;
@@ -108,20 +111,27 @@ private:
         }
     };
 
-    /// Starts opening the mesh @p handle names. Null when that is not @p shape: the mesh was loaded again meanwhile.
+    /// Starts opening the mesh @p handle names, which has no clusters when no compiled file holds it. Null when that is not
+    /// @p shape: the mesh was loaded again meanwhile.
     auto add_mesh(const mesh& shape, const asset_handle<mesh>& handle) -> mesh_entry*;
+    /// Takes the clusters that the jobs have brought.
+    void take_opened();
     /// Lets go of the meshes and the draw buffers that no view used for a while.
     void release_unused();
     /// Lets the meshes in the pool drop the indices that nothing reads (mesh::drop_idle_indices).
     void drop_idle_indices();
     /// Puts the meshes that are opened into the pool, which it makes anew when that is due.
     void place_meshes();
-    /// Puts @p entry into a gap of the pool, if there is one.
+    /// Puts @p entry into a gap of the pool, or notes that there is none.
     void place(mesh_entry& entry);
     /// Makes the pool anew with all meshes that are opened, with @p has_spare for some more.
     void remake_pool(bool has_spare);
 
     std::unordered_map<const mesh*, mesh_entry> meshes_;
+    /// How many of them have a job.
+    uint32_t opening_meshes_ = 0;
+    /// One that belongs into the pool has no place there.
+    bool has_unplaced_ = false;
     /// What find_or_open() was asked for last.
     const mesh* last_shape_ = nullptr;
     mesh_entry* last_entry_ = nullptr;

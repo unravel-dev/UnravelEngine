@@ -232,7 +232,6 @@ auto deferred::collect_model_batches(const visibility_data& element,
     }
     bool is_drawn = false;
     const auto& lods = element.lod_data;
-    const uint32_t finest_lod = is_lod_fading(lods) ? std::min(lods.current_lod_index, lods.target_lod_index) : lods.current_lod_index;
     // What the model draws at the level of detail @p model_lod, faded by @p fade_param.
     const auto collect_level = [&](uint32_t model_lod, float fade_param)
     {
@@ -260,7 +259,7 @@ auto deferred::collect_model_batches(const visibility_data& element,
                 // the batch again with the same instanced matrix math, so its EQUAL depth test holds.
                 instance.prev_world_transform_ptr = draw.prev_world;
             }
-            if(clusters != nullptr && clusters->takes(drawn, draw, finest_lod))
+            if(clusters != nullptr && clusters->takes(drawn, draw))
             {
                 // Its clusters pick their detail themselves, so it does not fade from one level to another.
                 if(model_lod == lods.current_lod_index)

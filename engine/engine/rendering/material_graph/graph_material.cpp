@@ -805,6 +805,11 @@ void graph_material::apply_binding(material_graph_binding binding)
 {
     binding_ = std::move(binding);
     default_registers_ = make_material_graph_parameter_registers(binding_);
+    texture_stage_end_ = 0;
+    for(const auto& texture : binding_.textures)
+    {
+        texture_stage_end_ = std::max(texture_stage_end_, uint32_t(texture.stage) + 1);
+    }
     vertex_offset_registration_.set_counted(binding_.uses_world_position_offset);
     offset_bounds_registration_.set_counted(binding_.uses_world_position_offset && binding_.max_world_position_offset > 0.0f);
     animated_shadow_registration_.set_counted(is_shadow_animated());

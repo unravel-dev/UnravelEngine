@@ -42,9 +42,6 @@ struct cluster_instance
     /// Of the rows that only some instances have, which follow those of all: the first of what its material brings of its own
     /// (material::write_instance_constants). The matrix of the last frame, as @ref world, lies before it.
     uint32_t extra_row = 0;
-    cluster_facing facing;
-    /// cluster_raster::get_clip_rows.
-    std::array<math::vec4, 4> clip{};
 };
 constexpr uint32_t cluster_instance_rows = sizeof(cluster_instance) / sizeof(cluster_row);
 static_assert(sizeof(cluster_instance) == cluster_instance_rows * sizeof(cluster_row), "An instance takes whole rows.");
@@ -80,16 +77,9 @@ constexpr uint8_t cluster_vertex_first_stage = 12;
 /// the textures of the terrain that a material blends into lie at the stages of the vertex shader's buffers.
 auto can_draw_clusters(const material& mat) -> bool;
 
-/// Whether @p draw, one of @p drawn, may be drawn from clusters (draws_from_clusters), which its mesh may not have yet.
-auto takes_clusters(const drawn_model& drawn, const model_draw& draw, uint32_t finest_lod) -> bool;
-
-/**
- * @brief Whether @p draw, one of @p drawn, is drawn from the clusters in @p store, whatever level of detail it asks for. Opens
- *        those of a mesh that is new to the store; until they are there it is drawn at that level.
- * @param finest_lod The finest level of detail the model shows: a submesh with few triangles there costs less as one of the
- *        instances of that level.
- */
-auto draws_from_clusters(cluster_store& store, const drawn_model& drawn, const model_draw& draw, uint32_t finest_lod) -> bool;
+/// Whether @p draw, one of @p drawn, is drawn from the clusters in @p store: it takes them (model_draw::takes_clusters), and they
+/// are there. Opens those of a mesh that is new to the store; until then the draw is at the level of detail it asks for.
+auto draws_from_clusters(cluster_store& store, const drawn_model& drawn, const model_draw& draw) -> bool;
 
 /// What the instances of a draw share.
 struct cluster_draw_traits
@@ -204,7 +194,12 @@ public:
     {
         return {extra_rows_.data(), extra_rows_.size()};
     }
-    /// The ranges that the view may see something of, then those that it only draws from with a larger error allowance. One may hold
+    /// The ranges of one chunk that are all there is of a submesh: a thread group tests many of them.
+    auto get_lone_ranges() const -> hpp::span<const cluster_range_draw>
+    {
+        return {lone_ranges_.data(), lone_ranges_.size()};
+    }
+    /// The others that the view may see something of, then those that it only draws from with a larger error allowance. One may hold
     /// several of the mesh's that follow one another.
     auto get_ranges() const -> hpp::span<const cluster_range_draw>
     {
@@ -214,7 +209,7 @@ public:
     {
         return view_range_count_;
     }
-    /// The chunks of all of them.
+    /// The chunks of all of them, the lone ones too.
     auto get_chunk_count() const -> uint32_t
     {
         return chunk_count_;
@@ -252,10 +247,10 @@ private:
     std::vector<math::vec4> extra_rows_;
     /// The first instance that has any.
     uint32_t first_with_extras_ = UINT32_MAX;
-    /// How many draws were begun, and the traits and the flags of the last.
+    /// How many draws were begun, and the flags of the last.
     uint32_t draw_count_ = 0;
-    cluster_draw_traits traits_;
     uint32_t shared_flags_ = 0;
+    std::vector<cluster_range_draw> lone_ranges_;
     std::vector<cluster_range_draw> ranges_;
     /// Those of larger errors, until end().
     std::vector<cluster_range_draw> coarser_ranges_;

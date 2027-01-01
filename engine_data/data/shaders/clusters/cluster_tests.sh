@@ -11,7 +11,7 @@
 /// cluster_instance, CLUSTER_INSTANCE_ROWS rows each.
 BUFFER_RO(s_cluster_instances, uvec4, 1);
 
-/// 0 - 5 = the planes, 6 = the eye and the error scale, 7 = the near distance.
+/// 0 - 5 = the planes, 6 = cluster_view::viewpoint, 7 = the error scale and the near distance.
 uniform vec4 u_cluster_view[8];
 
 BUFFER_RW(s_cluster_counters, uint, 3);
@@ -87,7 +87,7 @@ ClusterPlacedBox place_box(ClusterPlacement _placement, uvec4 _box)
 /// How many times the view's allowance an error of the mesh is at @p _distance from the eye: it shows where that is more than 1.
 float get_times_allowed(float _distance, float _error)
 {
-	return ClusterTimesAllowed(u_cluster_view[6], u_cluster_view[7].x, _distance, _error);
+	return ClusterTimesAllowed(u_cluster_view[7].x, u_cluster_view[7].y, _distance, _error);
 }
 
 /// cluster_view::sees.
