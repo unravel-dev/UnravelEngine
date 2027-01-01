@@ -216,7 +216,8 @@ scripts find them offline, each documented in its docstring (run from the reposi
 
 - Measure intermediates on screen (a temporary debug output, deployed as above) instead of re-reading source;
   bisect with stamped variants: visited, entered, a neutral edit, a flag form.
-- Compute shaders print values with `shader_print.sh` (`ShaderPrintBegin`, `ShaderPrintFloat`). Their pass calls
+- Compute shaders print values with `shader_print.sh` (`ShaderPrintBegin`, `ShaderPrintFloat`), and `ShaderPrintEnd` keeps the
+  text of later printers below theirs. Their pass calls
   `shader_print::begin_frame` before it makes its view, then `shader_print::bind`; the text draws over the finished image.
 - A debug view or instrument leaves production shaders byte-identical: debug paths live in the debug shader or
   behind a define, and shared helpers keep their production shape (fxc grows every includer when one is reshaped,

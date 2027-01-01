@@ -91,13 +91,8 @@ constexpr uint8_t counts_print_stage = 1;
 /// The radiance cache stats' counters and print buffer (cs_gi_visualize_rc_stats.eshader).
 constexpr uint8_t rc_stats_counters_stage = 0;
 constexpr uint8_t rc_stats_print_stage = 1;
-/// The lines the reflection trace's text takes, with a blank one: the cache stats start below it.
-constexpr uint32_t reflection_text_lines = 4;
 /// The reflection trace: its ray and the three lines of the cross at its hit.
 constexpr uint32_t reflection_trace_lines = 4;
-/// Both texts start in the view's top left, away from a scene view's navigation cube in the top right: the reflection
-/// trace's below the probe counts' three lines and a blank one.
-constexpr uint32_t reflection_text_line_below_probe_counts = 4;
 /// vs_gi_visualize_probe_placement.eshader: four lines per probe atlas tile.
 constexpr uint32_t placement_vertices_per_probe = 8;
 /// The lines rasterize with MSAA on, which D3D draws as quads 1.4 pixels wide.
@@ -799,28 +794,26 @@ void gi_visualize_pass::draw_overlays(const overlay_params& params)
     {
         draw_screen_probe_traces(params);
     }
-    if(settings.reflection_traces)
-    {
-        draw_reflection_trace(params,
-                              settings.screen_probe_gather_debug ? reflection_text_line_below_probe_counts : 0u);
-    }
     if(settings.screen_probe_gather_debug && settings.screen_probe_placement > 0)
     {
         draw_probe_placement(params);
     }
+    // Each text goes below those printed before it.
     if(settings.screen_probe_gather_debug)
     {
         print_probe_counts(params);
     }
+    if(settings.reflection_traces)
+    {
+        draw_reflection_trace(params);
+    }
     if(settings.radiance_cache_stats)
     {
-        const uint32_t first_line = (settings.screen_probe_gather_debug ? reflection_text_line_below_probe_counts : 0u) +
-                                    (settings.reflection_traces ? reflection_text_lines : 0u);
-        print_radiance_cache_stats(params, first_line);
+        print_radiance_cache_stats(params);
     }
 }
 
-void gi_visualize_pass::print_radiance_cache_stats(const overlay_params& params, uint32_t first_line)
+void gi_visualize_pass::print_radiance_cache_stats(const overlay_params& params)
 {
     auto& program = rc_stats_program_;
     const auto* radiance_cache = params.gather->get_radiance_cache();
@@ -831,8 +824,7 @@ void gi_visualize_pass::print_radiance_cache_stats(const overlay_params& params,
     gfx::render_pass pass("GI/Visualize Radiance Cache Stats");
     radiance_cache->bind_counters(rc_stats_counters_stage);
     params.print->bind(rc_stats_print_stage);
-    gfx::set_uniform(program.u_gi_rc_stats,
-                     math::vec4(radiance_cache->get_trace_cost_budget(), 0.0f, float(first_line), 0.0f));
+    gfx::set_uniform(program.u_gi_rc_stats, math::vec4(radiance_cache->get_trace_cost_budget(), 0.0f, 0.0f, 0.0f));
     gfx::dispatch(pass.id, program.program->native_handle(), 1, 1, 1);
     program.program->end();
 }
@@ -864,7 +856,7 @@ void gi_visualize_pass::draw_screen_probe_traces(const overlay_params& params)
     }
 }
 
-void gi_visualize_pass::draw_reflection_trace(const overlay_params& params, uint32_t first_line)
+void gi_visualize_pass::draw_reflection_trace(const overlay_params& params)
 {
     auto& program = reflection_trace_program_;
     auto& rview = *params.rview;
@@ -907,7 +899,7 @@ void gi_visualize_pass::draw_reflection_trace(const overlay_params& params, uint
     {
         params.print->bind(reflection_trace_print_stage);
     }
-    gfx::set_uniform(program.u_gi_visualize_reflection, math::vec4(cursor.x, cursor.y, float(first_line), 0.0f));
+    gfx::set_uniform(program.u_gi_visualize_reflection, math::vec4(cursor.x, cursor.y, 0.0f, 0.0f));
     // The reflection pass's values this frame: the traced pixel of a downsampled trace rotates with the frame.
     const math::vec4 frame_values(gi_pass::get_frame_index(frame),
                                   float(frame % gi_reflection_pass::state_frame_period),

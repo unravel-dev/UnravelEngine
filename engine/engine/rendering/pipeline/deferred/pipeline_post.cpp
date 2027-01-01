@@ -87,11 +87,12 @@ void deferred::run_debug_passes(const camera& camera,
         run_debug_visualization_pass(camera, rview, output, rparams);
     }
 
+    // Ahead of the overlays, whose text goes below the counts.
+    gpu_counts_.print(shader_print_, render_size_);
     if(gi_visualize_settings_.is_any_overlay())
     {
         run_gi_visualize_overlays(camera, rview, output, rparams);
     }
-    gpu_counts_.print(shader_print_, render_size_);
 }
 
 void deferred::snapshot_prev_scene_color(gfx::render_view& rview,

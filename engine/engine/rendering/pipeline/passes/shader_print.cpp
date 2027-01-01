@@ -16,11 +16,13 @@ namespace unravel
 namespace
 {
 
-/// The buffer's layout (shader_print.sh): a header ([0] = the symbols printed), then four words per symbol.
+/// The buffer's layout (shader_print.sh): a header ([0] = the symbols printed, [1] = where the next text may start), then four words per symbol.
 constexpr uint32_t header_words = 4;
 constexpr uint32_t symbol_words = 4;
 /// Per symbol, two quads of six vertices: its drop shadow, then its glyph (vs_shader_print.eshader).
 constexpr uint32_t vertices_per_symbol = 12;
+/// The pen's advance per line in pixels (shader_print.sh SHADER_PRINT_ADVANCE_Y).
+constexpr float line_height = 16.0f;
 /// The draw's stages (vs_shader_print.eshader, fs_shader_print.eshader).
 constexpr uint8_t draw_buffer_stage = 0;
 constexpr uint8_t draw_font_stage = 1;
@@ -84,7 +86,7 @@ auto shader_print::init(rtti::context& ctx) -> bool
 
 void shader_print::set_text_uniform()
 {
-    const math::vec4 print(float(view_size_.width), float(view_size_.height), float(max_symbols), 0.0f);
+    const math::vec4 print(float(view_size_.width), float(view_size_.height), float(max_symbols), top_);
     gfx::set_uniform(draw_program_.u_shader_print, print);
 }
 
@@ -106,6 +108,7 @@ void shader_print::begin_frame(const usize32_t& view_size)
     is_open_ = header_clear_.is_ready();
     open_frame_ = frame;
     view_size_ = view_size;
+    top_ = covered_top_ * float(view_size.height) + line_height;
     most_symbols_ = 0;
 }
 

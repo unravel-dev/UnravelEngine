@@ -536,6 +536,12 @@ public:
     {
         gpu_counts_.request_print(device_triangles);
     }
+    /// Keeps what shaders print over the view below the top @p share of its height (shader_print::set_covered_top), which the
+    /// host covers.
+    void set_covered_top(float share)
+    {
+        shader_print_.set_covered_top(share);
+    }
 
     /// The world-space GI visualizations to draw over the view, whatever the debug pass (the card placement).
     void set_gi_visualize_settings(const gi_visualize_pass::world_settings& settings)

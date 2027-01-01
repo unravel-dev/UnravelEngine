@@ -73,8 +73,8 @@ struct cluster_draw_buffers
     auto operator=(const cluster_draw_buffers&) -> cluster_draw_buffers& = delete;
 
     /**
-     * @brief What a phase of @p view has room for on this device. It follows from the pixels it fills: only triangles that a pixel
-     *        may show take room.
+     * @brief What a phase of @p view has room for on this device. A part is for any view and the rest for the pixels it fills, as
+     *        only triangles that a pixel may show take room. A view that needs more is drawn with larger errors, which shows.
      */
     static auto get_room(const cluster_view& view) -> cluster_room;
 

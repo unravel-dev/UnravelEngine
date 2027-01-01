@@ -5,8 +5,8 @@
  * as lines (gi_visualize.sh): from the traced pixel out to the trace's distance in the radiance it brought back,
  * and a GI_VISUALIZE_CROSS_SIZE cross in yellow at its end. The text: the trace texel ("Pixel", the pixel at full
  * resolution), then the trace's distance and radiance. A trace texel without a ray (no positive tracing depth) writes
- * no lines and only the texel. The text starts at (0.1, 0.1) of the view, below the probe counts while they print
- * there too.
+ * no lines and only the texel. The text starts at (0.1, 0.1) of the view, or below what
+ * printed there before it.
  */
 
 #include "bgfx_compute.sh"
@@ -24,7 +24,7 @@ BUFFER_RW(b_gi_visualize_lines, vec4, 4);
 #define SHADER_PRINT_STAGE 5
 #include "shader_print/shader_print.sh"
 
-/// xy = the full-resolution pixel under the cursor, z = the text line to start at.
+/// xy = the full-resolution pixel under the cursor.
 uniform vec4 u_gi_visualize_reflection;
 
 /// The hit marker: three axis lines 2 cm either side of the hit.
@@ -46,10 +46,6 @@ void main()
 	ivec2 pixel = GiReflectionTracePixel(trace);
 	vec4 ray = GiReflectionTraceRay(s_gi_reflection_ray, trace);
 	ShaderPrintContext text = ShaderPrintBegin(vec2(0.1, 0.1));
-	for(int skipped = 0; skipped < int(u_gi_visualize_reflection.z); ++skipped)
-	{
-		text = ShaderPrintNewline(text);
-	}
 	text = ShaderPrintSymbols(text, ivec4(_P_, _i_, _x_, _e_));
 	text = ShaderPrintSymbols(text, ivec4(_l_, _COLON_, _SPC_, 0));
 	text = ShaderPrintInt(text, trace.x);
@@ -61,6 +57,7 @@ void main()
 		{
 			GiWriteLine(segment, vec3_splat(0.0), vec3_splat(0.0), vec3_splat(0.0));
 		}
+		ShaderPrintEnd(text);
 		return;
 	}
 	vec2 uv = (vec2(pixel) + 0.5) / vec2(textureSize(s_gi_depth, 0));
@@ -79,6 +76,8 @@ void main()
 	text = ShaderPrintFloat(text, radiance.x);
 	text = ShaderPrintFloat(text, radiance.y);
 	text = ShaderPrintFloat(text, radiance.z);
+	text = ShaderPrintNewline(text);
+	ShaderPrintEnd(text);
 	GiWriteLine(0, position, ray.xyz * distance, radiance);
 	vec3 yellow = vec3(1.0, 1.0, 0.0);
 	GiWriteLine(1, hit - vec3(GI_VISUALIZE_CROSS_SIZE, 0.0, 0.0), vec3(2.0 * GI_VISUALIZE_CROSS_SIZE, 0.0, 0.0), yellow);

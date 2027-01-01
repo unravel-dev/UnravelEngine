@@ -54,8 +54,13 @@ constexpr uint32_t SHADOW_FACE_STENCIL = BGFX_STENCIL_TEST_EQUAL | BGFX_STENCIL_
                                          BGFX_STENCIL_OP_FAIL_S_KEEP | BGFX_STENCIL_OP_FAIL_Z_KEEP |
                                          BGFX_STENCIL_OP_PASS_Z_KEEP;
 
-/// The error a cluster may have in a shadow map, in texels of the map: no more than the map moves an edge by itself.
-constexpr float SHADOW_CLUSTER_ALLOWED_TEXELS = 1.0f;
+/// The error a cluster may have in a shadow map, in texels of the map. With a larger one leaves and twigs get thinner, which shows
+/// in their shadows.
+constexpr float SHADOW_CLUSTER_ALLOWED_TEXELS = 1.0f / 3.0f;
+/// That of the last of several cascades: it is seen from afar, holds the most casters, and moves an edge by as much itself.
+constexpr float SHADOW_CLUSTER_ALLOWED_FAR_TEXELS = 1.0f;
+/// From how many cascades on the last one begins far away.
+constexpr uint8_t SHADOW_CLUSTER_FAR_CASCADES = 3;
 
 auto apply_shadow_cull(uint64_t base_state, cull_type cull) -> uint64_t
 {
@@ -2329,10 +2334,12 @@ auto shadowmap_generator::make_cluster_view(uint8_t view) const -> cluster_view
     const view_rect rect = get_view_rect(view);
     const view_transform transform = get_view_transform(view);
     const math::mat4 view_proj = math::make_mat4(transform.projection) * math::make_mat4(transform.view);
+    const bool is_far = has_cascades() && settings_.cascade_count >= SHADOW_CLUSTER_FAR_CASCADES && view + 1 == settings_.cascade_count;
+    const float allowed_texels = is_far ? SHADOW_CLUSTER_ALLOWED_FAR_TEXELS : SHADOW_CLUSTER_ALLOWED_TEXELS;
     return cluster_view::make(light_frustums_[view],
                               origin_,
                               viewpoint,
-                              1.0f / (texel * SHADOW_CLUSTER_ALLOWED_TEXELS),
+                              1.0f / (texel * allowed_texels),
                               has_cascades() ? 0.0f : settings_.near_plane,
                               cluster_raster::make(view_proj, math::vec2(float(rect.width), float(rect.height))));
 }

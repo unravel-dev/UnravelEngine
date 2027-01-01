@@ -486,6 +486,7 @@ void game_panel::apply_camera_visualizations(rtti::context& ctx,
     {
         return;
     }
+    const float toolbar_bottom = ImGui::GetCurrentWindow()->ContentRegionRect.Min.y + panel_toolbar::get_rows_extent(1);
     auto& scn = ctx.get_cached<ecs>().get_scene();
     make_screen_layout(scn, screen_size)
         .for_each(
@@ -504,6 +505,7 @@ void game_panel::apply_camera_visualizations(rtti::context& ctx,
                 pipeline->set_gi_visualize_settings(
                     visualization_menu::make_gi_visualize(visualization_menu_state_, min, max, render_size));
                 viewport_stats_overlay::update_gpu_counts(stats_overlay_state_, *pipeline);
+                visualization_menu::keep_prints_below(*pipeline, ImRect(min, max), toolbar_bottom);
                 visualization_menu::draw_view_labels(visualize_passes_,
                                                      visualization_menu_state_,
                                                      pipeline->get_debug_view_labels(),

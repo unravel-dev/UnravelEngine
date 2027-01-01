@@ -2,6 +2,7 @@
 #include "visualization_modes.h"
 
 #include <engine/rendering/pipeline/passes/gi_visualize_pass.h>
+#include <engine/rendering/pipeline/pipeline.h>
 
 #include <hpp/optional.hpp>
 #include <vector>
@@ -94,6 +95,17 @@ void draw_view_labels(int mode,
                       const std::vector<debug_view_label>& labels,
                       const ImVec2& image_min,
                       const ImVec2& image_max);
+
+//-----------------------------------------------------------------------------
+/// <summary>
+/// Keep the text that shaders print over a viewport's image, such as the GPU's counts, below the toolbar that covers the
+/// image's top.
+/// </summary>
+/// <param name="pipeline">The pipeline that draws the image</param>
+/// <param name="image">Where the image is drawn, in screen coordinates</param>
+/// <param name="toolbar_bottom">Where the toolbar ends, in screen coordinates</param>
+//-----------------------------------------------------------------------------
+void keep_prints_below(rendering::pipeline& pipeline, const ImRect& image, float toolbar_bottom);
 
 //-----------------------------------------------------------------------------
 /// <summary>

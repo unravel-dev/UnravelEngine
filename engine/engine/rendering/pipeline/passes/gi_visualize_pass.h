@@ -410,14 +410,14 @@ private:
                     bool is_raw_color);
     /// The rays of the screen probe under the cursor, as lines.
     void draw_screen_probe_traces(const overlay_params& params);
-    /// The reflection ray of the pixel under the cursor, its text from the text line @p first_line on.
-    void draw_reflection_trace(const overlay_params& params, uint32_t first_line);
+    /// The reflection ray of the pixel under the cursor, and its text.
+    void draw_reflection_trace(const overlay_params& params);
     /// The screen probe placement.
     void draw_probe_placement(const overlay_params& params);
     /// The gather debug's text: the probe counts.
     void print_probe_counts(const overlay_params& params);
-    /// The radiance cache's update counters as text, from text line @p first_line.
-    void print_radiance_cache_stats(const overlay_params& params, uint32_t first_line);
+    /// The radiance cache's update counters as text.
+    void print_radiance_cache_stats(const overlay_params& params);
     /// Submits @p vertices with the primitive program: lines (opaque) or triangles (additive, both sides).
     void draw_primitives(const world_params& params,
                          const std::vector<primitive_vertex>& vertices,

@@ -15,7 +15,8 @@ the buffers.
   needs nothing for it. One whose graph moves vertices keeps its LODs: its clusters' bounds and their stored positions hold the
   mesh as it is.
 - A shadow map picks its clusters by its own texels (`SHADOW_CLUSTER_ALLOWED_TEXELS`), never by the camera: a map kept by the
-  caching would otherwise hold what another camera position asked for.
+  caching would otherwise hold what another camera position asked for. A whole texel of error thins out the shadows of leaves
+  near the camera, so only the last of several cascades allows one (`SHADOW_CLUSTER_ALLOWED_FAR_TEXELS`).
 
 ## Choosing clusters
 
@@ -77,8 +78,10 @@ the buffers.
   every mesh now and then would undo it.
 - What compute writes (`cluster_draw_buffers`) belongs to the `cluster_store` and every view writes it again, a shadow map too:
   nothing reads it after its draws, or a camera's after its run. `gpu_frame_counts` adds up the counters while someone asks.
-- Their size follows from the pixels of the largest view (`cluster_draw_buffers::get_room`), since only triangles that show
-  take room. When what a view picked has none, `cs_cluster_coarsen.eshader` estimates what each of `cluster_coarsening_steps`
+- Their size is fixed by the pixels of the largest view and a part for any view (`cluster_draw_buffers::get_room`), since only
+  triangles that show take room, and many small things far away show a few each. A view that goes over is drawn with errors many
+  times larger, which takes the leaves off trees and opens walls, so change the sizes only with views of a whole city from above.
+  When what a view picked has none, `cs_cluster_coarsen.eshader` estimates what each of `cluster_coarsening_steps`
   error allowances, from the view's own on, would show, and the clusters are picked and tested again with the least that fits: the view gets
   coarser and no mesh goes missing. The stats show how far the error was raised; triangles counted as lost are holes.
 - One indirect call draws one draw where `has_reliable_multi_draw` is false: a call with several flickers there.

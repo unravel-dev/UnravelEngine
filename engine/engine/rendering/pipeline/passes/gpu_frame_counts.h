@@ -122,8 +122,9 @@ public:
     /// What the last request_readback() got, empty until it is there.
     auto get_last() const -> const hpp::optional<gpu_draw_counts>&;
 
-    /// Prints the run's counts into @p text, at the bottom left of a view of @p view_size pixels, when it was asked to, after all
-    /// that adds to them. A run that drew nothing on the GPU prints nothing.
+    /// Prints the run's counts into @p text, at the top left of a view of @p view_size pixels, when it was asked to, after all
+    /// that adds to them and ahead of the other printers, whose text goes below. A run that drew nothing on the GPU prints
+    /// nothing.
     void print(shader_print& text, const usize32_t& view_size);
 
 private:

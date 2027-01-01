@@ -10,6 +10,7 @@
  *     ctx = ShaderPrintSymbols(ctx, ivec4(_V_, _a_, _l_, _COLON_));
  *     ctx = ShaderPrintFloat(ctx, value);
  *     ctx = ShaderPrintNewline(ctx);
+ *     ShaderPrintEnd(ctx);
  *
  * Symbols are character codes (the _A_-style names below). A value takes a field of SHADER_PRINT_VALUE_FIELD
  * characters, so values printed one under another line up in columns.
@@ -17,10 +18,12 @@
 
 BUFFER_RW(b_shader_print, uint, SHADER_PRINT_STAGE);
 
-/// xy = the view's size in pixels, z = the symbols the buffer holds (shader_print::max_symbols).
+/// xy = the view's size in pixels, z = the symbols the buffer holds (shader_print::max_symbols), w = where the first line may
+/// start at the highest, in pixels from the top of the view.
 uniform vec4 u_shader_print;
 
-/// The buffer: SHADER_PRINT_HEADER words ([0] = the symbols printed), then per symbol its pen position in pixels
+/// The buffer: SHADER_PRINT_HEADER words ([0] = the symbols printed, [1] = where the next text may start, float bits of pixels
+/// from the top of the view), then per symbol its pen position in pixels
 /// (float bits), its code and its colour (RGBA8).
 #define SHADER_PRINT_HEADER 4
 #define SHADER_PRINT_SYMBOL_STRIDE 4
@@ -116,11 +119,12 @@ struct ShaderPrintContext
 	vec3 color;
 };
 
-/// A context printing white from @p start_uv (fractions of the view).
+/// A context printing white from @p start_uv (fractions of the view), or from lower where the host or the text of an earlier
+/// printer is.
 ShaderPrintContext ShaderPrintBegin(vec2 start_uv)
 {
 	ShaderPrintContext ctx;
-	ctx.start = start_uv * u_shader_print.xy;
+	ctx.start = vec2(start_uv.x * u_shader_print.x, max(max(start_uv.y * u_shader_print.y, u_shader_print.w), uintBitsToFloat(b_shader_print[1])));
 	ctx.position = ctx.start;
 	ctx.color = vec3_splat(1.0);
 	return ctx;
@@ -170,6 +174,12 @@ ShaderPrintContext ShaderPrintNewline(ShaderPrintContext ctx)
 {
 	ctx.position = vec2(ctx.start.x, ctx.position.y + SHADER_PRINT_ADVANCE_Y);
 	return ctx;
+}
+
+/// Ends a text after its last line's ShaderPrintNewline: that of the next printer starts below it and an empty line.
+void ShaderPrintEnd(ShaderPrintContext ctx)
+{
+	b_shader_print[1] = floatBitsToUint(ctx.position.y + SHADER_PRINT_ADVANCE_Y);
 }
 
 /// The digits of @p value, most significant first.

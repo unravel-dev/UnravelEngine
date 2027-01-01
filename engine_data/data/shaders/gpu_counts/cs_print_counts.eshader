@@ -1,6 +1,6 @@
 [code]
 /*
- * What the GPU counted of its own draws this frame (gpu_frame_counts) as ShaderPrint text at the bottom left of the view: the
+ * What the GPU counted of its own draws this frame (gpu_frame_counts) as ShaderPrint text at the top left of the view: the
  * counts of each source that drew something, then the triangles of everything.
  */
 
@@ -20,7 +20,7 @@ uniform vec4 u_print_counts[GPU_COUNT_SOURCES + 1];
 /// The rows: GPU_COUNT_* of each source, then the triangles of everything.
 #define COUNT_ROW_TOTAL (GPU_COUNT_SOURCES * GPU_COUNT_WORDS)
 /// The most four-symbol chunks of a label, the characters from the start of a line to its value, and the pixels kept free
-/// at the left and below the last line.
+/// at the left.
 #define COUNT_LABEL_CHUNKS 4
 #define COUNT_VALUE_COLUMN 18.0
 #define COUNT_MARGIN 16.0
@@ -144,17 +144,14 @@ CountRow GetCountRow(int index)
 NUM_THREADS(1, 1, 1)
 void main()
 {
-	// From the last line up, as only the rows that show take one.
-	vec2 start = vec2(COUNT_MARGIN, u_shader_print.y - COUNT_MARGIN - SHADER_PRINT_ADVANCE_Y);
-	ShaderPrintContext text = ShaderPrintBegin(start / u_shader_print.xy);
+	ShaderPrintContext text = ShaderPrintBegin(vec2(COUNT_MARGIN / u_shader_print.x, 0.0));
 	LOOP
-	for(int index = COUNT_ROW_TOTAL; index >= 0; --index)
+	for(int index = 0; index <= COUNT_ROW_TOTAL; ++index)
 	{
 		CountRow row = GetCountRow(index);
 		if(row.is_shown)
 		{
 			text.color = row.color;
-			text.position.x = text.start.x;
 			// No LOOP: fxc unrolls this one around the label's switch.
 			for(int chunk = 0; chunk < COUNT_LABEL_CHUNKS; ++chunk)
 			{
@@ -167,7 +164,8 @@ void main()
 			{
 				text = ShaderPrintDigits(text, row.second);
 			}
-			text.position.y -= SHADER_PRINT_ADVANCE_Y;
+			text = ShaderPrintNewline(text);
 		}
 	}
+	ShaderPrintEnd(text);
 }

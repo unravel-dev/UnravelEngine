@@ -428,6 +428,12 @@ void visualization_menu::draw_legend_overlay(int mode, state& menu_state, const 
     ImGui::GetStateStorage()->SetFloat(height_key, height);
 }
 
+void visualization_menu::keep_prints_below(rendering::pipeline& pipeline, const ImRect& image, float toolbar_bottom)
+{
+    const float height = image.GetHeight();
+    pipeline.set_covered_top(height > 0.0f ? ImSaturate((toolbar_bottom - image.Min.y) / height) : 0.0f);
+}
+
 auto visualization_menu::make_gi_visualize(const state& menu_state,
                                            const ImVec2& image_min,
                                            const ImVec2& image_max,

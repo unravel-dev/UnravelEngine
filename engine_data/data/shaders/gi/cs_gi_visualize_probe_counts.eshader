@@ -53,4 +53,6 @@ void main()
 	text = ShaderPrintSymbols(text, ivec4(_b_, _e_, _s_, _COLON_));
 	text = ShaderPrintSymbols(text, ivec4(_SPC_, 0, 0, 0));
 	text = ShaderPrintUint(text, adaptive_probes);
+	text = ShaderPrintNewline(text);
+	ShaderPrintEnd(text);
 }

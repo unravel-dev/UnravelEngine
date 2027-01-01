@@ -38,6 +38,13 @@ public:
 
     auto init(rtti::context& ctx) -> bool;
 
+    /// Keeps the text out of the top of the view, where the host shows something over it, such as a toolbar: @p share of the
+    /// view's height.
+    void set_covered_top(float share)
+    {
+        covered_top_ = share;
+    }
+
     /// Starts the frame's text over a view of @p view_size pixels, empty, unless another printer has: call it before the pass
     /// that binds the buffer, so its clear runs in an earlier view.
     void begin_frame(const usize32_t& view_size);
@@ -73,6 +80,9 @@ private:
     bool is_open_ = false;
     uint32_t open_frame_ = 0;
     usize32_t view_size_{};
+    /// Where the first line may start at the highest, in pixels from the top of the view.
+    float top_ = 0.0f;
+    float covered_top_ = 0.0f;
     uint32_t most_symbols_ = 0;
 };
 

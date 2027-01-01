@@ -13,8 +13,11 @@ namespace unravel
 namespace
 {
 
-/// The triangles there is room for on a pixel, whose center each of them covers or nearly so.
-constexpr float cluster_pixel_triangles = 1.6f;
+/// The triangles there is room for whatever the size of a view: those of many small things far away, which keep their last few
+/// triangles however few pixels they fill.
+constexpr float cluster_view_triangles = 2000000.0f;
+/// Those there is room for on a pixel besides, whose center each of them covers or nearly so.
+constexpr float cluster_pixel_triangles = 1.05f;
 /// How many of its triangles show of a cluster at least, on average over a view: one takes the room of so many.
 constexpr uint32_t cluster_least_shown = 8;
 /// The most triangles a phase has room for: 96 MB of indices.
@@ -59,8 +62,8 @@ auto cluster_draw_buffers::get_room(const cluster_view& view) -> cluster_room
     constexpr uint32_t triangle_bytes = 3 * sizeof(uint32_t);
     const uint64_t most_on_device = gpu_resource::get_max_buffer_bytes(sizeof(uint32_t)) / triangle_bytes;
     const auto most = uint32_t(std::min<uint64_t>(cluster_most_triangles, most_on_device));
-    const float wanted = view.raster.size.x * view.raster.size.y * cluster_pixel_triangles;
-    const uint32_t triangles = std::max(cluster_least_triangles, wanted < float(most) ? uint32_t(wanted) : most);
+    const float wanted = cluster_view_triangles + view.raster.size.x * view.raster.size.y * cluster_pixel_triangles;
+    const uint32_t triangles = wanted < float(most) ? uint32_t(wanted) : most;
     return {triangles / cluster_least_shown, triangles};
 }
 

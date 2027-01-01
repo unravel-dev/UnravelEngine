@@ -14,8 +14,7 @@ BUFFER_RO(b_gi_rc_counters, uint, 0);
 #define SHADER_PRINT_STAGE 1
 #include "shader_print/shader_print.sh"
 
-/// x = the trace cost budget (u_gi_rc_params.y), y unused, z = the lines the text starts below (other overlays'
-/// text above it), w unused.
+/// x = the trace cost budget (u_gi_rc_params.y).
 uniform vec4 u_gi_rc_stats;
 
 /// Red at or above @p red, yellow at or above @p yellow, white otherwise.
@@ -163,10 +162,6 @@ void main()
 	uint tiles = b_gi_rc_counters[GI_RC_COUNTER_TILES];
 	uint probes_in_atlas = b_gi_rc_counters[GI_RC_COUNTER_PROBES] - b_gi_rc_counters[GI_RC_COUNTER_FREE_LIST];
 	ShaderPrintContext text = ShaderPrintBegin(vec2(0.1, 0.1));
-	for(int skipped = 0; skipped < int(u_gi_rc_stats.z); ++skipped)
-	{
-		text = ShaderPrintNewline(text);
-	}
 	text = ShaderPrintNewline(text);
 	// The priority histogram: the trace cost of the probes in each bucket, 8 to a line.
 	LOOP
@@ -202,4 +197,5 @@ void main()
 		}
 		text = ShaderPrintNewline(text);
 	}
+	ShaderPrintEnd(text);
 }

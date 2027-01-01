@@ -3096,6 +3096,7 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
     pipeline->set_debug_view_scale(visualize_scale_);
     pipeline->set_gi_visualize_settings(gi_visualize);
     viewport_stats_overlay::update_gpu_counts(stats_overlay_state_, *pipeline);
+    visualization_menu::keep_prints_below(*pipeline, ImRect(pos, pos + size), overlay_top);
 
     auto window = ImGui::GetCurrentWindow();
     auto draw_list = window->DrawList;
