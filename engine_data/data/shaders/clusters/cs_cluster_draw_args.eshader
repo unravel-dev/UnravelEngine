@@ -1,3 +1,8 @@
+[variants]
+default
+// data: draws that read their triangles from the data of the clusters (cluster_vertex.sh), without an index buffer.
+data                      CLUSTER_DATA
+
 [code]
 /*
  * The indirect draws of what a pass picked (cluster_draw_writer), a thread each: every draw gets a range of the index buffer for
@@ -32,8 +37,14 @@ void main()
 		atomicAdd(s_cluster_counters[CLUSTER_COUNTER_LOST], triangles);
 	}
 	uint first_instance = s_cluster_instances[draw * uint(CLUSTER_INSTANCE_ROWS) + 3u].y;
+	uint indices = has_room ? triangles * 3u : 0u;
+	uint first_index = has_room ? first_triangle * 3u : 0u;
+#if CLUSTER_DATA
+	drawIndirect(s_cluster_draw_args, place, indices, 1u, first_index, first_instance);
+#else
 	// drawIndexedIndirect's layout (bgfx_compute.sh) without its argument base: a buffer that compute shaders write is one
 	// of its own, so the first index is absolute.
-	s_cluster_draw_args[place * 2u] = uvec4(has_room ? triangles * 3u : 0u, 1u, has_room ? first_triangle * 3u : 0u, 0u);
+	s_cluster_draw_args[place * 2u] = uvec4(indices, 1u, first_index, 0u);
 	s_cluster_draw_args[place * 2u + 1u] = uvec4(first_instance, 0u, 0u, 0u);
+#endif
 }

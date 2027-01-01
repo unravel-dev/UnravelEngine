@@ -85,8 +85,19 @@ public:
     /// The buffers for phase @p phase of a run, which what another run wrote is still in. Valid until the next update().
     auto get_draw_buffers(size_t phase) -> cluster_draw_buffers&;
 
-    /// Binds @p array of the pool at @p stage for a compute shader to read.
+    /// Binds @p array of the pool at @p stage for a shader to read.
     void bind(cluster_array array, uint8_t stage) const;
+
+    /// Whether the draws find their vertices in the clusters' data, without an index buffer, where their meshes, materials and programs
+    /// can (can_read_cluster_data). They draw the same; which is faster depends on the device. It holds for every store.
+    static void set_draws_from_data(bool draws_from_data)
+    {
+        draws_from_data_ = draws_from_data;
+    }
+    static auto draws_from_data() -> bool
+    {
+        return draws_from_data_;
+    }
 
 private:
     struct mesh_entry
@@ -136,6 +147,7 @@ private:
     std::shared_ptr<std::atomic<bool>> is_cancelled_ = std::make_shared<std::atomic<bool>>(false);
     /// By phase.
     std::vector<std::unique_ptr<cluster_draw_buffers>> draw_buffers_;
+    static inline bool draws_from_data_ = false;
 };
 
 } // namespace unravel

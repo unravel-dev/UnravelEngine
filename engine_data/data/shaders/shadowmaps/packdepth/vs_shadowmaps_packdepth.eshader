@@ -5,6 +5,9 @@ skinned                                SKINNED
 linear_skinned                         LINEAR SKINNED
 instanced                              INSTANCED
 linear_instanced                       LINEAR INSTANCED
+// cluster_data: as deferred_geom/vs_deferred_geom.eshader's.
+cluster_data                           INSTANCED CLUSTER_DATA
+linear_cluster_data                    LINEAR INSTANCED CLUSTER_DATA
 // skinned_instanced: the bone palette comes from the palette buffer (skinning_palette.sh) at the instance's first row
 // (i_data0.x).
 skinned_instanced                      SKINNED_INSTANCED
@@ -29,7 +32,9 @@ foliage_textures                                FOLIAGE SHADER_BUFFER_TEXTURES
 linear_foliage_textures                         LINEAR FOLIAGE SHADER_BUFFER_TEXTURES
 
 [inputs]
+#if !CLUSTER_DATA
 vec3 a_position
+#endif
 #if SKINNED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED
 vec4 a_weight
 vec4 a_indices
@@ -61,9 +66,15 @@ float v_depth
 #if FOLIAGE
 #include "../../foliage/foliage_instance.sh"
 #endif
+#if CLUSTER_DATA
+#include "../../clusters/cluster_vertex.sh"
+#endif
 
 void main()
 {
+#if CLUSTER_DATA
+    vec3 a_position = ClusterReadPosition(ClusterFindVertex(gl_VertexID, i_data0.w));
+#endif
 #if SKINNED
     mat4 model = skin_palette_matrix(u_skin_rows.x, a_indices, a_weight);
 #elif SKINNED_INSTANCED

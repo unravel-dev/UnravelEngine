@@ -97,6 +97,7 @@ shadow_programs::shadow_programs(rtti::context& ctx)
     casters = load_casters(plain, "linear", true);
     casters_skinned = load_casters("skinned", "linear_skinned", true);
     casters_instanced = load_casters("instanced", "linear_instanced", true);
+    casters_cluster_data = load_casters("cluster_data", "linear_cluster_data", false);
     casters_skinned_instanced = load_casters("skinned_instanced", "linear_skinned_instanced", false);
     casters_baked_instanced = load_casters("skinned_baked_instanced", "linear_skinned_baked_instanced", true);
     casters_foliage = load_casters("foliage", "linear_foliage", false);

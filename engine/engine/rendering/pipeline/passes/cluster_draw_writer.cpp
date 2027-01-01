@@ -4,6 +4,7 @@
 #include <engine/assets/asset_manager.h>
 #include <engine/engine.h>
 #include <engine/rendering/gpu_resource_utils.h>
+#include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/render_feature_support.h>
 
@@ -62,12 +63,40 @@ constexpr uint8_t cluster_indices_drawn_stage = 2;
 constexpr uint8_t cluster_indices_counters_stage = 3;
 constexpr uint8_t cluster_indices_output_stage = 4;
 constexpr uint8_t cluster_indices_triangles_stage = 5;
+/// Of cluster_vertex.sh. The textures of a material lie below the first of them.
+constexpr uint8_t cluster_vertex_counters_stage = 11;
+constexpr uint8_t cluster_vertex_shown_stage = 12;
+constexpr uint8_t cluster_vertex_records_stage = 13;
+constexpr uint8_t cluster_vertex_words_stage = 14;
+constexpr uint8_t cluster_vertex_vertices_stage = 15;
 
 } // namespace
 
 auto get_cluster_shader(const char* name) -> asset_handle<gfx::shader>
 {
     return engine::context().get_cached<asset_manager>().get_asset<gfx::shader>(std::string("engine:/data/shaders/clusters/") + name + ".eshader");
+}
+
+auto can_read_cluster_data(const mesh& shape, const material* mat) -> bool
+{
+    // A mesh with bones has longer vertices, those of its rigid submeshes too.
+    if(shape.get_vertex_format().getStride() != gfx::mesh_vertex::get_layout().getStride())
+    {
+        return false;
+    }
+    const auto* graph = mat != nullptr ? mat->safe_cast<graph_material>() : nullptr;
+    if(graph == nullptr)
+    {
+        return true;
+    }
+    const auto& textures = graph->get_textures();
+    return !graph->has_vertex_stage() && !graph->uses_terrain_blend() &&
+           std::all_of(textures.begin(),
+                       textures.end(),
+                       [](const material_graph_texture& texture)
+                       {
+                           return texture.stage < cluster_vertex_counters_stage;
+                       });
 }
 
 static_assert(cluster_counter_triangles == cluster_counter_clusters + gpu_count_triangles &&
@@ -142,6 +171,9 @@ void cluster_draw_writer::init(rtti::context& ctx, bool may_fill)
     programs_.coarsen = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_coarsen"));
     programs_.draw_args = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_draw_args"));
     programs_.indices = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_indices"));
+    constexpr bool is_built_by_draw = false;
+    programs_.draw_args_data = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_draw_args"), "data", is_built_by_draw);
+    programs_.indices_data = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_indices"), "data", is_built_by_draw);
     if(get_render_feature_support().is_available(render_feature::cluster_occlusion))
     {
         programs_.chunks_occlusion = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_occlusion"), "chunks");
@@ -170,6 +202,13 @@ void cluster_draw_writer::set_writes_triangles(bool writes_triangles)
     {
         programs_.indices_triangles = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_indices"), "triangles");
     }
+}
+
+auto cluster_draw_writer::can_read_data() const -> bool
+{
+    programs_.draw_args_data->set_wanted(true);
+    programs_.indices_data->set_wanted(true);
+    return begin_program(programs_.draw_args_data) && begin_program(programs_.indices_data);
 }
 
 auto cluster_draw_writer::can_fill() const -> bool
@@ -323,9 +362,10 @@ void cluster_draw_writer::dispatch_draws(const pass_context& pass) const
     instance_rows_.bind(cluster_args_instances_stage);
     bgfx::setBuffer(cluster_args_counters_stage, buffers.counters, bgfx::Access::ReadWrite);
     bgfx::setBuffer(cluster_args_draws_stage, buffers.args, bgfx::Access::Write);
-    gfx::dispatch(pass.view, programs_.draw_args->native_handle(), compute_group_count(buffers.draw_count, cluster_args_group_size), 1, 1);
+    const auto& draw_args = buffers.draws_from_data ? programs_.draw_args_data : programs_.draw_args;
+    gfx::dispatch(pass.view, draw_args->native_handle(), compute_group_count(buffers.draw_count, cluster_args_group_size), 1, 1);
 
-    const auto& indices = writes_triangles_ ? programs_.indices_triangles : programs_.indices;
+    const auto& indices = buffers.draws_from_data ? programs_.indices_data : writes_triangles_ ? programs_.indices_triangles : programs_.indices;
     set_pass(pass);
     pass.store.bind(cluster_array::words, cluster_indices_words_stage);
     pass.store.bind(cluster_array::clusters, cluster_indices_records_stage);
@@ -344,11 +384,13 @@ auto cluster_draw_writer::dispatch(bgfx::ViewId view,
                                    cluster_store& store,
                                    size_t phase,
                                    const occlusion_input& occlusion,
-                                   bool fills) -> const cluster_draw_buffers&
+                                   bool fills,
+                                   bool reads_data) -> const cluster_draw_buffers&
 {
     cluster_draw_buffers& buffers = store.get_draw_buffers(phase);
     const occlusion_input tested = can_test_occlusion() ? occlusion : occlusion_input{};
     buffers.reserve(list, tested);
+    buffers.draws_from_data = reads_data && !writes_triangles_ && can_read_data();
     if(writes_triangles_)
     {
         buffers.reserve_triangles();
@@ -401,12 +443,26 @@ void cluster_draw_writer::submit(bgfx::ViewId view,
                                  bgfx::ViewId revealed_view,
                                  bgfx::ProgramHandle program,
                                  const mesh& shape,
+                                 const cluster_store& store,
                                  const cluster_draw_buffers& buffers,
                                  uint32_t first_draw,
-                                 uint32_t count)
+                                 uint32_t count) const
 {
-    bgfx::setVertexBuffer(0, shape.get_hardware_vb()->native_handle());
-    bgfx::setIndexBuffer(buffers.indices, 0, buffers.triangle_capacity * 3);
+    const auto vertices = shape.get_hardware_vb()->native_handle();
+    bgfx::setVertexBuffer(0, vertices);
+    if(buffers.draws_from_data)
+    {
+        bgfx::setBuffer(cluster_vertex_counters_stage, buffers.counters, bgfx::Access::Read);
+        bgfx::setBuffer(cluster_vertex_shown_stage, buffers.indices, bgfx::Access::Read);
+        store.bind(cluster_array::clusters, cluster_vertex_records_stage);
+        store.bind(cluster_array::words, cluster_vertex_words_stage);
+        bgfx::setBuffer(cluster_vertex_vertices_stage, vertices, bgfx::Access::Read);
+        gfx::set_uniform(programs_.u_cluster_pass, math::vec4(0.0f));
+    }
+    else
+    {
+        bgfx::setIndexBuffer(buffers.indices, 0, buffers.triangle_capacity * 3);
+    }
     if(revealed_view == UINT16_MAX || !buffers.has_second_pass)
     {
         gfx::submit_indirect(view, program, buffers.args, first_draw, count);
@@ -414,6 +470,10 @@ void cluster_draw_writer::submit(bgfx::ViewId view,
     }
     // The second pass's draws keep the bindings, the state and the uniforms of the first's, which are what costs to set up.
     gfx::submit_indirect(view, program, buffers.args, first_draw, count, 0, BGFX_DISCARD_NONE);
+    if(buffers.draws_from_data)
+    {
+        gfx::set_uniform(programs_.u_cluster_pass, math::vec4(float(buffers.draw_count), 0.0f, 0.0f, 0.0f));
+    }
     gfx::submit_indirect(revealed_view, program, buffers.args, buffers.draw_count + first_draw, count);
 }
 

@@ -18,6 +18,14 @@ the buffers.
 - Compute writes an index buffer over the mesh's own vertices, and the batches' own programs draw it indirectly, so a material
   needs nothing for it. One whose graph moves vertices keeps its LODs: its clusters' bounds and their stored positions hold the
   mesh as it is.
+- With Draw Without Indices in the stats overlay (`cluster_store::set_draws_from_data`, off at every start) a vertex
+  shader finds its vertex in the clusters' data itself (`cluster_vertex.sh`, the `cluster_data` variants), and compute
+  lists a word a triangle in place of its three indices. The picture is the same. A view with a mesh of longer vertices
+  (one with bones), or with a material that does not leave stages 11 to 15 and the vertices free
+  (`can_read_cluster_data`), or that draws a cluster debug view, keeps the index buffer. Direct3D counts the vertices of
+  every draw from 0, so there the shader reads where its draw starts, and every instance carries its draw
+  (`number_cluster_draw`); `CLUSTER_COUNTS_FROM_ZERO` set to 1, with a first vertex of 0 in the draws, checks that way on
+  any device.
 - A shadow map picks its clusters by its own texels (`SHADOW_CLUSTER_ALLOWED_TEXELS`), never by the camera: a map kept by the
   caching would otherwise hold what another camera position asked for. A whole texel of error thins out the shadows of leaves
   near the camera, so only the last of several cascades allows one (`SHADOW_CLUSTER_ALLOWED_FAR_TEXELS`).

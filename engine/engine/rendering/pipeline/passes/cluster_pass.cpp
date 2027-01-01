@@ -139,7 +139,7 @@ auto cluster_pass::list_draws(phase_draws& phase) const -> bool
     return !phase.list.get_draws().empty();
 }
 
-void cluster_pass::dispatch_phase(const occlusion_input& occlusion)
+void cluster_pass::dispatch_phase(const occlusion_input& occlusion, bool may_read_data)
 {
     APP_SCOPE_PERF("Rendering/Clusters");
     phase_draws& phase = *phases_[phase_count_ - 1];
@@ -147,7 +147,14 @@ void cluster_pass::dispatch_phase(const occlusion_input& occlusion)
     {
         return;
     }
-    phase.buffers = &writer_.dispatch(phase.view, phase.list, *store_, phase_count_ - 1, occlusion);
+    const auto& batches = phase.batches.get_prepared_batches();
+    const bool reads_data = may_read_data && std::all_of(batches.begin(),
+                                                         batches.end(),
+                                                         [](const auto* batch)
+                                                         {
+                                                             return can_read_cluster_data(*batch->key.mesh_ptr, batch->key.material_ptr.get());
+                                                         });
+    phase.buffers = &writer_.dispatch(phase.view, phase.list, *store_, phase_count_ - 1, occlusion, false, reads_data);
 }
 
 auto cluster_pass::has_draws() const -> bool
@@ -188,7 +195,7 @@ void cluster_pass::submit(bgfx::ViewId view,
                           const batch_group& batch,
                           uint32_t count) const
 {
-    cluster_draw_writer::submit(view, revealed_view, program, *batch.key.mesh_ptr, *phases_[phase]->buffers, batch.first_draw, count);
+    writer_.submit(view, revealed_view, program, *batch.key.mesh_ptr, *store_, *phases_[phase]->buffers, batch.first_draw, count);
 }
 
 auto cluster_pass::count_run() -> const cluster_stats&
@@ -246,7 +253,7 @@ void cluster_pass::draw_debug_batch(bgfx::ViewId view, const phase_draws& phase,
     gfx::set_uniform(programs_.u_cluster_debug, math::vec4(float(shows), 0.0f, 0.0f, 0.0f));
     bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | gfx::depth_test_nearer |
                    batch.key.material_ptr->get_cull_state(batch.key.is_mirrored));
-    cluster_draw_writer::submit(view, UINT16_MAX, programs_.debug_draw->native_handle(), *batch.key.mesh_ptr, *phase.buffers, first_draw, count);
+    writer_.submit(view, UINT16_MAX, programs_.debug_draw->native_handle(), *batch.key.mesh_ptr, *store_, *phase.buffers, first_draw, count);
 }
 
 auto cluster_pass::draw_debug(gfx::render_view& rview,

@@ -513,7 +513,7 @@ void deferred::run_g_buffer_pass(const run_context& run,
     }
     if(clusters != nullptr)
     {
-        clusters->dispatch_phase(occlusion.input);
+        clusters->dispatch_phase(occlusion.input, has_cluster_data_programs());
         submit_cluster_geometry(pass, camera, occlusion);
     }
     if(skinned_batching_run_)
@@ -567,11 +567,13 @@ auto make_instance_data(const batch_instance& instance, const material& batch_ma
  * (bind_batch_mesh, or a cluster draw's own).
  * The instance count is clamped to what bgfx actually allocated, so a short transient
  * pool can never be overrun.
+ * With @p numbers_cluster_draws every instance carries the draw of a cluster_pass it is drawn by.
  */
 template<typename InstanceData, typename BatchList, typename Filter, typename SubmitFn>
 void submit_prepared_batches_instanced(const BatchList& prepared_batches,
                                        Filter&& should_include,
-                                       SubmitFn&& submit_batch)
+                                       SubmitFn&& submit_batch,
+                                       bool numbers_cluster_draws = false)
 {
     for(const auto* batch : prepared_batches)
     {
@@ -624,10 +626,20 @@ void submit_prepared_batches_instanced(const BatchList& prepared_batches,
             {
                 break;
             }
-            if(should_include(instance))
+            if(!should_include(instance))
             {
-                buffer_data[packed++] = make_instance_data<InstanceData>(instance, *material_ptr);
+                continue;
             }
+            buffer_data[packed] = make_instance_data<InstanceData>(instance, *material_ptr);
+            // Instances without a world matrix are never clusters'.
+            if constexpr(requires { buffer_data->world_matrix; })
+            {
+                if(numbers_cluster_draws)
+                {
+                    number_cluster_draw(buffer_data[packed], batch->first_draw + packed);
+                }
+            }
+            ++packed;
         }
 
         bgfx::setInstanceDataBuffer(&instance_buffer);
@@ -663,7 +675,8 @@ void deferred::submit_prepared_geometry(const batch_collector& collector,
                                         const camera& camera,
                                         geom_program& plain_program,
                                         geom_program& material_program,
-                                        Submit&& submit)
+                                        Submit&& submit,
+                                        bool numbers_cluster_draws)
 {
     const auto& prepared_batches = collector.get_prepared_batches();
     if(prepared_batches.empty())
@@ -700,7 +713,8 @@ void deferred::submit_prepared_geometry(const batch_collector& collector,
                 set_terrain_blend_point(batch);
                 const auto program_handle = submit_geometry_material(program, mat, batch.key.is_mirrored);
                 submit(program, program_handle, batch, instance_count);
-            });
+            },
+            numbers_cluster_draws);
         terrain_blend_point_.reset();
         program.program->end();
     };
@@ -736,17 +750,35 @@ void deferred::submit_cluster_geometry(gfx::render_pass& pass, const camera& cam
 {
     APP_SCOPE_PERF("Rendering/Submit Cluster Geometry");
     const size_t phase = cluster_pass_->get_phase_count() - 1;
+    const bool from_data = cluster_pass_->draws_from_data(phase);
     submit_prepared_geometry<instance_vertex_data, instance_material_vertex_data>(
         cluster_pass_->get_batches(phase),
         camera,
-        geom_program_instanced_,
-        geom_program_instanced_material_,
+        from_data ? geom_program_cluster_data_ : geom_program_instanced_,
+        from_data ? geom_program_cluster_data_material_ : geom_program_instanced_material_,
         [&](geom_program& program, bgfx::ProgramHandle handle, const batch_group& batch, uint32_t instance_count)
         {
             stats_.drawn_static_submeshes += instance_count;
             gfx::set_uniform(program.u_lod_params, WHOLE_LOD_PARAMS);
             cluster_pass_->submit(pass.id, occlusion.draws, handle, phase, batch, instance_count);
-        });
+        },
+        from_data);
+}
+
+auto deferred::has_cluster_data_programs() const -> bool
+{
+    if(!cluster_store::draws_from_data())
+    {
+        return false;
+    }
+    bool are_ready = true;
+    for(gpu_program* program :
+        {geom_program_cluster_data_.program.get(), geom_program_cluster_data_material_.program.get(), velocity_program_cluster_data_.program.get()})
+    {
+        program->set_wanted(true);
+        are_ready = program->begin() && are_ready;
+    }
+    return are_ready;
 }
 
 auto deferred::is_skinned_batching_active() const -> bool
@@ -1086,14 +1118,19 @@ void deferred::submit_batched_velocity(gfx::render_pass& pass, const math::trans
         submit_batch);
     for(size_t phase = 0; phase < cluster_phases; ++phase)
     {
+        const bool from_data = cluster_pass_->draws_from_data(phase);
+        const auto& velocity = from_data ? velocity_program_cluster_data_ : velocity_program_instanced_;
+        velocity.program->begin();
+        gfx::set_uniform(velocity.u_prev_view_proj, prev_vp.get_matrix());
         submit_prepared_batches_instanced<velocity_instance_vertex_data>(
             cluster_pass_->get_batches(phase).get_prepared_batches(),
             is_mover,
             [&](const batch_group& batch, const material& mat, uint32_t instance_count)
             {
                 set_batch_state(batch, mat);
-                cluster_pass_->submit(pass.id, pass.id, plain_program, phase, batch, instance_count);
-            });
+                cluster_pass_->submit(pass.id, pass.id, velocity.program->native_handle(), phase, batch, instance_count);
+            },
+            from_data);
     }
 
     velocity_program_instanced_.program->end();

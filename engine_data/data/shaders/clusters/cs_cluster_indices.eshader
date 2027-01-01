@@ -2,6 +2,8 @@
 default
 // triangles: also writes which triangle of which drawn cluster each one is, for the debug views.
 triangles                 CLUSTER_TRIANGLES
+// data: a word a triangle, its cluster's and its own number, for draws that read the rest themselves (cluster_vertex.sh).
+data                      CLUSTER_DATA
 
 [code]
 /*
@@ -49,7 +51,9 @@ void main()
 	{
 		return;
 	}
+#if !CLUSTER_DATA
 	ClusterPacked opened = ClusterOpen(s_cluster_drawn[drawn]);
+#endif
 	uint own_bit = 1u << gl_LocalInvocationID.x;
 	uint before = draw_start + s_cluster_drawn[drawn + 2u];
 	for(uint mask_word = 0u; mask_word < uint(CLUSTER_MASK_WORDS); ++mask_word)
@@ -59,10 +63,14 @@ void main()
 		{
 			uint local_triangle = mask_word * 32u + gl_LocalInvocationID.x;
 			uint triangle_index = before + count_bits(mask & (own_bit - 1u));
+#if CLUSTER_DATA
+			s_cluster_indices[triangle_index] = s_cluster_drawn[drawn] * uint(CLUSTER_MAX_TRIANGLES) + local_triangle;
+#else
 			uvec3 corners = ClusterTriangle(opened, local_triangle);
 			s_cluster_indices[triangle_index * 3u] = ClusterVertex(opened, corners.x);
 			s_cluster_indices[triangle_index * 3u + 1u] = ClusterVertex(opened, corners.y);
 			s_cluster_indices[triangle_index * 3u + 2u] = ClusterVertex(opened, corners.z);
+#endif
 #if CLUSTER_TRIANGLES
 			s_cluster_triangles[triangle_index] = slot * uint(CLUSTER_MAX_TRIANGLES) + local_triangle;
 #endif

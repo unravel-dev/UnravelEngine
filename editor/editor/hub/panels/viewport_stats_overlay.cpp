@@ -14,6 +14,7 @@
 
 #include <engine/ecs/ecs.h>
 #include <engine/engine.h>
+#include <engine/rendering/clusters/cluster_store.h>
 #include <engine/rendering/ecs/systems/camera_system.h>
 #include <engine/rendering/ecs/systems/particle_system.h>
 #include <engine/rendering/render_feature_support.h>
@@ -1097,6 +1098,16 @@ void draw_clusters_section(rtti::context& ctx, const rendering::pipeline_stats& 
                       fmt::format("{}", pstats.clusters.opening_meshes),
                       "Meshes whose clusters are being read or built. They keep their levels of detail until\n"
                       "they are there."});
+        }
+        const bool can_read_data = get_render_feature_support().is_available(render_feature::vertex_storage_buffers);
+        if(can_read_data &&
+           draw_switch_row("Draw Without Indices",
+                           "##draws_from_data",
+                           cluster_store::draws_from_data(),
+                           "The draws find their triangles in the data of the clusters, in place of an index buffer that\n"
+                           "the graphics card writes for them. The picture is the same. It lasts until the editor closes."))
+        {
+            cluster_store::set_draws_from_data(!cluster_store::draws_from_data());
         }
     }
 }

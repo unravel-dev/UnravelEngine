@@ -111,13 +111,21 @@ constexpr const char* SHADER_BUFFER_TEXTURES_DEFINE = "SHADER_BUFFER_TEXTURES";
 /// texture twin: the shader print debug text.
 constexpr std::array<const char*, 1> COMPUTE_FED_VERTEX_SHADERS = {"shader_print/vs_shader_print"};
 /// Vertex variants that read what only compute shaders write beside what their shader's other variants draw, so they
-/// need no texture twin either: the lit particles that take the GI's light read its radiance cache.
+/// need no texture twin either: the lit particles that take the GI's light read its radiance cache, and the draws that read
+/// the data of clusters read which of them a pass picked.
 struct compute_fed_variant
 {
     const char* shader;
     const char* variant;
 };
-constexpr std::array<compute_fed_variant, 1> COMPUTE_FED_VERTEX_VARIANTS = {{{"particles/vs_particle", "graph_lit_gi"}}};
+constexpr std::array<compute_fed_variant, 6> COMPUTE_FED_VERTEX_VARIANTS = {{
+    {"particles/vs_particle", "graph_lit_gi"},
+    {"deferred_geom/vs_deferred_geom", "cluster_data"},
+    {"deferred_geom/vs_deferred_geom", "cluster_data_material"},
+    {"velocity/vs_velocity", "cluster_data"},
+    {"shadowmaps/packdepth/vs_shadowmaps_packdepth", "cluster_data"},
+    {"shadowmaps/packdepth/vs_shadowmaps_packdepth", "linear_cluster_data"},
+}};
 
 /// The vertex uniform vectors every WebGL 2 device grants (MAX_VERTEX_UNIFORM_VECTORS): a vertex shader that declares
 /// more fails to compile on some devices, and bgfx stops at a failed compile.

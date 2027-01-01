@@ -980,6 +980,15 @@ auto deferred::init(rtti::context& ctx) -> bool
     geom_program_instanced_material_.vertex_variant = "instanced_material";
     geom_program_instanced_material_.graph_fragment_variant = "instance_material";
 
+    geom_program_cluster_data_.cache_uniforms();
+    geom_program_cluster_data_.program = load_geom_program("cluster_data", default_variant, is_built_by_run);
+    geom_program_cluster_data_.vertex_variant = "cluster_data";
+
+    geom_program_cluster_data_material_.cache_uniforms();
+    geom_program_cluster_data_material_.program = load_geom_program("cluster_data_material", "instance_material", is_built_by_run);
+    geom_program_cluster_data_material_.vertex_variant = "cluster_data_material";
+    geom_program_cluster_data_material_.graph_fragment_variant = "instance_material";
+
     geom_program_skinned_instanced_.cache_uniforms();
     geom_program_skinned_instanced_.program = load_geom_program("skinned_instanced", default_variant, is_built_by_run);
     geom_program_skinned_instanced_.vertex_variant = "skinned_instanced";
@@ -1054,6 +1063,8 @@ auto deferred::init(rtti::context& ctx) -> bool
 
     velocity_program_instanced_.cache_uniforms();
     velocity_program_instanced_.program = load_velocity_program("instanced");
+    velocity_program_cluster_data_.cache_uniforms();
+    velocity_program_cluster_data_.program = load_velocity_program("cluster_data", is_built_by_run);
 
     velocity_program_skinned_instanced_.cache_uniforms();
     velocity_program_skinned_instanced_.program = load_velocity_program("skinned_instanced", is_built_by_run);

@@ -25,6 +25,14 @@ uniform mat4 u_card_capture_view_proj;
 
 void main()
 {
+#if CLUSTER_DATA
+    uint cluster_vertex = ClusterFindVertex(gl_VertexID, i_data0.w);
+    vec3 a_position = ClusterReadPosition(cluster_vertex);
+    vec4 a_normal = ClusterReadBasis(cluster_vertex, 0u);
+    vec4 a_tangent = ClusterReadBasis(cluster_vertex, 1u);
+    vec4 a_bitangent = ClusterReadBasis(cluster_vertex, 2u);
+    vec2 a_texcoord0 = ClusterReadTexcoord(cluster_vertex);
+#endif
 #if SKINNED
     mat4 model = skin_palette_matrix(u_skin_rows.x, a_indices, a_weight);
 #elif SKINNED_INSTANCED

@@ -3,6 +3,8 @@
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/model_render_records.h>
 
+#include <algorithm>
+
 namespace unravel
 {
 namespace shadow
@@ -73,11 +75,28 @@ auto shadow_cluster_draws::build_pyramid(const hiz_pass::depth_source& map,
     return build_occlusion_pyramid(*run_.pyramids, *run_.targets, source, texture, {view, view});
 }
 
+auto shadow_cluster_draws::reads_data(const shadow_batch_collector& casters, gpu_program& data_program) const -> bool
+{
+    if(!cluster_store::draws_from_data())
+    {
+        return false;
+    }
+    data_program.set_wanted(true);
+    const auto& batches = casters.get_prepared_batches();
+    return data_program.begin() && std::all_of(batches.begin(),
+                                               batches.end(),
+                                               [](const auto* batch)
+                                               {
+                                                   return can_read_cluster_data(*batch->key.mesh_ptr, batch->key.masked_graph.get());
+                                               });
+}
+
 auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
                                     const cluster_view& seen,
                                     const shadow_batch_collector& casters,
                                     const shadow_map_occlusion* occlusion,
-                                    bool may_fill) -> const cluster_draw_buffers*
+                                    bool may_fill,
+                                    gpu_program& data_program) -> const cluster_draw_buffers*
 {
     APP_SCOPE_PERF("Rendering/Shadow Clusters");
     list_.fill(seen,
@@ -105,8 +124,13 @@ auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
     const bool fills = may_fill && pays_to_fill(list_);
     // The maps draw one after another, so all of them share the buffers of the first phase, which the G-buffer writes later, and
     // the one pyramid.
-    const auto& buffers =
-        writer_.dispatch(view, list_, *run_.store, 0, {.pyramid = hides ? &last : nullptr, .has_second_pass = hides}, fills);
+    const auto& buffers = writer_.dispatch(view,
+                                           list_,
+                                           *run_.store,
+                                           0,
+                                           {.pyramid = hides ? &last : nullptr, .has_second_pass = hides},
+                                           fills,
+                                           reads_data(casters, data_program));
     if(hides)
     {
         const auto drawn = build_pyramid(occlusion->map, {seen.raster.view_proj, seen.origin}, occlusion->drawn_depth);

@@ -99,6 +99,8 @@ struct shadow_programs
     caster_programs casters;
     caster_programs casters_skinned;
     caster_programs casters_instanced;
+    /// Those of clusters whose draws read the clusters' data. Each builds when the first do.
+    caster_programs casters_cluster_data;
     /// Instanced skinned casters, the bones from the skinning palette buffer.
     caster_programs casters_skinned_instanced;
     /// Baked animation casters, the bones from the baked animation store.

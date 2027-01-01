@@ -30,6 +30,18 @@ void add_cluster_counts(gpu_frame_counts& counts,
                         const cluster_draw_buffers& buffers,
                         const cluster_draw_list& list);
 
+/// Whether draws of @p shape with @p mat can read the clusters' data (cluster_store::draws_from_data): the vertices are those of
+/// gfx::mesh_vertex, and the material's graph leaves them to the renderer's shaders and its textures leave the stages that submit()
+/// binds. Null is a material of the renderer.
+auto can_read_cluster_data(const mesh& shape, const material* mat) -> bool;
+
+/// Writes draw @p draw of a pass into the free slot of the matrix of its instance, where cluster_vertex.sh reads it.
+template<typename InstanceData>
+void number_cluster_draw(InstanceData& instance, uint32_t draw)
+{
+    instance.world_matrix[0][3] = float(draw);
+}
+
 /**
  * @brief Lets the graphics card pick the clusters that a view draws of a cluster_draw_list, and write the index buffer and
  *        the indirect draws that draw them.
@@ -67,13 +79,16 @@ public:
      * @param fills The small triangles of the draws that allow it (cluster_instance::may_fill) are not among the draws, once the
      *        programs are there (cluster_draw_buffers::is_filled): submit_filled() puts them into the target. Only for a target that
      *        holds the depth of clip space, standard, and nothing else.
+     * @param reads_data The draws may read the clusters' data (cluster_draw_buffers::draws_from_data): their programs are ready and
+     *        their meshes and materials can (can_read_cluster_data). They do once the programs here can, unless it writes the triangles.
      */
     auto dispatch(bgfx::ViewId view,
                   const cluster_draw_list& list,
                   cluster_store& store,
                   size_t phase,
                   const occlusion_input& occlusion = {},
-                  bool fills = false) -> const cluster_draw_buffers&;
+                  bool fills = false,
+                  bool reads_data = false) -> const cluster_draw_buffers&;
 
     /**
      * @brief The second pass of the last dispatch(), which gave @p buffers with one for @p list: draws the clusters it put aside
@@ -89,13 +104,16 @@ public:
     /// Submits @p count draws of @p shape from @p first_draw on, with the state and their instances set. It binds the vertices
     /// alone: the indices of the mesh are not read, so a mesh drawn from clusters everywhere lets paging drop them. Those of a
     /// second pass, if it has one, go into @p revealed_view: the same one, a later one, or UINT16_MAX to leave them out.
-    static void submit(bgfx::ViewId view,
-                       bgfx::ViewId revealed_view,
-                       bgfx::ProgramHandle program,
-                       const mesh& shape,
-                       const cluster_draw_buffers& buffers,
-                       uint32_t first_draw,
-                       uint32_t count);
+    /// Draws from the clusters in @p store (cluster_draw_buffers::draws_from_data) take a "cluster_data" variant of the program,
+    /// and every instance carries its draw (number_cluster_draw).
+    void submit(bgfx::ViewId view,
+                bgfx::ViewId revealed_view,
+                bgfx::ProgramHandle program,
+                const mesh& shape,
+                const cluster_store& store,
+                const cluster_draw_buffers& buffers,
+                uint32_t first_draw,
+                uint32_t count) const;
 
     /// Submits what puts the triangles that a dispatch drew itself into the target, if it drew any: a quad over the whole rectangle
     /// of @p view, with the state and the stencil of the draws. @p revealed_view is that of submit(): what a second pass drew lies
@@ -133,6 +151,9 @@ private:
         std::unique_ptr<gpu_program> cull_revealed;
         std::unique_ptr<gpu_program> draw_args;
         std::unique_ptr<gpu_program> indices;
+        /// Those of draws that read the clusters' data, built when the first do.
+        std::unique_ptr<gpu_program> draw_args_data;
+        std::unique_ptr<gpu_program> indices_data;
         /// Null while it does not write the triangles.
         std::unique_ptr<gpu_program> indices_triangles;
     };
@@ -178,6 +199,8 @@ private:
         }
     };
 
+    /// Whether the programs of draws that read the clusters' data can run this frame. Builds them the first time.
+    auto can_read_data() const -> bool;
     /// Whether the programs that fill can run this frame.
     auto can_fill() const -> bool;
     /// Tells a program what it works for: u_cluster_pass of clusters/clusters.sh.

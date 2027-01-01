@@ -96,13 +96,28 @@ public:
      * @param occlusion Leaves out what is hidden; null for none.
      * @param may_fill The map holds the depth of clip space and nothing else: with many casters its small triangles are drawn without
      *        the rasterizer then, and submit_filled() puts them into the map.
+     * @param data_program The program of draws that read the clusters' data, built where the store asks for them
+     *        (cluster_store::draws_from_data).
      * @return What the draws read, for this view alone; null when the map sees none.
      */
     auto dispatch(bgfx::ViewId view,
                   const cluster_view& seen,
                   const shadow_batch_collector& casters,
                   const shadow_map_occlusion* occlusion,
-                  bool may_fill) -> const cluster_draw_buffers*;
+                  bool may_fill,
+                  gpu_program& data_program) -> const cluster_draw_buffers*;
+
+    /// cluster_draw_writer::submit, from the run's clusters.
+    void submit(bgfx::ViewId view,
+                bgfx::ViewId revealed_view,
+                bgfx::ProgramHandle program,
+                const mesh& shape,
+                const cluster_draw_buffers& buffers,
+                uint32_t first_draw,
+                uint32_t count) const
+    {
+        writer_.submit(view, revealed_view, program, shape, *run_.store, buffers, first_draw, count);
+    }
 
     /// cluster_draw_writer::submit_filled.
     void submit_filled(bgfx::ViewId view,
@@ -127,6 +142,9 @@ public:
     }
 
 private:
+    /// Whether the draws of @p casters read the clusters' data: where the store asks for it, their materials can and
+    /// @p data_program is ready.
+    auto reads_data(const shadow_batch_collector& casters, gpu_program& data_program) const -> bool;
     /// Builds the pyramid of @p map, which lies at @p place, in view @p view. Without a texture where it cannot.
     auto build_pyramid(const hiz_pass::depth_source& map, const shadow_map_place& place, bgfx::ViewId view) const -> occlusion_pyramid;
 

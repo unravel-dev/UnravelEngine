@@ -17,6 +17,9 @@ uniform mat4 u_prev_view_proj;
 
 void main()
 {
+#if CLUSTER_DATA
+    vec3 a_position = ClusterReadPosition(ClusterFindVertex(gl_VertexID, i_data0.w));
+#endif
     // The current pose MUST go through the same math as deferred_geom/vs_deferred_geom.sh's variant of this name: the
     // EQUAL depth test against the G-buffer's raster depends on identical position math.
 #if SKINNED

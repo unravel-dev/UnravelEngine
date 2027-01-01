@@ -87,8 +87,15 @@ public:
     /// Adds a draw that it takes to the phase. False when the mesh was reloaded without the submesh.
     auto add(const drawn_model& drawn, const model_draw& draw, const batch_instance& instance) -> bool;
     /// Dispatches what picks the phase's clusters, without what @p occlusion hides when can_test_occlusion(), and writes their
-    /// draws.
-    void dispatch_phase(const occlusion_input& occlusion);
+    /// draws. With @p may_read_data they read the clusters' data if the phase's meshes and materials can: that is wanted
+    /// (cluster_store::draws_from_data) and the programs that do are ready.
+    void dispatch_phase(const occlusion_input& occlusion, bool may_read_data);
+    /// Whether the draws of phase @p phase read the clusters' data: they take the programs that do, and instances that carry their
+    /// draw (number_cluster_draw).
+    auto draws_from_data(size_t phase) const -> bool
+    {
+        return phases_[phase]->buffers != nullptr && phases_[phase]->buffers->draws_from_data;
+    }
     /// Whether the phases of the run so far draw anything from clusters.
     auto has_draws() const -> bool;
     /// Dispatches the second pass of the phase, against @p pyramid (cluster_draw_writer::dispatch_revealed).

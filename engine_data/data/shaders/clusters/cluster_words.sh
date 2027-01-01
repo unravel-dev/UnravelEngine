@@ -8,8 +8,12 @@
 #include "clusters.sh"
 
 /// cluster_mesh::words, and cluster_record, CLUSTER_RECORD_ROWS rows each.
-BUFFER_RO(s_cluster_words, uint, 0);
-BUFFER_RO(s_cluster_records, uvec4, 1);
+#ifndef CLUSTER_WORDS_STAGE
+#define CLUSTER_WORDS_STAGE 0
+#define CLUSTER_RECORDS_STAGE 1
+#endif
+BUFFER_RO(s_cluster_words, uint, CLUSTER_WORDS_STAGE);
+BUFFER_RO(s_cluster_records, uvec4, CLUSTER_RECORDS_STAGE);
 
 /// The words of the first corner of a cluster.
 #define CLUSTER_CORNER_WORDS 3u

@@ -1153,6 +1153,9 @@ private:
     /// The instanced program of batches whose instances carry per-instance material values
     /// (vs_deferred_geom.eshader#instanced_material, instance_material_vertex_data).
     geom_program geom_program_instanced_material_;
+    /// Both for draws of clusters that read their data (cluster_pass::draws_from_data), built when a run asks for them.
+    geom_program geom_program_cluster_data_;
+    geom_program geom_program_cluster_data_material_;
     /// The instanced skinned programs (vs_deferred_geom.eshader#skinned_instanced*, skinned_instance_vertex_data and
     /// skinned_instance_material_vertex_data); the bones come from the skinning palette buffer.
     geom_program geom_program_skinned_instanced_;
@@ -1197,6 +1200,7 @@ private:
     velocity_geom_program velocity_program_morph_;
     velocity_geom_program velocity_program_skinned_morph_;
     velocity_geom_program velocity_program_instanced_;
+    velocity_geom_program velocity_program_cluster_data_;
     velocity_geom_program velocity_program_skinned_instanced_;
     velocity_geom_program velocity_program_skinned_baked_instanced_;
     /// The moving plants of Foliage components whose materials move no vertices: pushed by the wind at this and the
@@ -1631,15 +1635,18 @@ private:
      * @brief Draws the prepared batches of @p collector instanced into the G-buffer: the batches whose instances carry
      * material values with @p material_program and MaterialLayout, the others with @p plain_program and PlainLayout.
      * @p submit(program, handle, batch, instance_count) counts each draw, sets what the program reads besides the material
-     * and submits it.
+     * and submits it. With @p numbers_cluster_draws the instances carry their draw (number_cluster_draw).
      */
     template<typename PlainLayout, typename MaterialLayout, typename Submit>
     void submit_prepared_geometry(const batch_collector& collector,
                                   const camera& camera,
                                   geom_program& plain_program,
                                   geom_program& material_program,
-                                  Submit&& submit);
+                                  Submit&& submit,
+                                  bool numbers_cluster_draws = false);
     void submit_batched_geometry(gfx::render_pass& pass, const camera& camera);
+    /// Whether the programs of draws that read the clusters' data are wanted and ready. Builds them the first time.
+    auto has_cluster_data_programs() const -> bool;
     /// Draws what the current phase of the G-buffer drew into cluster_pass_, the second pass of @p occlusion in its view.
     void submit_cluster_geometry(gfx::render_pass& pass, const camera& camera, const occlusion_test& occlusion);
     /// Velocity for batched movers: draws the mover instances of this frame's prepared

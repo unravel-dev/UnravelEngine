@@ -122,6 +122,8 @@ struct cluster_draw_buffers
     bool has_second_pass = false;
     /// Whether @ref filled holds some of what its draws leave out.
     bool is_filled = false;
+    /// Whether its draws read the clusters' data (cluster_draw_writer::submit): @ref indices holds a word a triangle then.
+    bool draws_from_data = false;
     uint32_t last_used_frame = 0;
 };
 

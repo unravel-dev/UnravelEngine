@@ -10,6 +10,10 @@ instanced                    INSTANCED
 // *_material: for batches whose instances carry per-instance material values (material instances that share their shared
 // material's draw). fs_deferred_geom.eshader's instance_material reads them in place of the material uniforms.
 instanced_material           INSTANCED INSTANCE_MATERIAL
+// cluster_data*: instanced draws of clusters that read their vertices from the clusters' data (clusters/cluster_vertex.sh).
+// i_data0.w = the draw in its pass.
+cluster_data                 INSTANCED CLUSTER_DATA
+cluster_data_material        INSTANCED INSTANCE_MATERIAL CLUSTER_DATA
 // skinned_instanced: the bone palette comes from the palette buffer (skinning_palette.sh).
 // i_data0 = (first palette row, previous first palette row, LOD parameter, unused).
 skinned_instanced            SKINNED_INSTANCED
@@ -31,11 +35,13 @@ foliage                               FOLIAGE
 foliage_textures                      FOLIAGE SHADER_BUFFER_TEXTURES
 
 [inputs]
+#if !CLUSTER_DATA
 vec3 a_position
 vec4 a_normal
 vec4 a_tangent
 vec4 a_bitangent
 vec2 a_texcoord0
+#endif
 #if SKINNED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED
 vec4 a_weight
 vec4 a_indices
@@ -78,6 +84,9 @@ flat vec4 v_material3
 #endif
 #if FOLIAGE
 #include "../foliage/foliage_instance.sh"
+#endif
+#if CLUSTER_DATA
+#include "../clusters/cluster_vertex.sh"
 #endif
 #include "normal_basis.sh"
 #include "vs_deferred_geom.sh"
