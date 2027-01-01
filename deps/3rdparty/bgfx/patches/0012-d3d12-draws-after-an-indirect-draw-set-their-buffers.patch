@@ -1,0 +1,23 @@
+D3D12: a draw after an indirect draw sets its own buffers again
+
+BatchD3D12::draw remembers in m_current the vertex and index buffers and the constants it set last, and leaves out what the
+next draw has in common with them. An indirect draw (bgfx::submit with an indirect buffer) set its own without noting them
+there, so the next ordinary draw that matched the last ordinary one kept the indirect draw's index buffer and drew other
+triangles or none. The draws of one mesh share their buffers, so all that followed an indirect draw in a view were lost.
+
+The indirect path now forgets m_current, as BatchD3D12::flush does after its own ExecuteIndirect.
+
+diff --git a/src/renderer_d3d12.cpp b/src/renderer_d3d12.cpp
+--- a/src/renderer_d3d12.cpp
++++ b/src/renderer_d3d12.cpp
+@@ -7264,6 +7264,10 @@
+ 					);
+ 			}
+ 
++			// The views and constants set above are not those m_current holds: the next draw sets its own again.
++			bx::memSet(&m_current, 0, sizeof(m_current) );
++			m_currentNumVbv = 0;
++
+ 			return numIndices;
+ 		}
+ 
