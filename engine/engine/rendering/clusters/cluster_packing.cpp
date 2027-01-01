@@ -226,14 +226,14 @@ auto packed_cluster::get_position(uint32_t vertex) const -> math::vec3
     return position;
 }
 
-auto packed_cluster::get_farthest() const -> math::vec3
+auto packed_cluster::get_box() const -> math::bbox
 {
-    math::vec3 farthest = math::abs(least_);
+    math::vec3 most = least_;
     for(int axis = 0; axis < 3; ++axis)
     {
-        farthest[axis] += float(1u << widths_.position[size_t(axis)]) * step_;
+        most[axis] += float((1u << widths_.position[size_t(axis)]) - 1u) * step_;
     }
-    return farthest;
+    return {least_, most};
 }
 
 auto packed_cluster::get_triangle(uint32_t triangle) const -> cluster_triangle

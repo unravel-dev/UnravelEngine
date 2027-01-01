@@ -71,8 +71,8 @@ public:
     {
         return step_;
     }
-    /// How far from 0 a position lies along each axis at most.
-    auto get_farthest() const -> math::vec3;
+    /// The box that its positions lie in.
+    auto get_box() const -> math::bbox;
 
 private:
     hpp::span<const uint32_t> words_;

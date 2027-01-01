@@ -29,6 +29,12 @@ auto get_steady_frustum(const camera& culling_cam, float height) -> math::frustu
     return culling_cam.get_frustum_unjittered({2.0f / width, 2.0f / height});
 }
 
+/// How far what @p row makes of a position goes from what it makes of the middle of a box that reaches @p half_size to each side.
+auto get_row_reach(const math::vec3& row, const math::vec3& half_size) -> float
+{
+    return math::dot(math::abs(row), half_size);
+}
+
 } // namespace
 
 auto get_culled_winding(cull_type cull) -> float
@@ -56,79 +62,93 @@ cluster_triangle_test::cluster_triangle_test(const cluster_raster& raster,
                                              const packed_cluster& cluster,
                                              float culled_winding)
     : size_(raster.size)
-    , slack_(raster.slack)
     , culled_winding_(culled_winding)
 {
     const auto rows = raster.get_clip_rows(world);
     row_x_ = rows[0];
     row_y_ = rows[1];
     row_w_ = rows[3];
-    const math::vec3 farthest = cluster.get_farthest();
-    const auto get_place_error = [&](const math::vec4& row)
-    {
-        return cluster_place_rounding * (math::dot(math::abs(math::vec3(row)), farthest) + std::abs(row.w));
-    };
-    position_error_ = math::vec3(cluster_half_step * cluster.get_step());
-    place_error_ = std::max({get_place_error(row_x_), get_place_error(row_y_), get_place_error(row_w_)});
+    slack_ = get_corner_slack(raster, cluster.get_box(), math::vec3(cluster_half_step * cluster.get_step()));
 }
 
-auto cluster_triangle_test::place(const math::vec3& position) const -> math::vec4
+auto cluster_triangle_test::get_corner_slack(const cluster_raster& raster,
+                                             const math::bbox& box,
+                                             const math::vec3& position_error) const -> float
 {
-    const math::vec4 placed(position, 1.0f);
-    const float depth = math::dot(row_w_, placed);
-    const float nearest = depth - math::dot(math::abs(math::vec3(row_w_)), position_error_) - place_error_;
+    const math::vec3 row_x(row_x_);
+    const math::vec3 row_y(row_y_);
+    const math::vec3 row_w(row_w_);
+    const math::vec4 farthest(math::max(math::abs(box.min), math::abs(box.max)), 1.0f);
+    const float rounded = cluster_place_rounding * std::max({math::dot(math::abs(row_x_), farthest),
+                                                             math::dot(math::abs(row_y_), farthest),
+                                                             math::dot(math::abs(row_w_), farthest)});
+    const math::vec3 half_size = box.get_extents();
+    const math::vec4 middle(box.get_center(), 1.0f);
+    const float depth = math::dot(row_w_, middle);
+    const float depth_error = get_row_reach(row_w, position_error);
+    const float nearest = depth - get_row_reach(row_w, half_size) - depth_error - rounded;
     if(nearest <= 0.0f)
     {
-        return {0.0f, 0.0f, nearest, 0.0f};
+        return -1.0f;
     }
-    const math::vec2 clip = math::vec2(math::dot(row_x_, placed), math::dot(row_y_, placed)) / depth;
-    // What moves a position by a little moves its place by this much of it, along each axis of the mesh.
-    const math::vec3 moves_x = math::abs(math::vec3(row_x_) - math::vec3(row_w_) * clip.x);
-    const math::vec3 moves_y = math::abs(math::vec3(row_y_) - math::vec3(row_w_) * clip.y);
-    const math::vec2 off = math::vec2(math::dot(moves_x, position_error_), math::dot(moves_y, position_error_)) +
-                           place_error_ * (1.0f + math::abs(clip));
-    const math::vec2 off_pixels = off * size_ * 0.5f / nearest;
-    const math::vec2 pixels = (clip * 0.5f + 0.5f) * size_;
-    return {pixels.x, pixels.y, nearest, std::max(off_pixels.x, off_pixels.y)};
+    const math::vec2 clip = math::vec2(math::dot(row_x_, middle), math::dot(row_y_, middle)) / depth;
+    // What moves a position by a little moves its place by this much of it, along each axis of the mesh. That is so at the
+    // middle: elsewhere the place differs from the middle's by up to the spread, which the depth's error counts with.
+    const math::vec3 moves_x = row_x - row_w * clip.x;
+    const math::vec3 moves_y = row_y - row_w * clip.y;
+    const math::vec2 spread = math::vec2(get_row_reach(moves_x, half_size), get_row_reach(moves_y, half_size)) / nearest;
+    const math::vec2 outermost = math::abs(clip) + spread;
+    const math::vec2 off = math::vec2(get_row_reach(moves_x, position_error), get_row_reach(moves_y, position_error)) +
+                           depth_error * spread + rounded * (1.0f + outermost);
+    const math::vec2 off_pixels = (off / nearest + cluster_pixel_rounding * (1.0f + outermost)) * size_ * 0.5f;
+    return raster.slack + std::max(off_pixels.x, off_pixels.y);
 }
 
-auto cluster_triangle_test::shows(const math::vec4& a, const math::vec4& b, const math::vec4& c) const -> bool
+auto cluster_triangle_test::place(const math::vec3& position) const -> math::vec2
 {
-    if(std::min({a.z, b.z, c.z}) <= 0.0f)
+    const math::vec4 placed(position, 1.0f);
+    const math::vec2 clip = math::vec2(math::dot(row_x_, placed), math::dot(row_y_, placed)) / math::dot(row_w_, placed);
+    return (clip * 0.5f + 0.5f) * size_;
+}
+
+auto cluster_triangle_test::shows(const math::vec2& a, const math::vec2& b, const math::vec2& c) const -> bool
+{
+    if(slack_ < 0.0f)
     {
         return true;
     }
-    const std::array<math::vec2, 3> corners{math::vec2(a), math::vec2(b), math::vec2(c)};
-    const math::vec2 low = math::min(corners[0], math::min(corners[1], corners[2]));
-    const math::vec2 high = math::max(corners[0], math::max(corners[1], corners[2]));
-    const math::vec2 sides = math::max(math::abs(low), math::abs(high));
-    const float slack = slack_ + cluster_pixel_rounding * std::max(sides.x, sides.y) + std::max({a.w, b.w, c.w});
-
-    const math::vec2 to_b = corners[1] - corners[0];
-    const math::vec2 to_c = corners[2] - corners[0];
-    const float area = to_b.x * to_c.y - to_b.y * to_c.x;
-    const float area_slack =
-        2.0f * slack * (std::abs(to_b.x) + std::abs(to_b.y) + std::abs(to_c.x) + std::abs(to_c.y) + 4.0f * slack);
+    const std::array<math::vec2, 3> corners{a, b, c};
+    const math::vec2 low = math::min(a, math::min(b, c));
+    const math::vec2 high = math::max(a, math::max(b, c));
     // The pixels whose centers lie within the box around it.
-    const math::vec2 first = math::max(math::ceil(low - slack - 0.5f), math::vec2(0.0f));
-    const math::vec2 last = math::min(math::floor(high + slack - 0.5f), size_ - 1.0f);
-    if(area * culled_winding_ > area_slack || first.x > last.x || first.y > last.y)
+    const math::vec2 first = math::max(math::ceil(low - slack_ - 0.5f), math::vec2(0.0f));
+    const math::vec2 last = math::min(math::floor(high + slack_ - 0.5f), size_ - 1.0f);
+    const math::vec2 across = last - first;
+    if(std::min(across.x, across.y) < 0.0f)
     {
         return false;
     }
-    if(last.x - first.x > 1.0f || last.y - first.y > 1.0f)
+    const math::vec2 to_b = b - a;
+    const math::vec2 to_c = c - a;
+    const math::vec2 sides = high - low;
+    const float area = to_b.x * to_c.y - to_b.y * to_c.x;
+    // Corners that move by the slack change the area by the slack times the sides opposite of them, which add up to twice the box's.
+    if(area * culled_winding_ > 2.0f * slack_ * (sides.x + sides.y + 2.0f * slack_))
+    {
+        return false;
+    }
+    if(std::max(across.x, across.y) > 1.0f)
     {
         return true;
     }
     // So few that each is tested: a triangle whose corners move by the slack covers no more than what lies within the slack of it.
     const math::vec2 center = first + 0.5f;
-    const math::vec2 across = last - first;
     math::vec4 inside(std::numeric_limits<float>::max());
     for(size_t corner = 0; corner < 3; ++corner)
     {
         const math::vec2 edge = (corners[(corner + 1) % 3] - corners[corner]) * (area < 0.0f ? -1.0f : 1.0f);
         const math::vec2 to_center = center - corners[corner];
-        const float at_center = edge.x * to_center.y - edge.y * to_center.x + slack * (std::abs(edge.x) + std::abs(edge.y));
+        const float at_center = edge.x * to_center.y - edge.y * to_center.x + slack_ * (std::abs(edge.x) + std::abs(edge.y));
         const math::vec2 more = math::vec2(-edge.y, edge.x) * across;
         inside = math::min(inside, at_center + math::vec4(0.0f, more.x, more.y, more.x + more.y));
     }

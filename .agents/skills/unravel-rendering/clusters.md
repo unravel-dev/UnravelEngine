@@ -44,6 +44,7 @@ the buffers.
   far mesh's cover none. `cluster_triangle_test` (`cluster_view.h`) mirrors it, and the suite compares it with exact coverage.
   Its slack is everything that may put a corner elsewhere than the rasterizer does: the rounded positions, the arithmetic of the
   shaders and the rasterizer's own grid (`gfx::device_caps::max_corner_move`). A looser part costs triangles; a missing one makes holes.
+  One slack counts for all corners of a cluster, and one that reaches behind the eye keeps all its triangles.
 - The test takes the projection the draws use, jitter included. A view that draws with another matrix than its
   `cluster_view::raster` loses triangles at random.
 - A shadow map that holds nothing but the depth of clip space (`shadowmap_generator::holds_clip_depth`) and lists many triangles has

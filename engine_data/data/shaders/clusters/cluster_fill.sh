@@ -13,20 +13,20 @@ BUFFER_RW(s_cluster_filled, uint, 5);
 /// A triangle is small while the pixels it may cover lie in a square of so many a side.
 #define CLUSTER_FILL_SIDE 8.0
 
-/// Draws the triangle with the corners @p _a, @p _b and @p _c (g_points) at the depths @p _depths if it is small and lies in front of the
-/// eye. A pixel whose center is on a side counts for both of its triangles.
-bool ClusterFill(vec4 _a, vec4 _b, vec4 _c, vec3 _depths)
+/// Draws the triangle with the corners @p _a, @p _b and @p _c, in pixels, at the depths @p _depths if it is small. It has to lie in
+/// front of the eye. A pixel whose center is on a side counts for both of its triangles.
+bool ClusterFill(vec2 _a, vec2 _b, vec2 _c, vec3 _depths)
 {
 	vec2 size = u_cluster_raster.xy;
-	vec2 first = max(ceil(min(_a.xy, min(_b.xy, _c.xy)) - 0.5), vec2_splat(0.0));
-	vec2 last = min(floor(max(_a.xy, max(_b.xy, _c.xy)) - 0.5), size - 1.0);
+	vec2 first = max(ceil(min(_a, min(_b, _c)) - 0.5), vec2_splat(0.0));
+	vec2 last = min(floor(max(_a, max(_b, _c)) - 0.5), size - 1.0);
 	vec2 steps = last - first;
-	if(min(_a.z, min(_b.z, _c.z)) <= 0.0 || max(steps.x, steps.y) >= CLUSTER_FILL_SIDE)
+	if(max(steps.x, steps.y) >= CLUSTER_FILL_SIDE)
 	{
 		return false;
 	}
-	vec2 to_b = _b.xy - _a.xy;
-	vec2 to_c = _c.xy - _a.xy;
+	vec2 to_b = _b - _a;
+	vec2 to_c = _c - _a;
 	float area = to_b.x * to_c.y - to_b.y * to_c.x;
 	if(area == 0.0)
 	{
@@ -36,7 +36,7 @@ bool ClusterFill(vec4 _a, vec4 _b, vec4 _c, vec3 _depths)
 	float over_area = 1.0 / area;
 	vec2 along_x = vec2(to_c.y, -to_b.y) * over_area;
 	vec2 along_y = vec2(-to_c.x, to_b.x) * over_area;
-	vec2 to_first = first + 0.5 - _a.xy;
+	vec2 to_first = first + 0.5 - _a;
 	vec2 row_shares = along_x * to_first.x + along_y * to_first.y;
 	vec2 more_depth = _depths.yz - _depths.x;
 	uint row_word = uint(first.y) * uint(size.x) + uint(first.x);

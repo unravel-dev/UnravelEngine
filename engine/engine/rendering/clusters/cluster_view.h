@@ -85,23 +85,26 @@ public:
                           const packed_cluster& cluster,
                           float culled_winding);
 
-    /// Where @p position lands: x and y in pixels from the corner where clip space has its least ones, z how far in front of the
-    /// eye at least, and w how far off x and y may be.
-    auto place(const math::vec3& position) const -> math::vec4;
+    /// Where @p position lands, in pixels from the corner where clip space has its least x and y. Nowhere for a cluster that
+    /// reaches behind the eye.
+    auto place(const math::vec3& position) const -> math::vec2;
     /// Whether a pixel may show the triangle whose corners place() puts at @p a, @p b and @p c.
-    auto shows(const math::vec4& a, const math::vec4& b, const math::vec4& c) const -> bool;
+    auto shows(const math::vec2& a, const math::vec2& b, const math::vec2& c) const -> bool;
 
 private:
+    /// How far from where place() puts it the rasterizer may put a corner in @p box, along x and y. Negative where the box reaches
+    /// behind the eye.
+    /// @param position_error How far off a position may be along each axis of the mesh.
+    auto get_corner_slack(const cluster_raster& raster, const math::bbox& box, const math::vec3& position_error) const -> float;
+
     math::vec2 size_{0.0f};
-    float slack_ = 0.0f;
     float culled_winding_ = 0.0f;
     /// Of cluster_raster::get_clip_rows.
     math::vec4 row_x_{0.0f};
     math::vec4 row_y_{0.0f};
     math::vec4 row_w_{0.0f};
-    /// How far off a position may be along each axis of the mesh, and what the shaders round away of it in the view.
-    math::vec3 position_error_{0.0f};
-    float place_error_ = 0.0f;
+    /// get_corner_slack() of the cluster: negative where all its triangles may show.
+    float slack_ = 0.0f;
 };
 
 /// cluster_instance::culled_winding of a draw whose state culls @p cull.

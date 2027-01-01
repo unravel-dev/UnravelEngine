@@ -25,93 +25,97 @@ BUFFER_RO(s_cluster_instances, uvec4, 4);
 /// xy = the size of the target in pixels, z = how far the rasterizer may move the corner of a triangle.
 uniform vec4 u_cluster_raster;
 
-/// The vertices of the cluster: x and y in pixels, z how far in front of the eye at least, and w how far off x and y may be.
-SHARED vec4 g_points[CLUSTER_MAX_VERTICES];
 SHARED uint g_shown[CLUSTER_MASK_WORDS];
 SHARED uint g_shown_count;
+/// get_corner_slack() of the cluster, which one thread works out for all.
+SHARED float g_slack;
 #if CLUSTER_FILL
 #include "cluster_fill.sh"
-/// The depths of the vertices.
-SHARED float g_depths[CLUSTER_MAX_VERTICES];
+/// The vertices of the cluster: x and y in pixels, and z the depth.
+SHARED vec3 g_points[CLUSTER_MAX_VERTICES];
 SHARED uint g_filled_count;
+#else
+/// The vertices of the cluster, in pixels.
+SHARED vec2 g_points[CLUSTER_MAX_VERTICES];
 #endif
 
 /// The threads of a group: each takes CLUSTER_THREAD_TRIANGLES triangles.
 #define CLUSTER_THREADS 64
 #define CLUSTER_THREAD_TRIANGLES (CLUSTER_MAX_TRIANGLES / CLUSTER_THREADS)
 
-/// What the shaders may round away of what @p _row makes of a position no farther than @p _farthest from 0 along each axis.
-float get_place_error(vec4 _row, vec3 _farthest)
+/// How far what @p _row makes of a position goes from what it makes of the middle of a box that reaches @p _half_size to each side.
+float get_row_reach(vec3 _row, vec3 _half_size)
 {
-	return CLUSTER_PLACE_ROUNDING * (dot(abs(_row.xyz), _farthest) + abs(_row.w));
+	return dot(abs(_row), _half_size);
 }
 
-/// What g_points holds for @p _position, which may be off by @p _position_error along each axis, and its place in the view by
-/// @p _place_error.
-vec4 place_vertex(vec4 _row_x, vec4 _row_y, vec4 _row_w, vec3 _position, float _position_error, float _place_error)
+/// How far from where g_points has it the rasterizer may put a corner that lies in the box from @p _least on with the size @p _size,
+/// along x and y, when its position is off by up to @p _position_error along each axis of the mesh. Negative where the box reaches
+/// behind the eye.
+float get_corner_slack(vec4 _row_x, vec4 _row_y, vec4 _row_w, vec3 _least, vec3 _size, vec3 _position_error)
 {
-	vec4 position = vec4(_position, 1.0);
-	vec3 position_error = vec3_splat(_position_error);
-	float depth = dot(_row_w, position);
-	float nearest = depth - dot(abs(_row_w.xyz), position_error) - _place_error;
-	// What lies behind the eye is told by z alone.
-	float safe_depth = nearest > 0.0 ? depth : 1.0;
-	float safe_nearest = nearest > 0.0 ? nearest : 1.0;
-	vec2 clip = vec2(dot(_row_x, position), dot(_row_y, position)) / safe_depth;
-	// What moves a position by a little moves its place by this much of it, along each axis of the mesh.
-	vec3 moves_x = abs(_row_x.xyz - _row_w.xyz * clip.x);
-	vec3 moves_y = abs(_row_y.xyz - _row_w.xyz * clip.y);
-	vec2 off = vec2(dot(moves_x, position_error), dot(moves_y, position_error)) + _place_error * (abs(clip) + 1.0);
-	vec2 off_pixels = off * u_cluster_raster.xy * 0.5 / safe_nearest;
-	return vec4((clip * 0.5 + 0.5) * u_cluster_raster.xy, nearest, max(off_pixels.x, off_pixels.y));
-}
-
-/// How far inside of the side of a triangle from @p _from to @p _to, times its length, lies each of four pixels: the center
-/// @p _center, and those @p _across.x beside it, @p _across.y above it, and both. Within the slack of the side counts as inside.
-vec4 get_inside(vec2 _center, vec2 _across, vec2 _from, vec2 _to, float _turn, float _slack)
-{
-	vec2 edge = (_to - _from) * _turn;
-	vec2 to_center = _center - _from;
-	float inside = edge.x * to_center.y - edge.y * to_center.x + _slack * (abs(edge.x) + abs(edge.y));
-	vec2 more = vec2(-edge.y, edge.x) * _across;
-	return vec4(inside, inside + more.x, inside + more.y, inside + more.x + more.y);
-}
-
-/// Whether a pixel may show the triangle whose corners g_points holds as @p _a, @p _b and @p _c.
-bool shows_triangle(vec4 _a, vec4 _b, vec4 _c, float _culled_winding)
-{
-	if(min(_a.z, min(_b.z, _c.z)) <= 0.0)
+	vec4 farthest = vec4(max(abs(_least), abs(_least + _size)), 1.0);
+	float rounded = CLUSTER_PLACE_ROUNDING * max(dot(abs(_row_x), farthest), max(dot(abs(_row_y), farthest), dot(abs(_row_w), farthest)));
+	vec3 half_size = _size * 0.5;
+	vec4 middle = vec4(_least + half_size, 1.0);
+	float depth = dot(_row_w, middle);
+	float depth_error = get_row_reach(_row_w.xyz, _position_error);
+	float nearest = depth - get_row_reach(_row_w.xyz, half_size) - depth_error - rounded;
+	if(nearest <= 0.0)
 	{
-		return true;
+		return -1.0;
 	}
-	vec2 size = u_cluster_raster.xy;
-	vec2 low = min(_a.xy, min(_b.xy, _c.xy));
-	vec2 high = max(_a.xy, max(_b.xy, _c.xy));
-	vec2 sides = max(abs(low), abs(high));
-	float slack = u_cluster_raster.z + CLUSTER_PIXEL_ROUNDING * max(sides.x, sides.y) + max(_a.w, max(_b.w, _c.w));
+	vec2 clip = vec2(dot(_row_x, middle), dot(_row_y, middle)) / depth;
+	// What moves a position by a little moves its place by this much of it, along each axis of the mesh. That is so at the
+	// middle: elsewhere the place differs from the middle's by up to the spread, which the depth's error counts with.
+	vec3 moves_x = _row_x.xyz - _row_w.xyz * clip.x;
+	vec3 moves_y = _row_y.xyz - _row_w.xyz * clip.y;
+	vec2 spread = vec2(get_row_reach(moves_x, half_size), get_row_reach(moves_y, half_size)) / nearest;
+	vec2 outermost = abs(clip) + spread;
+	vec2 off = vec2(get_row_reach(moves_x, _position_error), get_row_reach(moves_y, _position_error))
+	         + depth_error * spread + rounded * (outermost + 1.0);
+	vec2 off_pixels = (off / nearest + CLUSTER_PIXEL_ROUNDING * (outermost + 1.0)) * u_cluster_raster.xy * 0.5;
+	return u_cluster_raster.z + max(off_pixels.x, off_pixels.y);
+}
 
-	vec2 to_b = _b.xy - _a.xy;
-	vec2 to_c = _c.xy - _a.xy;
-	float area = to_b.x * to_c.y - to_b.y * to_c.x;
-	float area_slack = 2.0 * slack * (abs(to_b.x) + abs(to_b.y) + abs(to_c.x) + abs(to_c.y) + 4.0 * slack);
+/// Whether a pixel may show the triangle with the corners @p _a, @p _b and @p _c, in pixels, each off by up to @p _slack.
+bool shows_triangle(vec2 _a, vec2 _b, vec2 _c, float _culled_winding, float _slack)
+{
+	vec2 low = min(_a, min(_b, _c));
+	vec2 high = max(_a, max(_b, _c));
 	// The pixels whose centers lie within the box around it.
-	vec2 first = max(ceil(low - slack - 0.5), vec2_splat(0.0));
-	vec2 last = min(floor(high + slack - 0.5), size - 1.0);
-	if(area * _culled_winding > area_slack || any(greaterThan(first, last)))
+	vec2 first = max(ceil(low - (_slack + 0.5)), vec2_splat(0.0));
+	vec2 last = min(floor(high + (_slack - 0.5)), u_cluster_raster.xy - 1.0);
+	vec2 across = last - first;
+	if(min(across.x, across.y) < 0.0)
 	{
 		return false;
 	}
-	if(any(greaterThan(last - first, vec2_splat(1.0))))
+	vec2 to_b = _b - _a;
+	vec2 to_c = _c - _a;
+	vec2 sides = high - low;
+	float area = to_b.x * to_c.y - to_b.y * to_c.x;
+	// Corners that move by the slack change the area by the slack times the sides opposite of them, which add up to twice the box's.
+	if(area * _culled_winding > 2.0 * _slack * (sides.x + sides.y + 2.0 * _slack))
+	{
+		return false;
+	}
+	if(max(across.x, across.y) > 1.0)
 	{
 		return true;
 	}
 	// So few that each is tested: a triangle whose corners move by the slack covers no more than what lies within the slack of it.
 	float turn = area < 0.0 ? -1.0 : 1.0;
-	vec2 center = first + 0.5;
-	vec2 across = last - first;
-	vec4 inside = min(get_inside(center, across, _a.xy, _b.xy, turn, slack),
-	                  min(get_inside(center, across, _b.xy, _c.xy, turn, slack), get_inside(center, across, _c.xy, _a.xy, turn, slack)));
-	return max(max(inside.x, inside.y), max(inside.z, inside.w)) >= 0.0;
+	vec3 edges_x = vec3(to_b.x, _c.x - _b.x, -to_c.x) * turn;
+	vec3 edges_y = vec3(to_b.y, _c.y - _b.y, -to_c.y) * turn;
+	// How far inside of each side, times its length, lies the center of the first, and of those beside it, above it, and both.
+	vec3 inside = edges_x * (first.y + 0.5 - vec3(_a.y, _b.y, _c.y)) - edges_y * (first.x + 0.5 - vec3(_a.x, _b.x, _c.x))
+	            + _slack * (abs(edges_x) + abs(edges_y));
+	vec3 beside = inside - edges_y * across.x;
+	vec3 above = inside + edges_x * across.y;
+	vec3 both = beside + edges_x * across.y;
+	return max(max(min(inside.x, min(inside.y, inside.z)), min(beside.x, min(beside.y, beside.z))),
+	           max(min(above.x, min(above.y, above.z)), min(both.x, min(both.y, both.z)))) >= 0.0;
 }
 
 NUM_THREADS(CLUSTER_THREADS, 1, 1)
@@ -138,22 +142,28 @@ void main()
 	{
 		corners[i] = ClusterTriangle(opened, min(local_index + i * uint(CLUSTER_THREADS), last_triangle));
 	}
+	uvec4 about_draw = s_cluster_instances[instance_row + 3u];
 	vec4 row_x = uintBitsToFloat(s_cluster_instances[instance_row + 5u]);
 	vec4 row_y = uintBitsToFloat(s_cluster_instances[instance_row + 6u]);
 	vec4 row_w = uintBitsToFloat(s_cluster_instances[instance_row + 8u]);
 	vec3 least = ClusterLeastCorner(opened);
-	vec3 farthest = abs(least) + vec3(uvec3(1u, 1u, 1u) << opened.position_widths) * opened.position_step;
-	float place_error = max(get_place_error(row_x, farthest), max(get_place_error(row_y, farthest), get_place_error(row_w, farthest)));
+	if(local_index == 0u)
+	{
+		g_slack = get_corner_slack(row_x, row_y, row_w, least, ClusterBoxSize(opened), vec3_splat(CLUSTER_HALF_STEP * opened.position_step));
+	}
 #if CLUSTER_FILL
-	bool fills = s_cluster_instances[instance_row + 3u].w != 0u;
 	vec4 row_z = uintBitsToFloat(s_cluster_instances[instance_row + 7u]);
 #endif
 	for(uint place = local_index; place < vertices; place += uint(CLUSTER_THREADS))
 	{
-		vec3 position = least + vec3(ClusterPositionSteps(opened, place)) * opened.position_step;
-		g_points[place] = place_vertex(row_x, row_y, row_w, position, CLUSTER_HALF_STEP * opened.position_step, place_error);
+		vec4 position = vec4(least + vec3(ClusterPositionSteps(opened, place)) * opened.position_step, 1.0);
+		float over_depth = 1.0 / dot(row_w, position);
+		vec2 clip = vec2(dot(row_x, position), dot(row_y, position)) * over_depth;
+		vec2 pixel = (clip * 0.5 + 0.5) * u_cluster_raster.xy;
 #if CLUSTER_FILL
-		g_depths[place] = dot(row_z, vec4(position, 1.0)) / dot(row_w, vec4(position, 1.0));
+		g_points[place] = vec3(pixel, dot(row_z, position) * over_depth);
+#else
+		g_points[place] = pixel;
 #endif
 	}
 	if(local_index < uint(CLUSTER_MASK_WORDS))
@@ -168,7 +178,13 @@ void main()
 #endif
 	}
 	barrier();
-	float culled_winding = uintBitsToFloat(s_cluster_instances[instance_row + 3u].z);
+	float slack = g_slack;
+	// The corners of a cluster that reaches behind the eye have no place, so all its triangles may show.
+	bool is_before_eye = slack >= 0.0;
+#if CLUSTER_FILL
+	bool fills = is_before_eye && about_draw.w != 0u;
+#endif
+	float culled_winding = uintBitsToFloat(about_draw.z);
 	for(uint j = 0u; j < uint(CLUSTER_THREAD_TRIANGLES); ++j)
 	{
 		uint tested = local_index + j * uint(CLUSTER_THREADS);
@@ -176,17 +192,21 @@ void main()
 		{
 			break;
 		}
-		vec4 a = g_points[corners[j].x];
-		vec4 b = g_points[corners[j].y];
-		vec4 c = g_points[corners[j].z];
-		if(shows_triangle(a, b, c, culled_winding))
+		vec2 a = g_points[corners[j].x].xy;
+		vec2 b = g_points[corners[j].y].xy;
+		vec2 c = g_points[corners[j].z].xy;
+		if(!is_before_eye || shows_triangle(a, b, c, culled_winding, slack))
 		{
 #if CLUSTER_FILL
-			vec3 depths = vec3(g_depths[corners[j].x], g_depths[corners[j].y], g_depths[corners[j].z]);
-			if(fills && ClusterFill(a, b, c, depths))
+			// Not one condition with what follows: some shader languages call the function whatever comes before it.
+			if(fills)
 			{
-				atomicAdd(g_filled_count, 1u);
-				continue;
+				vec3 depths = vec3(g_points[corners[j].x].z, g_points[corners[j].y].z, g_points[corners[j].z].z);
+				if(ClusterFill(a, b, c, depths))
+				{
+					atomicAdd(g_filled_count, 1u);
+					continue;
+				}
 			}
 #endif
 			atomicOr(g_shown[tested / 32u], 1u << (tested % 32u));

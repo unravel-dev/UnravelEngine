@@ -73,6 +73,12 @@ vec3 ClusterLeastCorner(ClusterPacked _opened)
 	            uintBitsToFloat(s_cluster_words[_opened.first_word + 2u]));
 }
 
+/// The size of the box from it on that they lie in.
+vec3 ClusterBoxSize(ClusterPacked _opened)
+{
+	return vec3((uvec3(1u, 1u, 1u) << _opened.position_widths) - uvec3(1u, 1u, 1u)) * _opened.position_step;
+}
+
 /// How many steps from it vertex @p _index lies along each axis.
 uvec3 ClusterPositionSteps(ClusterPacked _opened, uint _index)
 {

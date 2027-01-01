@@ -908,7 +908,7 @@ void test_triangles_that_show_are_kept()
             for(uint32_t triangle = 0; triangle < cluster.get_triangle_count(); ++triangle)
             {
                 std::array<glm::dvec2, 3> real;
-                std::array<math::vec4, 3> placed;
+                std::array<math::vec2, 3> placed;
                 bool is_before_eye = true;
                 const cluster_triangle places = words.get_triangle(triangle);
                 for(size_t corner = 0; corner < 3; ++corner)
