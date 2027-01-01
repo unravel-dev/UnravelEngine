@@ -61,6 +61,13 @@ the buffers.
 
 ## Buffers
 
+- The clusters of all meshes lie in one `cluster_pool`. A mesh goes into a gap by itself; without one the pool is made anew for all
+  that are opened (`cluster_store::place_meshes`), exactly as large as they need the first time and with some spare after that.
+  What one array names of another is moved to where that lies (`move_cluster`, `move_chunk`): a new reference has to be moved there
+  too.
+- The draws read a mesh's vertices and none of its indices, so the store drops the index buffers that nothing read for a while
+  (`mesh::drop_idle_indices`), and a pass that draws a level of detail brings its one back. A pass that reads the indices of
+  every mesh now and then would undo it.
 - What compute writes (`cluster_draw_buffers`) belongs to the `cluster_store` and every view writes it again, a shadow map too:
   nothing reads it after its draws, or a camera's after its run. `gpu_frame_counts` adds up the counters while someone asks.
 - Their size follows from the pixels of the largest view (`cluster_draw_buffers::get_room`), since only triangles that show

@@ -266,6 +266,30 @@ auto eviction_registry::get_read_level_locked(const ievictable& r, texture_read 
     return tail;
 }
 
+auto eviction_registry::drop_idle(ievictable* r, std::uint32_t idle_frames) -> bool
+{
+    // Asked again and again of resources that are mostly gone already or read every frame: those take no lock.
+    if(r == nullptr || !is_api_thread() || !is_paging_enabled() || r->get_evict_state() == evict_state::evicted ||
+       subtract_floor(eviction_frame_now(), r->get_last_use_frame()) < idle_frames)
+    {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(mutex_);
+    if(get_init_status() != eviction::init_status::ok || r->evict_slot_ == UINT32_MAX)
+    {
+        return false;
+    }
+    residency::request req;
+    req.frame = eviction_frame_now();
+    req.min_age_frames = idle_frames;
+    req.drop_bytes = std::numeric_limits<std::uint64_t>::max();
+    pass_resources_.assign(1, r);
+    pass_candidates_.assign(1, make_candidate_locked(*r));
+    const auto plan = residency::plan(pass_candidates_, req);
+    apply_plan_locked(plan);
+    return !plan.actions.empty();
+}
+
 auto eviction_registry::evict(const eviction::config& cfg) -> eviction::stats
 {
     std::lock_guard<std::mutex> lk(mutex_);

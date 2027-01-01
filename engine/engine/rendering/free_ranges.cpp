@@ -95,6 +95,8 @@ free_ranges::free_ranges(uint32_t count)
 }
 
 free_ranges::~free_ranges() = default;
+free_ranges::free_ranges(free_ranges&&) noexcept = default;
+auto free_ranges::operator=(free_ranges&&) noexcept -> free_ranges& = default;
 
 auto free_ranges::allocate(uint32_t count) -> hpp::optional<uint32_t>
 {

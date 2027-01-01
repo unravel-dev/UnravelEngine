@@ -13,6 +13,8 @@ Code: `engine/core/graphics/eviction.h` (budget, admission, stats),
 - A loaded texture with a tail starts whole only while that keeps the GPU under the soft budget, else
   at its tail (`texture::admit_load_start`); the frame pass sharpens it when draws read it and there
   is room.
+- An owner that knows a resource to be unread takes it off the GPU without any pressure through `gfx::eviction::drop_idle`, by the
+  same rules: a read brings it back and teaches it how long to stay.
 - A new load site asks `gfx::eviction::admit_allocation` and hands the reserved bytes to
   `register_resource`, so loads on several threads never pass the budget together.
 - bgfx keeps freed memory in its pools, and Vulkan also caches freed allocations, so a drop

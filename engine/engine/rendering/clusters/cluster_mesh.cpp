@@ -439,7 +439,7 @@ void append_submesh(const cluster_mesh& submesh, cluster_mesh& out)
     }
     for(cluster_chunk chunk : submesh.chunks)
     {
-        chunk.first_cluster += first_cluster;
+        move_chunk(chunk, first_cluster);
         out.chunks.push_back(chunk);
     }
     for(cluster_record cluster : submesh.clusters)
@@ -487,6 +487,11 @@ void move_cluster(cluster_record& cluster, uint32_t first_group, uint32_t first_
     cluster.own_group += first_group;
     cluster.coarser_group += first_group;
     cluster.first_word += first_word;
+}
+
+void move_chunk(cluster_chunk& chunk, uint32_t first_cluster)
+{
+    chunk.first_cluster += first_cluster;
 }
 
 auto is_cluster_drawn(const cluster_view& view,

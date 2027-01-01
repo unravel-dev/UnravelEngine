@@ -66,6 +66,9 @@ public:
                            texture_read read,
                            std::uint64_t room_bytes = std::numeric_limits<std::uint64_t>::max());
 
+    /// Drops @p r as a pass drops idle resources, once nothing read it for @p idle_frames (gfx::eviction::drop_idle). API thread.
+    auto drop_idle(ievictable* r, std::uint32_t idle_frames) -> bool;
+
     /// One pass with @p cfg (gfx::eviction::evict). API thread.
     auto evict(const eviction::config& cfg) -> eviction::stats;
     /// One pass with the config given to @ref activate. API thread.

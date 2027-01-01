@@ -242,7 +242,7 @@ void cluster_pass::draw_debug_batch(bgfx::ViewId view, const phase_draws& phase,
     bgfx::setBuffer(cluster_debug_counters_stage, phase.buffers->counters, bgfx::Access::Read);
     bgfx::setBuffer(cluster_debug_triangles_stage, phase.buffers->triangles, bgfx::Access::Read);
     bgfx::setBuffer(cluster_debug_drawn_stage, phase.buffers->drawn, bgfx::Access::Read);
-    store_->bind_clusters(cluster_debug_records_stage);
+    store_->bind(cluster_array::clusters, cluster_debug_records_stage);
     gfx::set_uniform(programs_.u_cluster_debug, math::vec4(float(shows), 0.0f, 0.0f, 0.0f));
     bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | gfx::depth_test_nearer |
                    batch.key.material_ptr->get_cull_state(batch.key.is_mirrored));

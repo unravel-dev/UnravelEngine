@@ -214,7 +214,7 @@ void cluster_draw_writer::bind_tests(const pass_context& pass) const
 void cluster_draw_writer::dispatch_chunks(const pass_context& pass, bool lists_again) const
 {
     bind_tests(pass);
-    pass.store.bind_chunks(cluster_chunks_chunks_stage);
+    pass.store.bind(cluster_array::chunks, cluster_chunks_chunks_stage);
     range_rows_.bind(cluster_chunks_ranges_stage);
     bgfx::setBuffer(cluster_chunks_listed_stage, pass.buffers.listed, bgfx::Access::Write);
     const bgfx::ProgramHandle program = (pass.tests_occlusion() ? programs_.chunks_occlusion : programs_.chunks)->native_handle();
@@ -232,8 +232,8 @@ void cluster_draw_writer::dispatch_chunks(const pass_context& pass, bool lists_a
 void cluster_draw_writer::dispatch_cull(const pass_context& pass, const gpu_program& program, uint32_t listed) const
 {
     bind_tests(pass);
-    pass.store.bind_clusters(cluster_cull_records_stage);
-    pass.store.bind_groups(cluster_cull_groups_stage);
+    pass.store.bind(cluster_array::clusters, cluster_cull_records_stage);
+    pass.store.bind(cluster_array::groups, cluster_cull_groups_stage);
     bgfx::setBuffer(cluster_cull_listed_stage, pass.buffers.listed, bgfx::Access::Read);
     // The counting variants leave it alone.
     bgfx::setBuffer(cluster_cull_drawn_stage, pass.buffers.drawn, bgfx::Access::Write);
@@ -275,8 +275,8 @@ void cluster_draw_writer::dispatch_triangles(const pass_context& pass, uint32_t 
     const cluster_raster& raster = pass.list.get_view().raster;
     gfx::set_uniform(programs_.u_cluster_raster, math::vec4(raster.size, raster.slack, 0.0f));
     set_pass(pass);
-    pass.store.bind_words(cluster_triangles_words_stage);
-    pass.store.bind_clusters(cluster_triangles_records_stage);
+    pass.store.bind(cluster_array::words, cluster_triangles_words_stage);
+    pass.store.bind(cluster_array::clusters, cluster_triangles_records_stage);
     bgfx::setBuffer(cluster_triangles_drawn_stage, buffers.drawn, bgfx::Access::ReadWrite);
     bgfx::setBuffer(cluster_triangles_counters_stage, buffers.counters, bgfx::Access::ReadWrite);
     instance_rows_.bind(cluster_triangles_instances_stage);
@@ -307,8 +307,8 @@ void cluster_draw_writer::dispatch_draws(const pass_context& pass) const
 
     const auto& indices = writes_triangles_ ? programs_.indices_triangles : programs_.indices;
     set_pass(pass);
-    pass.store.bind_words(cluster_indices_words_stage);
-    pass.store.bind_clusters(cluster_indices_records_stage);
+    pass.store.bind(cluster_array::words, cluster_indices_words_stage);
+    pass.store.bind(cluster_array::clusters, cluster_indices_records_stage);
     bgfx::setBuffer(cluster_indices_drawn_stage, buffers.drawn, bgfx::Access::Read);
     bgfx::setBuffer(cluster_indices_counters_stage, buffers.counters, bgfx::Access::Read);
     bgfx::setBuffer(cluster_indices_output_stage, buffers.indices, bgfx::Access::Write);

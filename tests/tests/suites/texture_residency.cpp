@@ -16,6 +16,7 @@
  *     draws loses one level at a time under pressure, never below its tail;
  *   - a resource that a read needed soon after a drop stays as long again past the minimum age, so one
  *     read on a cycle stops dropping; a read after a long gap forgets it;
+ *   - a resource its owner asks for goes once nothing read it for the frames given, whatever memory is free;
  *   - rises go to the highest level that fits the room, the upload limit and the rise limit, most recently read
  *     first; the first rise of a pass may exceed the upload limit; nothing rises within the minimum
  *     age of its drop, or while there are bytes to drop; the backlog counts who waits;
@@ -720,6 +721,41 @@ void test_reads_on_a_cycle_stop_dropping()
     check(s.evicted_count == 1 && s.evicted_bytes == full && s.resident_bytes == 0, "the registry counts it evicted");
 }
 
+void test_an_owner_drops_what_nothing_reads()
+{
+    gfx::eviction_registry registry;
+    activate(registry);
+    set_frame(10);
+    auto buffer = std::make_unique<fake_resource>(registry, 256, 0);
+    registry.register_resource(buffer.get(), 0);
+    const auto read = [&](std::uint64_t frame)
+    {
+        set_frame(frame);
+        registry.request_residency(buffer.get(), gfx::texture_read::full);
+        buffer->touch(gfx::texture_read::full);
+    };
+    const auto drop = [&](std::uint64_t frame)
+    {
+        set_frame(frame);
+        return registry.drop_idle(buffer.get(), 120);
+    };
+    read(10);
+    check(!drop(129) && buffer->has_copy_, "read within the frames asked for it stays, however much memory there is");
+    check(drop(130) && !buffer->has_copy_, "then it goes");
+    check(!drop(132), "what is gone does not go twice");
+    read(310);
+    check(buffer->has_copy_, "a read brings it back");
+    check(!drop(431) && !drop(729), "read again after 300 frames, it stays for that much longer");
+    check(drop(730), "and goes once those are over");
+    check_eq(registry.get_stats().evicted_bytes, buffer->bytes(0), "the registry counts it evicted");
+
+    read(5000);
+    gfx::eviction::residency_options options;
+    options.paging_enabled = false;
+    registry.set_residency_options(options);
+    check(!drop(9000) && buffer->has_copy_, "nothing goes while paging is off");
+}
+
 void test_recent_traffic_spans_the_frames_in_flight()
 {
     gfx::eviction_registry registry;
@@ -1053,6 +1089,7 @@ void run_texture_residency_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_failed_level_changes_keep_the_resource());
     RUN_CASE(test_frame_pass_follows_the_budget());
     RUN_CASE(test_reads_on_a_cycle_stop_dropping());
+    RUN_CASE(test_an_owner_drops_what_nothing_reads());
     RUN_CASE(test_recent_traffic_spans_the_frames_in_flight());
     RUN_CASE(test_admissions_hold_to_the_limit());
     RUN_CASE(test_restore_all_is_no_read());

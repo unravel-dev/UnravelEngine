@@ -35,6 +35,8 @@ public:
     ~free_ranges();
     free_ranges(const free_ranges&) = delete;
     auto operator=(const free_ranges&) -> free_ranges& = delete;
+    free_ranges(free_ranges&&) noexcept;
+    auto operator=(free_ranges&&) noexcept -> free_ranges&;
 
     /// The first unit of a run of @p count, one at least; nothing when no gap is large enough.
     auto allocate(uint32_t count) -> hpp::optional<uint32_t>;

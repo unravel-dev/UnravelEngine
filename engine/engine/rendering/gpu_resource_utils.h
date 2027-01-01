@@ -49,6 +49,12 @@ inline auto make_uint_buffer(uint32_t count) -> bgfx::DynamicIndexBufferHandle
     return bgfx::createDynamicIndexBuffer(count, BGFX_BUFFER_COMPUTE_READ_WRITE | BGFX_BUFFER_INDEX32);
 }
 
+/// A buffer of @p count words that compute shaders read (BUFFER_RO(name, uint, stage)) and bgfx::update changes a part at a time.
+inline auto make_dynamic_uint_table(uint32_t count) -> bgfx::DynamicIndexBufferHandle
+{
+    return bgfx::createDynamicIndexBuffer(count, BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_INDEX32);
+}
+
 /**
  * @brief A static buffer of rows of four words, floats and uints mixed, that compute shaders read whole rows of
  *        (BUFFER_RO(name, uvec4, stage)).

@@ -21,6 +21,8 @@
  *   - the clusters of a mesh with hard edges hold more vertices than triangles, so they are not left half empty;
  *   - a mesh's file gives back what was written, and nothing for another mesh's, a damaged or a missing file;
  *   - a deploy builds the files of the models that draw from clusters, once, however many there are, and a pack gives them back;
+ *   - meshes that come into the pool and leave it never share an entry, one takes room in every array or in none, and what they
+ *     leave is taken again;
  *   - the counts and sizes in clusters/clusters.sh are those of cluster_mesh.h and cluster_draw_list.h.
  */
 
@@ -34,6 +36,7 @@
 #include <engine/rendering/clusters/cluster_draw_buffers.h>
 #include <engine/rendering/clusters/cluster_draw_list.h>
 #include <engine/rendering/clusters/cluster_mesh.h>
+#include <engine/rendering/clusters/cluster_pool.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/mesh_triangles.h>
@@ -1192,6 +1195,92 @@ void test_a_deploy_of_more_models_than_threads_ends()
     check(report.failed.empty() && report.compiled == count, "every model gets its clusters");
 }
 
+void test_the_pool_keeps_meshes_apart()
+{
+    struct held_mesh
+    {
+        cluster_entries first;
+        cluster_entries wanted;
+    };
+    const cluster_entries capacity{{4000, 200, 1500, 100000}};
+    cluster_space space(capacity);
+    std::mt19937 random(11);
+    const auto pick = [&](uint32_t most)
+    {
+        return std::uniform_int_distribution<uint32_t>(1, most)(random);
+    };
+    const auto do_overlap = [](const held_mesh& a, const held_mesh& b)
+    {
+        bool result = false;
+        for(size_t i = 0; i < a.first.values.size(); ++i)
+        {
+            result = result || (a.first.values[i] < b.first.values[i] + b.wanted.values[i] &&
+                                b.first.values[i] < a.first.values[i] + a.wanted.values[i]);
+        }
+        return result;
+    };
+    std::vector<held_mesh> held;
+    bool are_apart = true;
+    bool are_inside = true;
+    bool are_counted = true;
+    size_t refused = 0;
+    for(uint32_t step = 0; step < 2000; ++step)
+    {
+        if(!held.empty() && pick(5) < 3)
+        {
+            const size_t gone = pick(uint32_t(held.size())) - 1;
+            space.give_back(held[gone].first, held[gone].wanted);
+            held.erase(held.begin() + std::ptrdiff_t(gone));
+        }
+        else
+        {
+            const cluster_entries wanted{{pick(900), pick(60), pick(300), pick(30000)}};
+            if(const auto first = space.take(wanted))
+            {
+                const held_mesh added{*first, wanted};
+                are_inside = are_inside && capacity.holds(first->plus(wanted));
+                are_apart = are_apart && std::none_of(held.begin(),
+                                                      held.end(),
+                                                      [&](const held_mesh& other)
+                                                      {
+                                                          return do_overlap(added, other);
+                                                      });
+                held.push_back(added);
+            }
+            else
+            {
+                ++refused;
+            }
+        }
+        cluster_entries taken;
+        for(const held_mesh& mesh : held)
+        {
+            taken = taken.plus(mesh.wanted);
+        }
+        are_counted = are_counted && taken.get_bytes() == space.get_taken_bytes();
+    }
+    check(are_apart, "no two meshes in the pool share an entry");
+    check(are_inside, "every mesh lies within the arrays");
+    check(refused > 0 && are_counted, "a mesh takes room in every array, or in none when one is full");
+    for(const held_mesh& mesh : held)
+    {
+        space.give_back(mesh.first, mesh.wanted);
+    }
+    check(space.get_taken_bytes() == 0 && space.take(capacity).has_value(), "all of it can be taken again once every mesh left");
+}
+
+void test_the_pool_is_as_large_as_it_has_to_be()
+{
+    const cluster_entries needed{{1000, 50, 400, 80000}};
+    const cluster_entries most{{1040, 5000, 5000, 5000000}};
+    check(get_pool_capacity(needed, most, false).values == needed.values, "a pool for all meshes of a scene has no spare");
+    const cluster_entries grown = get_pool_capacity(needed, most, true);
+    check(grown.holds(needed) && grown[cluster_array::words] > needed[cluster_array::words], "one that grew has spare");
+    check(most.holds(grown), "and no more than the device allows");
+    check(!is_pool_loose(needed.get_bytes(), grown.get_bytes()), "its spare alone makes no pool loose");
+    check(!is_pool_loose(0, 0) && is_pool_loose(0, 1) && is_pool_loose(49, 100), "one is once most of it is free");
+}
+
 void test_shader_constants_match()
 {
     std::printf("test_shader_constants_match\n");
@@ -1274,6 +1363,8 @@ void run_cluster_meshes_suite(rtti::context& ctx)
     RUN_CASE(test_a_game_reads_its_pack());
     RUN_CASE(test_a_deploy_builds_the_files());
     RUN_CASE(test_a_deploy_of_more_models_than_threads_ends());
+    RUN_CASE(test_the_pool_keeps_meshes_apart());
+    RUN_CASE(test_the_pool_is_as_large_as_it_has_to_be());
     RUN_CASE(test_shader_constants_match());
 }
 

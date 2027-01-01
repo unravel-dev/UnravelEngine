@@ -1569,6 +1569,14 @@ auto mesh::get_hardware_ib(uint32_t lod_index) const -> std::shared_ptr<gfx::ind
     return std::static_pointer_cast<gfx::index_buffer>(hardware_ib_);
 }
 
+void mesh::drop_idle_indices(uint32_t idle_frames)
+{
+    for(uint32_t lod = 0; lod < get_lod_count(); ++lod)
+    {
+        gfx::eviction::drop_idle(get_hardware_ib(lod).get(), idle_frames);
+    }
+}
+
 auto mesh::get_skin_bind_data() const -> const skin_bind_data&
 {
     return skin_bind_data_;

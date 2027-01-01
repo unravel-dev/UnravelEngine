@@ -1090,6 +1090,12 @@ public:
     auto get_hardware_ib(uint32_t lod_index = 0) const -> std::shared_ptr<gfx::index_buffer>;
 
     /**
+     * @brief Takes the index buffers of its levels of detail that no draw read for @p idle_frames off the GPU, for a mesh that is
+     *        drawn without them, as from clusters. A draw that reads one brings it back (gfx::eviction::drop_idle).
+     */
+    void drop_idle_indices(uint32_t idle_frames);
+
+    /**
      * @brief Retrieves the skin bind data if this mesh has been bound as a skin.
      *
      * @return const skin_bind_data& The skin bind data.

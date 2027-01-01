@@ -495,6 +495,11 @@ auto debug_consumed_bytes() -> std::uint64_t
     return reserved().bytes;
 }
 
+auto drop_idle(ievictable* resource, std::uint32_t idle_frames) -> bool
+{
+    return active_registry().drop_idle(resource, idle_frames);
+}
+
 auto restore_all() -> stats
 {
     if(!is_supported())

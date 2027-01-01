@@ -303,6 +303,12 @@ auto evict_bytes(std::uint64_t free_bytes,
                  std::uint32_t min_age_frames = 0,
                  std::uint32_t max_evictions = 0) -> stats;
 
+/// Take @p resource down as @ref evict takes idle ones, a texture with a tail to it, once nothing read it for @p idle_frames,
+/// whether GPU memory is short or not: for one whose owner knows that something else is drawn in its place. A read brings it
+/// back, and one that is read now and then stays for as long as between two of its reads. Must run on the graphics API thread.
+/// @return Whether it gave up memory. Never while paging is off.
+auto drop_idle(ievictable* resource, std::uint32_t idle_frames) -> bool;
+
 /// Take every resource down, regardless of budget or age: textures with a tail to it, the rest
 /// evicted. Intended for testing/diagnostics. Must run on the graphics API thread.
 auto evict_all() -> stats;

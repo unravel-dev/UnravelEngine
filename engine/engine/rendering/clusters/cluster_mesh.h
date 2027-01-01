@@ -156,6 +156,8 @@ struct cluster_mesh
 
 /// Moves what @p cluster names of the groups and the words of its mesh by where those come to lie in larger arrays.
 void move_cluster(cluster_record& cluster, uint32_t first_group, uint32_t first_word);
+/// The same of the clusters that @p chunk names.
+void move_chunk(cluster_chunk& chunk, uint32_t first_cluster);
 
 /// Whether @p view draws @p cluster, one of @p clusters, of a mesh that stands at @p placement, whichever way it faces
 /// (cluster_facing).
