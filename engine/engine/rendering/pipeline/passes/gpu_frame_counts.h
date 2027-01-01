@@ -133,7 +133,8 @@ private:
         void cache_uniforms();
 
         gfx::program::uniform_ptr u_add_counts;
-        gfx::program::uniform_ptr u_print_counts;
+        gfx::program::uniform_ptr u_print_row;
+        gfx::program::uniform_ptr u_print_label;
         std::unique_ptr<gpu_program> add;
         std::unique_ptr<gpu_program> print;
     };

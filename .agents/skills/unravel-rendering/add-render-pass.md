@@ -101,7 +101,7 @@ A pass that needs compute, storage images, indirect work, independent blend or a
   `editor/editor/hub/panels/viewport_stats_overlay.cpp` when user-visible. A count that costs time to make is made only
   while `pipeline_stats::are_view_counts_requested()`: what shows it calls `request_view_counts()` every frame.
 - A count that only the GPU knows gets words in `gpu_frame_counts` (`gpu_counts.sh` holds the same layout, compared by suite
-  "cluster meshes") and a line in `cs_print_counts.eshader`: the view prints it in the frame that counted it. It is read
+  "cluster meshes") and a row in `PRINT_ROWS` (`gpu_frame_counts.cpp`): the view prints it in the frame that counted it. It is read
   back for MCP `stats_get` alone, since a readback stalls the frame.
 
 ## Verify

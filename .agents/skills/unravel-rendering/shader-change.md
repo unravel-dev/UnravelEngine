@@ -139,7 +139,9 @@ HLSL (fxc, D3D11; D3D12 compiles `s_6_0`):
   elsewhere (`PREVIEW_SELECTION` in `material_graph_compiler.cpp`).
 - A shader printing many lines prints from loops over its rows, the text a `switch`
   (`cs_gi_visualize_rc_stats.eshader`): each `ShaderPrint*` call site is inlined with its atomics. fxc must unroll a
-  loop around a `switch` on its counter (a `LOOP` there is error X3531): hint only the outer loop.
+  loop around a `switch` on its counter (a `LOOP` there is error X3531): hint only the outer loop. Rows that show under
+  a condition and hold several values are a dispatch each, the label a uniform (`cs_print_counts.eshader`): fxc refuses
+  the loop over them with the same error.
 - fxc reports one diagnostic and stops: fixing it can reveal the next. Decide pre-existing vs new by compiling
   the unchanged file (a copy of HEAD's file, not a git operation).
 - After a per-pixel `discard` or early return, no derivative of a `texelFetch` result: fxc may move the fetch

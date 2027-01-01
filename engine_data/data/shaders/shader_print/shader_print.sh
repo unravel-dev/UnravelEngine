@@ -182,13 +182,19 @@ void ShaderPrintEnd(ShaderPrintContext ctx)
 	b_shader_print[1] = floatBitsToUint(ctx.position.y + SHADER_PRINT_ADVANCE_Y);
 }
 
+/// Ends a text after a line's ShaderPrintNewline that the next printer goes on with: its text starts at the next line.
+void ShaderPrintEndLine(ShaderPrintContext ctx)
+{
+	b_shader_print[1] = floatBitsToUint(ctx.position.y);
+}
+
 /// The digits of @p value, most significant first.
 ShaderPrintContext ShaderPrintDigits(ShaderPrintContext ctx, uint value)
 {
 	uint count = 1u;
 	uint divisor = 1u;
 	uint rest = value;
-	for(int i = 0; i < 9; ++i)
+	for(int place = 0; place < 9; ++place)
 	{
 		rest /= 10u;
 		if(rest > 0u)
@@ -197,7 +203,7 @@ ShaderPrintContext ShaderPrintDigits(ShaderPrintContext ctx, uint value)
 			divisor *= 10u;
 		}
 	}
-	for(uint i = 0u; i < count; ++i)
+	for(uint printed = 0u; printed < count; ++printed)
 	{
 		uint digit = value / divisor;
 		ctx = ShaderPrintSymbol(ctx, _0_ + int(digit));

@@ -11,9 +11,12 @@
 #include <graphics/utils/bgfx_utils.h>
 #include <math/math.h>
 
+#include <hpp/string_view.hpp>
+
 #include <algorithm>
 #include <cstring>
 #include <utility>
+#include <vector>
 
 namespace unravel
 {
@@ -25,10 +28,13 @@ constexpr uint8_t ADD_COUNTS_STAGE = 1;
 /// Those of cs_print_counts.eshader.
 constexpr uint8_t PRINT_COUNTS_STAGE = 0;
 constexpr uint8_t PRINT_TEXT_STAGE = 1;
-/// More than cs_print_counts.eshader prints: a line for each count and one for their sum, of a label and two numbers.
-constexpr uint32_t PRINT_MOST_SYMBOLS = (gpu_count_words * uint32_t(gpu_count_source::count) + 1) * 44;
-/// The rows of u_print_counts: one for each source, then what is not one's.
-constexpr size_t PRINT_ROWS = size_t(gpu_count_source::count) + 1;
+/// The symbols of a label in fours, COUNT_LABEL_CHUNKS of cs_print_counts.eshader.
+constexpr size_t PRINT_LABEL_CHUNKS = 4;
+constexpr size_t PRINT_LABEL_SYMBOLS = PRINT_LABEL_CHUNKS * 4;
+/// The most symbols of a row: a label, two numbers of ten digits and four symbols between them.
+constexpr uint32_t PRINT_ROW_SYMBOLS = uint32_t(PRINT_LABEL_SYMBOLS) + 2 * 10 + 4;
+/// The registers of u_print_row.
+constexpr size_t PRINT_ROW_REGISTERS = 2;
 
 constexpr uint32_t GPU_COUNT_BUFFER_WORDS = gpu_count_words * uint32_t(gpu_count_source::count);
 
@@ -36,6 +42,45 @@ auto get_counts_shader(const char* name) -> asset_handle<gfx::shader>
 {
     auto& am = engine::context().get_cached<asset_manager>();
     return am.get_asset<gfx::shader>(std::string("engine:/data/shaders/gpu_counts/") + name + ".eshader");
+}
+
+/// A row that cs_print_counts.eshader prints.
+struct print_row
+{
+    gpu_count_source source;
+    /// gpu_count_*.
+    uint32_t count;
+    hpp::string_view label;
+    /// A number of the CPU's: how many a count of what was drawn is out of, or what the total starts from.
+    uint32_t known = 0;
+};
+
+/// The rows of every source in the order they are printed. Plants are never lost, nor coarser than asked.
+constexpr std::array<print_row, 10> PRINT_ROWS = {{
+    {gpu_count_source::clusters, gpu_count_drawn, "Clusters"},
+    {gpu_count_source::clusters, gpu_count_triangles, "Triangles"},
+    {gpu_count_source::clusters, gpu_count_lost, "Lost Triangles"},
+    {gpu_count_source::clusters, gpu_count_error, "Error Raised"},
+    {gpu_count_source::shadow_clusters, gpu_count_drawn, "Shadow Clusters"},
+    {gpu_count_source::shadow_clusters, gpu_count_triangles, "Shadow Triangles"},
+    {gpu_count_source::shadow_clusters, gpu_count_lost, "Shadow Lost"},
+    {gpu_count_source::shadow_clusters, gpu_count_error, "Shadow Error"},
+    {gpu_count_source::plants, gpu_count_drawn, "Plants"},
+    {gpu_count_source::plants, gpu_count_triangles, "Plant Triangles"},
+}};
+/// The row below them: the triangles of everything.
+constexpr print_row PRINT_TOTAL_ROW{gpu_count_source::count, gpu_count_words, "Total Triangles"};
+
+/// The symbol codes of @p label for u_print_label.
+auto make_print_label(hpp::string_view label) -> std::array<math::vec4, PRINT_LABEL_CHUNKS>
+{
+    std::array<math::vec4, PRINT_LABEL_CHUNKS> codes;
+    codes.fill(math::vec4(0.0f));
+    for(size_t i = 0; i < (std::min)(label.size(), PRINT_LABEL_SYMBOLS); ++i)
+    {
+        codes[i / 4][int(i % 4)] = float(label[i]);
+    }
+    return codes;
 }
 
 auto make_draw_counts(const std::vector<uint8_t>& bytes) -> gpu_draw_counts
@@ -89,7 +134,8 @@ void gpu_draw_counts::add(const gpu_draw_counts& other)
 void gpu_frame_counts::count_programs::cache_uniforms()
 {
     cache_uniform(add.get(), u_add_counts, "u_add_counts", bgfx::UniformType::Vec4);
-    cache_uniform(print.get(), u_print_counts, "u_print_counts", bgfx::UniformType::Vec4, uint16_t(PRINT_ROWS));
+    cache_uniform(print.get(), u_print_row, "u_print_row", bgfx::UniformType::Vec4, uint16_t(PRINT_ROW_REGISTERS));
+    cache_uniform(print.get(), u_print_label, "u_print_label", bgfx::UniformType::Vec4, uint16_t(PRINT_LABEL_CHUNKS));
 }
 
 gpu_frame_counts::~gpu_frame_counts()
@@ -199,17 +245,36 @@ void gpu_frame_counts::print(shader_print& text, const usize32_t& view_size)
         return;
     }
     text.begin_frame(view_size);
-    const gfx::render_pass pass("GPU Counts/Print");
-    bgfx::setBuffer(PRINT_COUNTS_STAGE, counts_, bgfx::Access::Read);
-    text.bind(PRINT_TEXT_STAGE, PRINT_MOST_SYMBOLS);
-    std::array<math::vec4, PRINT_ROWS> rows;
-    for(size_t i = 0; i < run_sources_.size(); ++i)
+    std::vector<print_row> rows;
+    for(print_row row : PRINT_ROWS)
     {
-        rows[i] = math::vec4(split_halves(run_sources_[i].tested), run_sources_[i].is_added ? 1.0f : 0.0f, 0.0f);
+        const run_source& source = run_sources_[size_t(row.source)];
+        if(source.is_added)
+        {
+            row.known = source.tested;
+            rows.push_back(row);
+        }
     }
-    rows.back() = math::vec4(split_halves(device_triangles_), 0.0f, 0.0f);
-    gfx::set_uniform(programs_.u_print_counts, rows.data(), uint16_t(rows.size()));
-    gfx::dispatch(pass.id, programs_.print->native_handle(), 1, 1, 1);
+    if(device_triangles_ > 0)
+    {
+        rows.push_back(PRINT_TOTAL_ROW);
+        rows.back().known = device_triangles_;
+    }
+    const gfx::render_pass pass("GPU Counts/Print");
+    // The dispatches of a view run one after another: each row finds where the one before ended.
+    for(const print_row& row : rows)
+    {
+        const bool is_last = &row == &rows.back();
+        const std::array<math::vec4, PRINT_ROW_REGISTERS> about{
+            math::vec4(float(row.source), float(row.count), is_last ? 1.0f : 0.0f, 0.0f),
+            math::vec4(split_halves(row.known), 0.0f, 0.0f)};
+        const auto label = make_print_label(row.label);
+        bgfx::setBuffer(PRINT_COUNTS_STAGE, counts_, bgfx::Access::Read);
+        text.bind(PRINT_TEXT_STAGE, PRINT_ROW_SYMBOLS);
+        gfx::set_uniform(programs_.u_print_row, about.data(), uint16_t(about.size()));
+        gfx::set_uniform(programs_.u_print_label, label.data(), uint16_t(label.size()));
+        gfx::dispatch(pass.id, programs_.print->native_handle(), 1, 1, 1);
+    }
     programs_.print->end();
 }
 

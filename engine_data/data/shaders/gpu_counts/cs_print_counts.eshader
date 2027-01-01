@@ -1,7 +1,7 @@
 [code]
 /*
- * What the GPU counted of its own draws this frame (gpu_frame_counts) as ShaderPrint text at the top left of the view: the
- * counts of each source that drew something, then the triangles of everything.
+ * A row of what the GPU counted of its own draws this frame (gpu_frame_counts) as ShaderPrint text at the top left of the view:
+ * a label, a count, and what follows it. Each row is a dispatch and starts below the one before.
  */
 
 #include "../bgfx_compute.sh"
@@ -12,160 +12,89 @@ BUFFER_RO(b_print_counts, uint, 0);
 #define SHADER_PRINT_STAGE 1
 #include "../shader_print/shader_print.sh"
 
-/// A row for each source: xy = how many the GPU chose from, 0 when that is not known, z = 1 when it drew any. The last: xy = the
-/// triangles that the device's statistics count, 0 to leave the sum out. Those numbers are in 16 bit halves, which a float holds
-/// exactly, the low one first.
-uniform vec4 u_print_counts[GPU_COUNT_SOURCES + 1];
-
-/// The rows: GPU_COUNT_* of each source, then the triangles of everything.
-#define COUNT_ROW_TOTAL (GPU_COUNT_SOURCES * GPU_COUNT_WORDS)
-/// The most four-symbol chunks of a label, the characters from the start of a line to its value, and the pixels kept free
-/// at the left.
+/// [0]: x = the source, y = which of its counts, GPU_COUNT_*, or GPU_COUNT_WORDS for the triangles of everything, z = 1 in the
+/// last row. [1]: xy = a number the CPU knows, in 16 bit halves, which a float holds exactly, the low one first: how many the GPU
+/// chose from, 0 when that is not known, or the triangles that the device's statistics count.
+uniform vec4 u_print_row[2];
+/// The label's symbol codes, 0 printing nothing. MIRROR of PRINT_LABEL_CHUNKS in gpu_frame_counts.cpp.
 #define COUNT_LABEL_CHUNKS 4
+uniform vec4 u_print_label[COUNT_LABEL_CHUNKS];
+
+/// The characters from the start of a line to its value, and the pixels kept free at the left.
 #define COUNT_VALUE_COLUMN 18.0
 #define COUNT_MARGIN 16.0
 
-/// Chunk @p chunk of row @p row's label: four symbol codes, 0 printing nothing. Plants are never lost, nor coarser than asked.
-ivec4 CountLabel(int row, int chunk)
+/// The triangles of all sources.
+uint SumTriangles()
 {
-	switch(row * COUNT_LABEL_CHUNKS + chunk)
+	uint triangles = 0u;
+	for(int source = 0; source < GPU_COUNT_SOURCES; ++source)
 	{
-	// "Clusters"
-	case 0: return ivec4(_C_, _l_, _u_, _s_);
-	case 1: return ivec4(_t_, _e_, _r_, _s_);
-	// "Triangles"
-	case 4: return ivec4(_T_, _r_, _i_, _a_);
-	case 5: return ivec4(_n_, _g_, _l_, _e_);
-	case 6: return ivec4(_s_, 0, 0, 0);
-	// "Lost Triangles"
-	case 8: return ivec4(_L_, _o_, _s_, _t_);
-	case 9: return ivec4(_SPC_, _T_, _r_, _i_);
-	case 10: return ivec4(_a_, _n_, _g_, _l_);
-	case 11: return ivec4(_e_, _s_, 0, 0);
-	// "Error Raised"
-	case 12: return ivec4(_E_, _r_, _r_, _o_);
-	case 13: return ivec4(_r_, _SPC_, _R_, _a_);
-	case 14: return ivec4(_i_, _s_, _e_, _d_);
-	// "Shadow Clusters"
-	case 16: return ivec4(_S_, _h_, _a_, _d_);
-	case 17: return ivec4(_o_, _w_, _SPC_, _C_);
-	case 18: return ivec4(_l_, _u_, _s_, _t_);
-	case 19: return ivec4(_e_, _r_, _s_, 0);
-	// "Shadow Triangles"
-	case 20: return ivec4(_S_, _h_, _a_, _d_);
-	case 21: return ivec4(_o_, _w_, _SPC_, _T_);
-	case 22: return ivec4(_r_, _i_, _a_, _n_);
-	case 23: return ivec4(_g_, _l_, _e_, _s_);
-	// "Shadow Lost"
-	case 24: return ivec4(_S_, _h_, _a_, _d_);
-	case 25: return ivec4(_o_, _w_, _SPC_, _L_);
-	case 26: return ivec4(_o_, _s_, _t_, 0);
-	// "Shadow Error"
-	case 28: return ivec4(_S_, _h_, _a_, _d_);
-	case 29: return ivec4(_o_, _w_, _SPC_, _E_);
-	case 30: return ivec4(_r_, _r_, _o_, _r_);
-	// "Plants"
-	case 32: return ivec4(_P_, _l_, _a_, _n_);
-	case 33: return ivec4(_t_, _s_, 0, 0);
-	// "Plant Triangles"
-	case 36: return ivec4(_P_, _l_, _a_, _n_);
-	case 37: return ivec4(_t_, _SPC_, _T_, _r_);
-	case 38: return ivec4(_i_, _a_, _n_, _g_);
-	case 39: return ivec4(_l_, _e_, _s_, 0);
-	// "Total Triangles"
-	case 48: return ivec4(_T_, _o_, _t_, _a_);
-	case 49: return ivec4(_l_, _SPC_, _T_, _r_);
-	case 50: return ivec4(_i_, _a_, _n_, _g_);
-	case 51: return ivec4(_l_, _e_, _s_, 0);
-	default: return ivec4(0, 0, 0, 0);
+		triangles += b_print_counts[source * GPU_COUNT_WORDS + GPU_COUNT_TRIANGLES];
 	}
-}
-
-/// A row's value, what follows it, and a second value after that.
-struct CountRow
-{
-	bool is_shown;
-	uint value;
-	ivec4 suffix;
-	uint second;
-	vec3 color;
-};
-
-uint JoinHalves(vec2 halves)
-{
-	return uint(halves.x) + uint(halves.y) * 65536u;
-}
-
-CountRow GetCountRow(int index)
-{
-	CountRow row;
-	row.suffix = ivec4(0, 0, 0, 0);
-	row.second = 0u;
-	row.color = vec3_splat(1.0);
-	if(index == COUNT_ROW_TOTAL)
-	{
-		uint device_triangles = JoinHalves(u_print_counts[GPU_COUNT_SOURCES].xy);
-		row.is_shown = device_triangles > 0u;
-		row.value = device_triangles;
-		for(int added = 0; added < GPU_COUNT_SOURCES; ++added)
-		{
-			row.value += b_print_counts[added * GPU_COUNT_WORDS + GPU_COUNT_TRIANGLES];
-		}
-		return row;
-	}
-	int source = index / GPU_COUNT_WORDS;
-	int kind = index % GPU_COUNT_WORDS;
-	uint tested = JoinHalves(u_print_counts[source].xy);
-	bool is_drawn = u_print_counts[source].z > 0.5;
-	row.is_shown = is_drawn;
-	row.value = b_print_counts[index];
-	if(kind == GPU_COUNT_DRAWN && tested > 0u)
-	{
-		row.suffix = ivec4(_SPC_, _SLASH_, _SPC_, 0);
-		row.second = tested;
-	}
-	if(kind == GPU_COUNT_LOST)
-	{
-		row.is_shown = is_drawn && row.value > 0u;
-		row.color = vec3(1.0, 0.25, 0.25);
-	}
-	if(kind == GPU_COUNT_ERROR)
-	{
-		// With two decimals, as in "1.25x".
-		uint hundredths = uint(uintBitsToFloat(row.value) * 100.0 + 0.5);
-		row.is_shown = is_drawn && hundredths > 100u;
-		row.value = hundredths / 100u;
-		row.suffix = ivec4(_DOT_, _0_ + int((hundredths / 10u) % 10u), _0_ + int(hundredths % 10u), _x_);
-		row.color = vec3(1.0, 1.0, 0.0);
-	}
-	return row;
+	return triangles;
 }
 
 NUM_THREADS(1, 1, 1)
 void main()
 {
-	ShaderPrintContext text = ShaderPrintBegin(vec2(COUNT_MARGIN / u_shader_print.x, 0.0));
-	LOOP
-	for(int index = 0; index <= COUNT_ROW_TOTAL; ++index)
+	int kind = int(u_print_row[0].y);
+	uint known = uint(u_print_row[1].x) + uint(u_print_row[1].y) * 65536u;
+	uint value;
+	ivec4 suffix = ivec4(0, 0, 0, 0);
+	vec3 color = vec3_splat(1.0);
+	bool is_shown = true;
+	if(kind == GPU_COUNT_WORDS)
 	{
-		CountRow row = GetCountRow(index);
-		if(row.is_shown)
-		{
-			text.color = row.color;
-			// No LOOP: fxc unrolls this one around the label's switch.
-			for(int chunk = 0; chunk < COUNT_LABEL_CHUNKS; ++chunk)
-			{
-				text = ShaderPrintSymbols(text, CountLabel(index, chunk));
-			}
-			text.position.x = text.start.x + COUNT_VALUE_COLUMN * SHADER_PRINT_ADVANCE_X;
-			text = ShaderPrintDigits(text, row.value);
-			text = ShaderPrintSymbols(text, row.suffix);
-			if(row.second > 0u)
-			{
-				text = ShaderPrintDigits(text, row.second);
-			}
-			text = ShaderPrintNewline(text);
-		}
+		value = known + SumTriangles();
 	}
-	ShaderPrintEnd(text);
+	else
+	{
+		value = b_print_counts[int(u_print_row[0].x) * GPU_COUNT_WORDS + kind];
+	}
+	bool has_second = kind == GPU_COUNT_DRAWN && known > 0u;
+	if(has_second)
+	{
+		suffix = ivec4(_SPC_, _SLASH_, _SPC_, 0);
+	}
+	if(kind == GPU_COUNT_LOST)
+	{
+		is_shown = value > 0u;
+		color = vec3(1.0, 0.25, 0.25);
+	}
+	if(kind == GPU_COUNT_ERROR)
+	{
+		// With two decimals, as in "1.25x".
+		uint hundredths = uint(uintBitsToFloat(value) * 100.0 + 0.5);
+		is_shown = hundredths > 100u;
+		value = hundredths / 100u;
+		suffix = ivec4(_DOT_, _0_ + int((hundredths / 10u) % 10u), _0_ + int(hundredths % 10u), _x_);
+		color = vec3(1.0, 1.0, 0.0);
+	}
+
+	ShaderPrintContext text = ShaderPrintBegin(vec2(COUNT_MARGIN / u_shader_print.x, 0.0));
+	if(is_shown)
+	{
+		text.color = color;
+		text = ShaderPrintSymbols(text, ivec4(u_print_label[0]));
+		text = ShaderPrintSymbols(text, ivec4(u_print_label[1]));
+		text = ShaderPrintSymbols(text, ivec4(u_print_label[2]));
+		text = ShaderPrintSymbols(text, ivec4(u_print_label[3]));
+		text.position.x = text.start.x + COUNT_VALUE_COLUMN * SHADER_PRINT_ADVANCE_X;
+		text = ShaderPrintDigits(text, value);
+		text = ShaderPrintSymbols(text, suffix);
+		if(has_second)
+		{
+			text = ShaderPrintDigits(text, known);
+		}
+		text = ShaderPrintNewline(text);
+	}
+	if(u_print_row[0].z > 0.5)
+	{
+		ShaderPrintEnd(text);
+	}
+	else
+	{
+		ShaderPrintEndLine(text);
+	}
 }
