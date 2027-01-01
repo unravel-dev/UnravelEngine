@@ -899,8 +899,8 @@ void test_kept_positions_are_near()
                 const cluster_triangle corners = words.get_triangle(triangle);
                 side = std::max(side, math::distance(words.get_position(corners[0]), words.get_position(corners[1])));
             }
-            const float small = std::max({math::length(cluster.bounds.get_half_sizes()) * 2.0f / 1000.0f, side * 0.05f, error * 0.1f});
-            coarse += cluster.position_step > small ? 1u : 0u;
+            const float most_step = std::max({math::length(cluster.bounds.get_half_sizes()) * 2.0f / 1000.0f, side * 0.05f, error * 0.1f});
+            coarse += cluster.position_step > most_step ? 1u : 0u;
             triangles += cluster.get_triangle_count();
             for(uint32_t vertex = 0; vertex < cluster.get_vertex_count(); ++vertex)
             {
