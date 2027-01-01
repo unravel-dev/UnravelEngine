@@ -16,6 +16,7 @@
 #include <array>
 #include <cctype>
 #include <fstream>
+#include <iterator>
 #include <set>
 
 namespace unravel::asset_compiler

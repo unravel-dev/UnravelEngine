@@ -3,7 +3,7 @@
 #include "importers/mesh_importer.h"
 
 #include <engine/animation/animation.h>
-#include <uuid/uuid.h>
+#include <hpp/uuid.hpp>
 
 #include <string>
 #include <vector>

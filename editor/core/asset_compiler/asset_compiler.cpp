@@ -66,6 +66,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <stdexcept>
 #include <fstream>
 #include <dotnetpp/dotnetpp.h>
