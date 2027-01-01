@@ -19,8 +19,8 @@
  *   - the GPU layout uploads only changed cells, keeps a cell in its slot while it fits, moves one that outgrows it
  *     and never lets two slots overlap;
  *   - a GPU cull's two passes keep their counters, records and arguments apart; the occlusion test reads a farthest
- *     depth no nearer than any pixel a plant's screen rectangle holds, at the finest mip where it spans two texels,
- *     on odd-sized pyramids, as the shader's own lines do;
+ *     depth no nearer than any pixel a plant's screen rectangle holds, at the finest mip where it spans no more
+ *     texels than it reads, on odd-sized pyramids, as the shader's own lines do;
  *   - a plant's level follows the models' screen size steps, two levels dither with complementary parameters inside the
  *     fade band, a plant fades out just above the Cull Screen Size and is gone below it;
  *   - a view selects the plants in its frustum and large enough on screen, each record naming its plant;
@@ -1955,6 +1955,9 @@ auto make_farthest_pyramid(const depth_mip& base) -> std::vector<depth_mip>
     return pyramid;
 }
 
+/// The most texels it reads each way (occlusion.sh OCCLUSION_TEXELS).
+constexpr int occlusion_texels = 8;
+
 /// The farthest depth is_occluded (occlusion.sh) reads for what projects to the
 /// normalized device rectangle @p low to @p high (y up), line by line as the shader does; @p mip_used receives the mip
 /// it reads. 2, past any depth, for what lies wholly off the screen, which the shader never hides.
@@ -1968,7 +1971,7 @@ auto read_occlusion_rectangle(const std::vector<depth_mip>& pyramid, math::vec2 
     const math::vec2 texel_low = math::clamp(math::vec2(low.x * 0.5f + 0.5f, 0.5f - high.y * 0.5f) * size, math::vec2(0.0f), size);
     const math::vec2 texel_high = math::clamp(math::vec2(high.x * 0.5f + 0.5f, 0.5f - low.y * 0.5f) * size, math::vec2(0.0f), size);
     const math::vec2 extent = texel_high - texel_low;
-    const float largest = std::max(std::max(extent.x, extent.y), 1.0f);
+    const float largest = std::max(std::max(extent.x, extent.y) / float(occlusion_texels - 1), 1.0f);
     int mip = int(std::ceil(std::log2(largest)));
     mip += largest > float(1 << mip) ? 1 : 0;
     mip = std::clamp(mip, 0, int(pyramid.size()) - 1);
@@ -1979,7 +1982,15 @@ auto read_occlusion_rectangle(const std::vector<depth_mip>& pyramid, math::vec2 
     const int last_x = std::min(int(texel_high.x * to_mip), level.width - 1);
     const int last_y = std::min(int(texel_high.y * to_mip), level.height - 1);
     mip_used = mip;
-    return std::min(std::min(level.at(first_x, first_y), level.at(last_x, first_y)), std::min(level.at(first_x, last_y), level.at(last_x, last_y)));
+    float farthest = 1.0f;
+    for(int y = first_y; y <= last_y; ++y)
+    {
+        for(int x = first_x; x <= last_x; ++x)
+        {
+            farthest = std::min(farthest, level.at(x, y));
+        }
+    }
+    return farthest;
 }
 
 void test_occlusion_pyramid_coverage()
@@ -2003,7 +2014,8 @@ void test_occlusion_pyramid_coverage()
         return math::vec2((float(x) + 0.5f) / float(base.width) * 2.0f - 1.0f, 1.0f - (float(y) + 0.5f) / float(base.height) * 2.0f);
     };
     bool is_conservative = true;
-    bool spans_two_texels = true;
+    bool is_finest = true;
+    int coarsest_read = 0;
     std::uniform_real_distribution<float> corner(-1.3f, 1.1f);
     std::uniform_real_distribution<float> extent(0.0f, 1.6f);
     for(int sample = 0; sample < 20000; ++sample)
@@ -2032,10 +2044,12 @@ void test_occlusion_pyramid_coverage()
         // The rectangle's size on the screen in texels of mip 0: a mip coarser than needed reads farther depths.
         const float width = (std::min(high.x, 1.0f) - std::max(low.x, -1.0f)) * 0.5f * float(pyramid.front().width);
         const float height = (std::min(high.y, 1.0f) - std::max(low.y, -1.0f)) * 0.5f * float(pyramid.front().height);
-        spans_two_texels = spans_two_texels && (mip == 0 || float(1 << (mip - 1)) < std::max(width, height) * 1.0001f);
+        const float finer_span = 0.5f * float((occlusion_texels - 1) << mip);
+        is_finest = is_finest && (mip == 0 || finer_span < std::max(width, height) * 1.0001f);
+        coarsest_read = std::max(coarsest_read, mip);
     }
     check(is_conservative, "a rectangle reads a depth no nearer than any pixel whose centre it holds, at odd mip sizes too");
-    check(spans_two_texels, "a rectangle is read at the finest mip where it spans two texels each way");
+    check(is_finest && coarsest_read > 1, "a rectangle is read at the finest mip where it spans no more texels than are read");
     // A plant inside one pixel is read at mip 0, the texel over it: row 7 from the top is above the middle.
     int mip = -1;
     const auto centre = pixel_centre(10, 7);
@@ -2049,14 +2063,18 @@ void test_occlusion_pyramid_coverage()
         "if(any(greaterThanEqual(low, vec2_splat(1.0))) || any(lessThanEqual(high, vec2_splat(-1.0))))",
         "vec2 texel_low = clamp(vec2(low.x * 0.5 + 0.5, 0.5 - high.y * 0.5) * size, vec2_splat(0.0), size);",
         "vec2 texel_high = clamp(vec2(high.x * 0.5 + 0.5, 0.5 - low.y * 0.5) * size, vec2_splat(0.0), size);",
-        "float largest = max(max(extent.x, extent.y), 1.0);",
+        "#define OCCLUSION_TEXELS 8\n",
+        "float largest = max(max(extent.x, extent.y) / float(OCCLUSION_TEXELS - 1), 1.0);",
         "int mip = int(ceil(log2(largest)));",
         "mip += largest > float(1 << mip) ? 1 : 0;",
         "ivec2 last_texel = last_pyramid_texel(size, mip);",
         "return max(ivec2(_size) >> _mip, ivec2(1, 1)) - ivec2(1, 1);",
         "ivec2 first = min(ivec2(texel_low * to_mip), last_texel);",
         "ivec2 last = min(ivec2(texel_high * to_mip), last_texel);",
-        "return isDepthNearer(farthest_depth_under(s_occlusion_pyramid, first, last, mip), nearest);",
+        "return is_behind_texels(s_occlusion_pyramid, first, last, mip, nearest);",
+        "while(is_behind && at.y <= _last.y)",
+        "is_behind = isDepthNearer(texelFetch(_pyramid, at, _mip).x, _depth);",
+        "at = at.x < _last.x ? ivec2(at.x + 1, at.y) : ivec2(_first.x, at.y + 1);",
     };
     for(const char* line : lines)
     {

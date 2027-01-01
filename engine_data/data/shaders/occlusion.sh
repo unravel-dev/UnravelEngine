@@ -16,11 +16,15 @@ SAMPLER2D(s_occlusion_pyramid, 7);
 /// its mips (0 for none: nothing is hidden).
 uniform vec4 u_occlusion[7];
 
+/// The most texels of the pyramid read each way. What shows is mostly settled by the first ones, so many cost little, and the
+/// finer they are the less of what lies around a thing keeps it from being hidden.
+#define OCCLUSION_TEXELS 8
+
 /// Whether the sphere at @p _center of @p _radius lies behind the pyramid wherever it shows: the nearest depth the sphere may
 /// have is farther than the farthest depth of the pyramid's texels under a rectangle that holds it on the screen, read at the
-/// mip where that rectangle spans at most two texels each way. A pixel whose centre lies in the rectangle has its texel among
-/// those, with a quarter of a texel to spare, which the projection's rounding stays within. A sphere reaching behind the eye, or wholly
-/// off the screen, is not hidden: the pyramid knows nothing of it.
+/// finest mip where that rectangle spans at most OCCLUSION_TEXELS of them each way. A pixel whose centre lies in the rectangle
+/// has its texel among those, with a quarter of a texel to spare, which the projection's rounding stays within. A sphere reaching
+/// behind the eye, or wholly off the screen, is not hidden: the pyramid knows nothing of it.
 bool is_occluded(vec3 _center, float _radius)
 {
 	// Without a pyramid the rows are 0, and so is every w.
@@ -48,7 +52,8 @@ bool is_occluded(vec3 _center, float _radius)
 	vec2 texel_low = clamp(vec2(low.x * 0.5 + 0.5, 0.5 - high.y * 0.5) * size, vec2_splat(0.0), size);
 	vec2 texel_high = clamp(vec2(high.x * 0.5 + 0.5, 0.5 - low.y * 0.5) * size, vec2_splat(0.0), size);
 	vec2 extent = texel_high - texel_low;
-	float largest = max(max(extent.x, extent.y), 1.0);
+	// A rectangle one texel shorter than that can touch all of them.
+	float largest = max(max(extent.x, extent.y) / float(OCCLUSION_TEXELS - 1), 1.0);
 	int mip = int(ceil(log2(largest)));
 	// log2 can round down just past a power of two.
 	mip += largest > float(1 << mip) ? 1 : 0;
@@ -57,7 +62,7 @@ bool is_occluded(vec3 _center, float _radius)
 	float to_mip = 1.0 / float(1 << mip);
 	ivec2 first = min(ivec2(texel_low * to_mip), last_texel);
 	ivec2 last = min(ivec2(texel_high * to_mip), last_texel);
-	return isDepthNearer(farthest_depth_under(s_occlusion_pyramid, first, last, mip), nearest);
+	return is_behind_texels(s_occlusion_pyramid, first, last, mip, nearest);
 }
 
 #endif // OCCLUSION_SH_HEADER_GUARD

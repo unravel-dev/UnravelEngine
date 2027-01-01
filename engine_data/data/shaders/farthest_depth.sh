@@ -19,4 +19,18 @@ float farthest_depth_under(sampler2D _pyramid, ivec2 _first, ivec2 _last, int _m
 	                    fartherDepth(texelFetch(_pyramid, ivec2(_first.x, _last.y), _mip).x, texelFetch(_pyramid, _last, _mip).x));
 }
 
+/// Whether @p _depth is farther than all of the texels @p _first to @p _last of mip @p _mip.
+bool is_behind_texels(sampler2D _pyramid, ivec2 _first, ivec2 _last, int _mip, float _depth)
+{
+	ivec2 at = _first;
+	bool is_behind = true;
+	LOOP
+	while(is_behind && at.y <= _last.y)
+	{
+		is_behind = isDepthNearer(texelFetch(_pyramid, at, _mip).x, _depth);
+		at = at.x < _last.x ? ivec2(at.x + 1, at.y) : ivec2(_first.x, at.y + 1);
+	}
+	return is_behind;
+}
+
 #endif // FARTHEST_DEPTH_SH_HEADER_GUARD

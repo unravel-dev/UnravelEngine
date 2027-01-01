@@ -17,7 +17,9 @@ the G-buffer's phases, or adding something else that is culled this way.
 - The pyramid holds the farthest depth, from half the G-buffer's size down, 3 texels along an odd dimension
   (`hiz_pass::get_farthest_desc`, `cs_hiz_downsample.eshader`). The screen traces march another one, of the nearest
   depth. The GI fog volume reads the farthest one for its hidden cells. A reader takes every texel
-  its rectangle touches (`farthest_depth.sh`).
+  its rectangle touches (`farthest_depth.sh`), at a mip where those are few.
+- The test reads up to `OCCLUSION_TEXELS` texels each way and stops at the first that shows the thing. Fewer, coarser ones take in
+  more of what lies around it, and it stays drawn.
 - A view culled for another camera tests that camera's own pyramid and has no second pass: its depth is not that camera's.
   `culling_view::max_depth_age` says how old it may be; a frozen view keeps one (`pipeline::hold_culling_depth`).
 - After a camera cut nothing is tested: the old depth would hide things at random, more than the second pass has room for.
