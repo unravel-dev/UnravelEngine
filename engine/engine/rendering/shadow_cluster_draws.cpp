@@ -13,11 +13,20 @@ namespace
 /// The transient texture every map's pyramid is built in, one after another.
 constexpr const char* SHADOW_PYRAMID_TEXTURE = "SHADOW_OCCLUSION_PYRAMID";
 
+/// Whether the rasterizer takes longer for the small triangles of the map of @p list than drawing them without it does, which writes
+/// and reads a word for each texel however few they are.
+auto pays_to_fill(const cluster_draw_list& list) -> bool
+{
+    constexpr float LEAST_LISTED_TRIANGLES_PER_TEXEL = 2.0f;
+    const math::vec2& size = list.get_view().raster.size;
+    return float(list.get_fillable_triangle_count()) >= LEAST_LISTED_TRIANGLES_PER_TEXEL * size.x * size.y;
+}
+
 } // namespace
 
 shadow_cluster_draws::shadow_cluster_draws(rtti::context& ctx)
 {
-    writer_.init(ctx);
+    writer_.init(ctx, true);
 }
 
 void shadow_cluster_draws::begin_run(const shadow_cluster_run& run)
@@ -67,7 +76,8 @@ auto shadow_cluster_draws::build_pyramid(const hiz_pass::depth_source& map,
 auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
                                     const cluster_view& seen,
                                     const shadow_batch_collector& casters,
-                                    const shadow_map_occlusion* occlusion) -> const cluster_draw_buffers*
+                                    const shadow_map_occlusion* occlusion,
+                                    bool may_fill) -> const cluster_draw_buffers*
 {
     APP_SCOPE_PERF("Rendering/Shadow Clusters");
     list_.fill(seen,
@@ -76,7 +86,8 @@ auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
                {
                    for(auto* batch : casters.get_prepared_batches())
                    {
-                       list_.add_batch(*run_.store, *batch, batch->key.cull);
+                       // A caster with a program of its own may clip its triangles.
+                       list_.add_batch(*run_.store, *batch, batch->key.cull, !batch->key.uses_graph_mask());
                    }
                });
     stats_.submeshes += uint32_t(list_.get_draws().size());
@@ -91,10 +102,11 @@ auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
         last = build_pyramid(occlusion->map, occlusion->last, occlusion->last_depth);
     }
     const bool hides = last.texture != nullptr;
+    const bool fills = may_fill && pays_to_fill(list_);
     // The maps draw one after another, so all of them share the buffers of the first phase, which the G-buffer writes later, and
     // the one pyramid.
     const auto& buffers =
-        writer_.dispatch(view, list_, *run_.store, 0, {.pyramid = hides ? &last : nullptr, .has_second_pass = hides});
+        writer_.dispatch(view, list_, *run_.store, 0, {.pyramid = hides ? &last : nullptr, .has_second_pass = hides}, fills);
     if(hides)
     {
         const auto drawn = build_pyramid(occlusion->map, {seen.raster.view_proj, seen.origin}, occlusion->drawn_depth);

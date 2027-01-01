@@ -611,6 +611,9 @@ private:
     /// Keeps the keys the views of @p render_views rendered under, which their content is reused by.
     void keep_view_keys(uint8_t render_views, const uint64_t keys[ShadowMapRenderTargets::Count]);
 
+    /// Whether the light's maps hold the depth of clip space and nothing else.
+    auto holds_clip_depth() const -> bool;
+
     /// Whether the light's map is split between its faces by a stencil mask.
     auto uses_stencil_mask() const -> bool;
 

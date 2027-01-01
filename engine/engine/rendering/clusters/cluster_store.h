@@ -83,8 +83,7 @@ public:
     auto get_opening_meshes() const -> uint32_t;
 
     /// The buffers for phase @p phase of a run, which what another run wrote is still in. Valid until the next update().
-    /// @param with_triangles The run uses cluster_draw_buffers::triangles.
-    auto get_draw_buffers(size_t phase, bool with_triangles) -> cluster_draw_buffers&;
+    auto get_draw_buffers(size_t phase) -> cluster_draw_buffers&;
 
     /// Binds @p array of the pool at @p stage for a compute shader to read.
     void bind(cluster_array array, uint8_t stage) const;

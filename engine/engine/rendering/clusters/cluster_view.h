@@ -64,9 +64,8 @@ struct cluster_raster
     /// The one of this device.
     static auto make(const math::mat4& view_proj, const math::vec2& size) -> cluster_raster;
 
-    /// The rows of the matrix that takes positions of a mesh, which @p world puts among the offsets, to clip space: those that
-    /// give x, y and w.
-    auto get_clip_rows(const math::mat4& world) const -> std::array<math::vec4, 3>;
+    /// The rows of the matrix that takes positions of a mesh, which @p world puts among the offsets, to clip space.
+    auto get_clip_rows(const math::mat4& world) const -> std::array<math::vec4, 4>;
 };
 
 /**
@@ -96,7 +95,7 @@ private:
     math::vec2 size_{0.0f};
     float slack_ = 0.0f;
     float culled_winding_ = 0.0f;
-    /// cluster_raster::get_clip_rows.
+    /// Of cluster_raster::get_clip_rows.
     math::vec4 row_x_{0.0f};
     math::vec4 row_y_{0.0f};
     math::vec4 row_w_{0.0f};

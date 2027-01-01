@@ -46,6 +46,12 @@ the buffers.
   shaders and the rasterizer's own grid (`gfx::device_caps::max_corner_move`). A looser part costs triangles; a missing one makes holes.
 - The test takes the projection the draws use, jitter included. A view that draws with another matrix than its
   `cluster_view::raster` loses triangles at random.
+- A shadow map that holds nothing but the depth of clip space (`shadowmap_generator::holds_clip_depth`) and lists many triangles has
+  the small ones drawn by the same shader (`cluster_fill.sh`), as the rasterizer spends as much on one as on a large one: into a word
+  a texel, which a quad puts into the map (`cluster_draw_writer::submit_filled`), again after the second pass. They use the rounded
+  positions and cover exactly what those cover: with the slack of the test, edges grow and surfaces shadow themselves. With few casters
+  the words of the whole map cost more than they save (`pays_to_fill`). Casters whose own program may clip them stay with the
+  rasterizer (`cluster_instance::may_fill`).
 
 ## The file
 

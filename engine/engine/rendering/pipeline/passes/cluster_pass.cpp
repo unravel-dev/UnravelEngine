@@ -218,7 +218,7 @@ void cluster_pass::draw_debug_batch(bgfx::ViewId view, const phase_draws& phase,
 {
     const auto count = uint32_t(batch.instances.size());
     const uint32_t first_draw = pass_draw + batch.first_draw;
-    if(count == 0 || !bgfx::isValid(phase.buffers->triangles))
+    if(count == 0 || !bgfx::isValid(phase.buffers->triangles.handle))
     {
         return;
     }
@@ -240,7 +240,7 @@ void cluster_pass::draw_debug_batch(bgfx::ViewId view, const phase_draws& phase,
     }
     bgfx::setInstanceDataBuffer(&instances);
     bgfx::setBuffer(cluster_debug_counters_stage, phase.buffers->counters, bgfx::Access::Read);
-    bgfx::setBuffer(cluster_debug_triangles_stage, phase.buffers->triangles, bgfx::Access::Read);
+    bgfx::setBuffer(cluster_debug_triangles_stage, phase.buffers->triangles.handle, bgfx::Access::Read);
     bgfx::setBuffer(cluster_debug_drawn_stage, phase.buffers->drawn, bgfx::Access::Read);
     store_->bind(cluster_array::clusters, cluster_debug_records_stage);
     gfx::set_uniform(programs_.u_cluster_debug, math::vec4(float(shows), 0.0f, 0.0f, 0.0f));

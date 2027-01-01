@@ -35,6 +35,12 @@ auto make_counted_uint_buffer(uint32_t words) -> bgfx::DynamicIndexBufferHandle
 
 } // namespace
 
+void occasional_buffer::release()
+{
+    gpu_resource::destroy_handle(handle);
+    capacity = 0;
+}
+
 cluster_draw_buffers::~cluster_draw_buffers()
 {
     gpu_resource::destroy_handle(counters);
@@ -42,15 +48,10 @@ cluster_draw_buffers::~cluster_draw_buffers()
     gpu_resource::destroy_handle(listed);
     gpu_resource::destroy_handle(hidden);
     gpu_resource::destroy_handle(indices);
-    gpu_resource::destroy_handle(triangles);
+    triangles.release();
+    filled.release();
     gpu_resource::destroy_handle(args);
     gpu_resource::destroy_handle(dispatch_args);
-}
-
-void cluster_draw_buffers::release_triangles()
-{
-    gpu_resource::destroy_handle(triangles);
-    debug_triangle_capacity = 0;
 }
 
 auto cluster_draw_buffers::get_room(const cluster_view& view) -> cluster_room
@@ -63,11 +64,30 @@ auto cluster_draw_buffers::get_room(const cluster_view& view) -> cluster_room
     return {triangles / cluster_least_shown, triangles};
 }
 
-void cluster_draw_buffers::reserve(const cluster_draw_list& list, const occlusion_input& occlusion, bool with_triangles)
+void cluster_draw_buffers::reserve_triangles()
+{
+    triangles.last_used_frame = last_used_frame;
+    gpu_resource::reserve_buffer(triangles.handle,
+                                 triangles.capacity,
+                                 {triangle_capacity, cluster_least_triangles, triangle_capacity},
+                                 &make_counted_uint_buffer);
+}
+
+auto cluster_draw_buffers::reserve_filled(const cluster_raster& raster) -> uint32_t
+{
+    const auto pixels = uint32_t(raster.size.x) * uint32_t(raster.size.y);
+    is_filled = true;
+    filled.last_used_frame = last_used_frame;
+    gpu_resource::reserve_buffer(filled.handle, filled.capacity, {pixels, pixels, pixels}, &make_counted_uint_buffer);
+    return pixels;
+}
+
+void cluster_draw_buffers::reserve(const cluster_draw_list& list, const occlusion_input& occlusion)
 {
     using gpu_resource::reserve_buffer;
     draw_count = uint32_t(list.get_draws().size());
     has_second_pass = occlusion.pyramid != nullptr && occlusion.has_second_pass;
+    is_filled = false;
     const cluster_room& room = list.get_room();
     // Where all it lists has room it needs no more than that; else it may pick any clusters.
     const bool may_pick_again = list.get_most_coarsening() > 1.0f;
@@ -112,13 +132,6 @@ void cluster_draw_buffers::reserve(const cluster_draw_list& list, const occlusio
                    {
                        return make_counted_uint_buffer(count * 3);
                    });
-    if(with_triangles)
-    {
-        reserve_buffer(triangles,
-                       debug_triangle_capacity,
-                       {triangle_capacity, cluster_least_triangles, triangle_capacity},
-                       &make_counted_uint_buffer);
-    }
     if(!bgfx::isValid(dispatch_args))
     {
         dispatch_args = bgfx::createIndirectBuffer(cluster_dispatches);

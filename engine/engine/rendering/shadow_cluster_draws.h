@@ -94,12 +94,25 @@ public:
      * @brief Dispatches in view @p view what draws the prepared batches of @p casters into the map that @p seen is of. Each
      *        batch gets its first draw.
      * @param occlusion Leaves out what is hidden; null for none.
+     * @param may_fill The map holds the depth of clip space and nothing else: with many casters its small triangles are drawn without
+     *        the rasterizer then, and submit_filled() puts them into the map.
      * @return What the draws read, for this view alone; null when the map sees none.
      */
     auto dispatch(bgfx::ViewId view,
                   const cluster_view& seen,
                   const shadow_batch_collector& casters,
-                  const shadow_map_occlusion* occlusion) -> const cluster_draw_buffers*;
+                  const shadow_map_occlusion* occlusion,
+                  bool may_fill) -> const cluster_draw_buffers*;
+
+    /// cluster_draw_writer::submit_filled.
+    void submit_filled(bgfx::ViewId view,
+                       bgfx::ViewId revealed_view,
+                       uint64_t state,
+                       uint32_t stencil,
+                       const cluster_draw_buffers& buffers) const
+    {
+        writer_.submit_filled(view, revealed_view, state, stencil, buffers);
+    }
 
     /// How many clusters the last dispatch() listed for the graphics card to pick from.
     auto get_listed_clusters() const -> uint32_t

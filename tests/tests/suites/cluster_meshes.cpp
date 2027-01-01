@@ -582,7 +582,7 @@ void test_a_view_lists_what_it_may_draw()
                   for(uint32_t i = 0; i < 3; ++i)
                   {
                       const math::mat4 world = math::translate(math::mat4(1.0f), origin + math::vec3(0.0f, 0.0f, -20.0f * float(i)));
-                      list.add(stored, 0, world, 7 + i, cull_type::none);
+                      list.add(stored, 0, world, 7 + i, cull_type::none, i == 1);
                   }
               });
     require(list.get_draws().size() == 3, "every draw is listed");
@@ -612,6 +612,7 @@ void test_a_view_lists_what_it_may_draw()
     check_eq(list.get_cluster_count(), cluster_count, "the list counts the clusters of its ranges");
     check_eq(list.get_chunk_count(), chunk_count, "their chunks");
     check(list.get_triangle_count() == triangle_count, "and the most triangles a draw shows of them");
+    check(listed[1] > 0 && list.get_fillable_triangle_count() == listed[1], "those of draws that compute shaders may draw also by themselves");
     for(uint32_t i = 0; i < 3; ++i)
     {
         cluster_view moved = view;
@@ -621,9 +622,11 @@ void test_a_view_lists_what_it_may_draw()
         check_eq(instance.first_instance, 7 + i, "a draw keeps its place in the instance data");
         check(instance.world[2].w == -20.0f * float(i), "a draw stands where it is, seen from the origin");
         check(drawn > 0 && drawn <= listed[i], "a draw has room for what is drawn of it");
+        check_eq(instance.may_fill, i == 1 ? 1u : 0u, "a draw tells whether compute shaders may draw its triangles");
     }
     list.clear();
-    check(list.get_draws().empty() && list.get_ranges().empty() && list.get_cluster_count() == 0 && list.get_triangle_count() == 0,
+    check(list.get_draws().empty() && list.get_ranges().empty() && list.get_cluster_count() == 0 && list.get_triangle_count() == 0 &&
+              list.get_fillable_triangle_count() == 0,
           "a cleared list is empty");
 }
 
@@ -1311,6 +1314,7 @@ void test_shader_constants_match()
                             {"CLUSTER_COUNTER_PICKED_AGAIN", cluster_counter_picked_again},
                             {"CLUSTER_COUNTER_LISTED", cluster_counter_listed},
                             {"CLUSTER_COUNTER_LOST", cluster_counter_lost},
+                            {"CLUSTER_COUNTER_FILLED", cluster_counter_filled},
                             {"CLUSTER_COUNTER_DRAWS", cluster_counter_draws},
                             {"CLUSTER_NO_ROOM", UINT32_MAX},
                             {"CLUSTER_DISPATCH_PICKED", cluster_dispatch_picked},

@@ -150,9 +150,12 @@ void cluster_store::release_unused()
     }
     for(auto& buffers : draw_buffers_)
     {
-        if(bgfx::isValid(buffers->triangles) && is_unused(buffers->last_triangles_frame))
+        for(occasional_buffer* occasional : {&buffers->triangles, &buffers->filled})
         {
-            buffers->release_triangles();
+            if(bgfx::isValid(occasional->handle) && is_unused(occasional->last_used_frame))
+            {
+                occasional->release();
+            }
         }
     }
 }
@@ -186,7 +189,7 @@ void cluster_store::bind(cluster_array array, uint8_t stage) const
     pool_.bind(array, stage);
 }
 
-auto cluster_store::get_draw_buffers(size_t phase, bool with_triangles) -> cluster_draw_buffers&
+auto cluster_store::get_draw_buffers(size_t phase) -> cluster_draw_buffers&
 {
     while(draw_buffers_.size() <= phase)
     {
@@ -197,12 +200,7 @@ auto cluster_store::get_draw_buffers(size_t phase, bool with_triangles) -> clust
     {
         draw_buffers_[i]->last_used_frame = frame_;
     }
-    cluster_draw_buffers& buffers = *draw_buffers_[phase];
-    if(with_triangles)
-    {
-        buffers.last_triangles_frame = frame_;
-    }
-    return buffers;
+    return *draw_buffers_[phase];
 }
 
 auto cluster_store::add_mesh(const mesh& shape, const asset_handle<mesh>& handle) -> mesh_entry*

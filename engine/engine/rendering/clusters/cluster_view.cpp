@@ -45,10 +45,10 @@ auto cluster_raster::make(const math::mat4& view_proj, const math::vec2& size) -
     return {view_proj, size, gfx::get_device_caps().max_corner_move};
 }
 
-auto cluster_raster::get_clip_rows(const math::mat4& world) const -> std::array<math::vec4, 3>
+auto cluster_raster::get_clip_rows(const math::mat4& world) const -> std::array<math::vec4, 4>
 {
     const math::mat4 rows = math::transpose(view_proj * world);
-    return {rows[0], rows[1], rows[3]};
+    return {rows[0], rows[1], rows[2], rows[3]};
 }
 
 cluster_triangle_test::cluster_triangle_test(const cluster_raster& raster,
@@ -62,7 +62,7 @@ cluster_triangle_test::cluster_triangle_test(const cluster_raster& raster,
     const auto rows = raster.get_clip_rows(world);
     row_x_ = rows[0];
     row_y_ = rows[1];
-    row_w_ = rows[2];
+    row_w_ = rows[3];
     const math::vec3 farthest = cluster.get_farthest();
     const auto get_place_error = [&](const math::vec4& row)
     {

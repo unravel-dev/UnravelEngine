@@ -11,7 +11,8 @@
 BUFFER_RO(b_add_counters, uint, 0);
 BUFFER_RW(b_add_counts, uint, 1);
 
-/// x = the first of those counters, y = the first word of the source it adds to, z = 1 when all of GPU_COUNT_* are there.
+/// x = the first of those counters, y = the first word of the source it adds to, z = 1 when all of GPU_COUNT_* are there, and then
+/// w = a counter of more triangles, which no draw has.
 uniform vec4 u_add_counts;
 
 NUM_THREADS(1, 1, 1)
@@ -19,14 +20,15 @@ void main()
 {
 	uint counter = uint(u_add_counts.x);
 	uint word = uint(u_add_counts.y);
-	uint lost = 0u;
+	uint triangles = b_add_counters[counter + uint(GPU_COUNT_TRIANGLES)];
 	if(u_add_counts.z > 0.5)
 	{
-		lost = b_add_counters[counter + uint(GPU_COUNT_LOST)];
+		uint lost = b_add_counters[counter + uint(GPU_COUNT_LOST)];
+		triangles += b_add_counters[uint(u_add_counts.w)] - lost;
 		atomicAdd(b_add_counts[word + uint(GPU_COUNT_LOST)], lost);
 		// Positive floats keep their order as words.
 		atomicMax(b_add_counts[word + uint(GPU_COUNT_ERROR)], b_add_counters[counter + uint(GPU_COUNT_ERROR)]);
 	}
 	atomicAdd(b_add_counts[word + uint(GPU_COUNT_DRAWN)], b_add_counters[counter + uint(GPU_COUNT_DRAWN)]);
-	atomicAdd(b_add_counts[word + uint(GPU_COUNT_TRIANGLES)], b_add_counters[counter + uint(GPU_COUNT_TRIANGLES)] - lost);
+	atomicAdd(b_add_counts[word + uint(GPU_COUNT_TRIANGLES)], triangles);
 }

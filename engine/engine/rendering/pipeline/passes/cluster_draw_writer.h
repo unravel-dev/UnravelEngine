@@ -41,8 +41,9 @@ public:
     cluster_draw_writer(const cluster_draw_writer&) = delete;
     auto operator=(const cluster_draw_writer&) -> cluster_draw_writer& = delete;
 
-    /// Loads the programs, those that test occlusion where the device runs them (render_feature::cluster_occlusion).
-    void init(rtti::context& ctx);
+    /// Loads the programs, those that test occlusion where the device runs them (render_feature::cluster_occlusion), and those of
+    /// a dispatch() with fills for a writer that @p may_fill.
+    void init(rtti::context& ctx, bool may_fill = false);
     /// Whether it writes which cluster each triangle is of too (cluster_draw_buffers::triangles).
     void set_writes_triangles(bool writes_triangles);
     /// Whether the programs can run this frame.
@@ -63,12 +64,16 @@ public:
      * @param phase The buffers to write (cluster_store::get_draw_buffers): the draws of what was written into them before have
      *        to be in an earlier view.
      * @param occlusion Hides nothing unless can_test_occlusion().
+     * @param fills The small triangles of the draws that allow it (cluster_instance::may_fill) are not among the draws, once the
+     *        programs are there (cluster_draw_buffers::is_filled): submit_filled() puts them into the target. Only for a target that
+     *        holds the depth of clip space, standard, and nothing else.
      */
     auto dispatch(bgfx::ViewId view,
                   const cluster_draw_list& list,
                   cluster_store& store,
                   size_t phase,
-                  const occlusion_input& occlusion = {}) -> const cluster_draw_buffers&;
+                  const occlusion_input& occlusion = {},
+                  bool fills = false) -> const cluster_draw_buffers&;
 
     /**
      * @brief The second pass of the last dispatch(), which gave @p buffers with one for @p list: draws the clusters it put aside
@@ -92,6 +97,15 @@ public:
                        uint32_t first_draw,
                        uint32_t count);
 
+    /// Submits what puts the triangles that a dispatch drew itself into the target, if it drew any: a quad over the whole rectangle
+    /// of @p view, with the state and the stencil of the draws. @p revealed_view is that of submit(): what a second pass drew lies
+    /// among the first's, so it takes them all.
+    void submit_filled(bgfx::ViewId view,
+                       bgfx::ViewId revealed_view,
+                       uint64_t state,
+                       uint32_t stencil,
+                       const cluster_draw_buffers& buffers) const;
+
 private:
     struct cluster_programs : uniforms_cache
     {
@@ -107,6 +121,9 @@ private:
         std::unique_ptr<gpu_program> count;
         std::unique_ptr<gpu_program> picked;
         std::unique_ptr<gpu_program> triangles;
+        /// Null for a writer that may not fill.
+        std::unique_ptr<gpu_program> triangles_fill;
+        std::unique_ptr<gpu_program> filled;
         std::unique_ptr<gpu_program> room;
         std::unique_ptr<gpu_program> coarsen;
         /// cs_cluster_occlusion.eshader, null where the device cannot run it.
@@ -161,6 +178,8 @@ private:
         }
     };
 
+    /// Whether the programs that fill can run this frame.
+    auto can_fill() const -> bool;
     /// Tells a program what it works for: u_cluster_pass of clusters/clusters.sh.
     void set_pass(const pass_context& pass) const;
     /// Sets what every program that includes cluster_tests.sh reads.

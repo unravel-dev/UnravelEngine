@@ -1197,6 +1197,12 @@ auto shadowmap_generator::tests_occlusion(uint8_t view) const -> bool
     return keeps_depth && drawn_cascades_[view]->listed_clusters >= get_least_tested_clusters(current_shadow_map_size_);
 }
 
+auto shadowmap_generator::holds_clip_depth() const -> bool
+{
+    // Without perspective the linear depth is that of clip space.
+    return !has_color_maps() && (has_cascades() || !has_linear_depth());
+}
+
 auto shadowmap_generator::uses_stencil_mask() const -> bool
 {
     return settings_.type == light_type::point && settings_.is_stencil_packed;
@@ -2199,14 +2205,17 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
         return;
     }
     const cluster_draw_buffers* cluster_buffers = nullptr;
+    const bgfx::ViewId revealed_view = occlusion != nullptr ? occlusion->revealed : UINT16_MAX;
     if(clusters != nullptr)
     {
-        cluster_buffers = resources_->get_cluster_draws()->dispatch(view_id, *clusters, collector, occlusion);
+        cluster_buffers = resources_->get_cluster_draws()->dispatch(view_id, *clusters, collector, occlusion, holds_clip_depth());
         if(cluster_buffers == nullptr)
         {
             collector.clear();
             return;
         }
+        resources_->get_cluster_draws()->submit_filled(
+            view_id, revealed_view, render_state.state, render_state.stencil, *cluster_buffers);
     }
 
     const auto& programs = resources_->get_programs();
@@ -2287,7 +2296,7 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
         {
             set_caster_state(batch->key.cull, render_state);
             cluster_draw_writer::submit(view_id,
-                                        occlusion != nullptr ? occlusion->revealed : UINT16_MAX,
+                                        revealed_view,
                                         prog->native_handle(),
                                         *mesh_ptr,
                                         *cluster_buffers,

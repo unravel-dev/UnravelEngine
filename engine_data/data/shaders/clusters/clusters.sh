@@ -14,7 +14,7 @@
 #define CLUSTER_RECORD_ROWS 3
 #define CLUSTER_GROUP_ROWS 2
 #define CLUSTER_CHUNK_ROWS 3
-#define CLUSTER_INSTANCE_ROWS 8
+#define CLUSTER_INSTANCE_ROWS 9
 
 /// The words of a cluster picked, in the buffer of those drawn: the cluster, its draw, how many triangles of the draw lie before
 /// its own, and a bit for each of its triangles that is drawn, in CLUSTER_MASK_WORDS words.
@@ -68,9 +68,11 @@ uniform vec4 u_cluster_pass[2];
 #define CLUSTER_COUNTER_PICKED_AGAIN 39
 /// The chunks that a view may draw something of, 0 once those are picked that found room.
 #define CLUSTER_COUNTER_LISTED 40
+/// The triangles that cs_cluster_triangles.eshader drew itself: no draw has them.
+#define CLUSTER_COUNTER_FILLED 41
 /// A word a draw: its triangles, until cs_cluster_draw_args.eshader puts there where they start in the index buffer, counted in
 /// triangles, or CLUSTER_NO_ROOM. The draws of the first pass, then those of the second.
-#define CLUSTER_COUNTER_DRAWS 41
+#define CLUSTER_COUNTER_DRAWS 42
 #define CLUSTER_NO_ROOM 4294967295u
 
 /// The indirect dispatches: of a group for each cluster that a pass picked, of the cull of the second pass and for what that

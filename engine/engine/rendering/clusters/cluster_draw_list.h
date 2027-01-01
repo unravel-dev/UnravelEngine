@@ -28,10 +28,11 @@ struct cluster_instance
     /// The winding on the target that its state culls: 1 for triangles whose corners go counter-clockwise there, -1 for those
     /// whose corners go clockwise, 0 for none.
     float culled_winding = 0.0f;
-    uint32_t unused = 0;
+    /// Whether the compute shaders may draw its small triangles themselves (cluster_draw_writer::dispatch), 1 or 0.
+    uint32_t may_fill = 0;
     cluster_facing facing;
     /// cluster_raster::get_clip_rows.
-    std::array<math::vec4, 3> clip{};
+    std::array<math::vec4, 4> clip{};
 };
 constexpr uint32_t cluster_instance_rows = sizeof(cluster_instance) / sizeof(cluster_row);
 static_assert(sizeof(cluster_instance) == cluster_instance_rows * sizeof(cluster_row), "A draw takes whole rows.");
@@ -96,18 +97,20 @@ public:
      *        of it.
      * @param first_instance cluster_instance::first_instance.
      * @param cull The faces its state culls (get_drawn_cull).
+     * @param may_fill cluster_instance::may_fill: only for a draw whose depth is that of its triangles alone.
      */
     void add(const stored_clusters& mesh,
              uint32_t submesh,
              const math::mat4& world,
              uint32_t first_instance,
-             cull_type cull);
+             cull_type cull,
+             bool may_fill = false);
 
     /// Adds a draw for each instance of @p batch and tells the batch its first draw. A draw names its instance by its place in
     /// the batch, so that order is the one to submit them in. A batch whose mesh @p store does not hold, as one that was
     /// loaded again since its draws were taken, loses its instances: there is nothing to draw them from.
     template<typename Key>
-    void add_batch(const cluster_store& store, batch_group_t<Key>& batch, cull_type cull)
+    void add_batch(const cluster_store& store, batch_group_t<Key>& batch, cull_type cull, bool may_fill = false)
     {
         batch.first_draw = uint32_t(draws_.size());
         const stored_clusters* stored = store.find(batch.key.mesh_ptr.get());
@@ -119,7 +122,7 @@ public:
         uint32_t place = 0;
         for(const batch_instance& instance : batch.instances)
         {
-            add(*stored, batch.key.submesh_index, *instance.world_transform_ptr, place++, cull);
+            add(*stored, batch.key.submesh_index, *instance.world_transform_ptr, place++, cull, may_fill);
         }
     }
 
@@ -165,6 +168,11 @@ public:
     {
         return triangle_count_;
     }
+    /// Those of the draws that cluster_instance::may_fill allows.
+    auto get_fillable_triangle_count() const -> uint64_t
+    {
+        return fillable_triangle_count_;
+    }
 
 private:
     /// Starts a list for @p view.
@@ -183,6 +191,7 @@ private:
     uint32_t chunk_count_ = 0;
     uint32_t cluster_count_ = 0;
     uint64_t triangle_count_ = 0;
+    uint64_t fillable_triangle_count_ = 0;
 };
 
 } // namespace unravel

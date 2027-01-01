@@ -167,7 +167,8 @@ void gpu_frame_counts::add(bgfx::ViewId view, gpu_count_source source, const cul
     bgfx::setBuffer(ADD_COUNTERS_STAGE, counted.counters, bgfx::Access::Read);
     bgfx::setBuffer(ADD_COUNTS_STAGE, counts_, bgfx::Access::ReadWrite);
     const uint32_t word = gpu_count_words * uint32_t(source);
-    gfx::set_uniform(programs_.u_add_counts, math::vec4(float(counted.first), float(word), counted.has_all ? 1.0f : 0.0f, 0.0f));
+    gfx::set_uniform(programs_.u_add_counts,
+                     math::vec4(float(counted.first), float(word), counted.has_all ? 1.0f : 0.0f, float(counted.drawn_otherwise)));
     gfx::dispatch(view, programs_.add->native_handle(), 1, 1, 1);
     programs_.add->end();
 }

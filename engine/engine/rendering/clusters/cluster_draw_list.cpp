@@ -39,6 +39,7 @@ void cluster_draw_list::clear()
     most_coarsening_ = 1.0f;
     cluster_count_ = 0;
     triangle_count_ = 0;
+    fillable_triangle_count_ = 0;
 }
 
 void cluster_draw_list::begin(const cluster_view& view, const cluster_room& room)
@@ -66,7 +67,8 @@ void cluster_draw_list::add(const stored_clusters& mesh,
                             uint32_t submesh,
                             const math::mat4& world,
                             uint32_t first_instance,
-                            cull_type cull)
+                            cull_type cull,
+                            bool may_fill)
 {
     const auto placement = cluster_placement::make(world, view_.origin);
     const auto draw = uint32_t(draws_.size());
@@ -75,6 +77,7 @@ void cluster_draw_list::add(const stored_clusters& mesh,
     instance.scale = placement.scale;
     instance.first_instance = first_instance;
     instance.culled_winding = get_culled_winding(cull);
+    instance.may_fill = may_fill ? 1u : 0u;
     instance.facing = cluster_facing::make(view_, placement.world, cull);
     instance.clip = view_.raster.get_clip_rows(placement.world);
     uint64_t triangles = 0;
@@ -94,7 +97,9 @@ void cluster_draw_list::add(const stored_clusters& mesh,
         }
     }
     // The ranges of several levels of detail hold the same part of the mesh.
-    triangle_count_ += std::min<uint64_t>(triangles, mesh.clusters->submeshes[submesh].triangle_count);
+    triangles = std::min<uint64_t>(triangles, mesh.clusters->submeshes[submesh].triangle_count);
+    triangle_count_ += triangles;
+    fillable_triangle_count_ += may_fill ? triangles : 0;
 }
 
 } // namespace unravel

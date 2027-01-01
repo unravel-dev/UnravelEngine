@@ -8,6 +8,7 @@ namespace unravel
 {
 class cluster_draw_list;
 struct cluster_room;
+struct cluster_raster;
 struct cluster_view;
 struct occlusion_input;
 
@@ -21,7 +22,7 @@ constexpr uint32_t cluster_hidden_words = 4;
 /// those of them whose draws found no room, how many times larger than the view's the error allowance is (a float, 0 where all
 /// found room with the view's), two words for each allowance the graphics card tries, the chunks that the first of two passes put
 /// clusters of aside, the clusters it drew, the triangles that show of what was picked, whether the first pass picks again,
-/// the chunks listed, then a word a draw of each pass.
+/// the chunks listed, the triangles that the compute shaders drew themselves, then a word a draw of each pass.
 constexpr uint32_t cluster_coarsening_steps = 16;
 constexpr uint32_t cluster_counter_clusters = 0;
 constexpr uint32_t cluster_counter_triangles = 1;
@@ -33,7 +34,8 @@ constexpr uint32_t cluster_counter_first_revealed = cluster_counter_hidden + 1;
 constexpr uint32_t cluster_counter_shown = cluster_counter_first_revealed + 1;
 constexpr uint32_t cluster_counter_picked_again = cluster_counter_shown + 1;
 constexpr uint32_t cluster_counter_listed = cluster_counter_picked_again + 1;
-constexpr uint32_t cluster_counter_draws = cluster_counter_listed + 1;
+constexpr uint32_t cluster_counter_filled = cluster_counter_listed + 1;
+constexpr uint32_t cluster_counter_draws = cluster_counter_filled + 1;
 
 /// The dispatches in cluster_draw_buffers::dispatch_args, CLUSTER_DISPATCH_* of clusters/clusters.sh: of the clusters that a
 /// pass picked, of the cull of the second and what it picked, of what lists the chunks again for the first to pick again, what
@@ -46,6 +48,16 @@ constexpr uint32_t cluster_dispatch_coarsen = 4;
 constexpr uint32_t cluster_dispatch_picked_again = 5;
 constexpr uint32_t cluster_dispatch_listed = 6;
 constexpr uint32_t cluster_dispatches = 7;
+
+/// A buffer that only some runs need: the cluster_store lets go of it once none did for a while.
+struct occasional_buffer
+{
+    bgfx::DynamicIndexBufferHandle handle{bgfx::kInvalidHandle};
+    uint32_t capacity = 0;
+    uint32_t last_used_frame = 0;
+
+    void release();
+};
 
 /**
  * @brief What the graphics card writes to draw one phase of a run from clusters.
@@ -66,8 +78,12 @@ struct cluster_draw_buffers
      */
     static auto get_room(const cluster_view& view) -> cluster_room;
 
-    /// Makes room for what @p list may draw with what @p occlusion hides left out; for @ref triangles only @p with_triangles.
-    void reserve(const cluster_draw_list& list, const occlusion_input& occlusion, bool with_triangles);
+    /// Makes room for what @p list may draw with what @p occlusion hides left out.
+    void reserve(const cluster_draw_list& list, const occlusion_input& occlusion);
+    /// Makes room in @ref triangles for those of @ref indices.
+    void reserve_triangles();
+    /// Makes room for the pixels of @p raster in @ref filled, which the run then writes, and returns how many they are.
+    auto reserve_filled(const cluster_raster& raster) -> uint32_t;
     /// How many draws there are: with a second pass, those of it follow the first's.
     auto get_draw_count() const -> uint32_t
     {
@@ -78,8 +94,6 @@ struct cluster_draw_buffers
     {
         return cluster_counter_draws + get_draw_count();
     }
-    /// Lets go of @ref triangles.
-    void release_triangles();
 
     /// CLUSTER_COUNTER_* of clusters/clusters.sh.
     bgfx::DynamicIndexBufferHandle counters{bgfx::kInvalidHandle};
@@ -91,7 +105,9 @@ struct cluster_draw_buffers
     bgfx::DynamicIndexBufferHandle hidden{bgfx::kInvalidHandle};
     bgfx::DynamicIndexBufferHandle indices{bgfx::kInvalidHandle};
     /// Which cluster each triangle of @ref indices is of: only for the debug views.
-    bgfx::DynamicIndexBufferHandle triangles{bgfx::kInvalidHandle};
+    occasional_buffer triangles;
+    /// The depths of the small triangles that the compute shaders draw themselves, a word a pixel (clusters/cluster_fill.sh).
+    occasional_buffer filled;
     bgfx::IndirectBufferHandle args{bgfx::kInvalidHandle};
     /// cluster_dispatch_*.
     bgfx::IndirectBufferHandle dispatch_args{bgfx::kInvalidHandle};
@@ -100,14 +116,13 @@ struct cluster_draw_buffers
     uint32_t listed_capacity = 0;
     uint32_t hidden_capacity = 0;
     uint32_t triangle_capacity = 0;
-    uint32_t debug_triangle_capacity = 0;
     uint32_t args_capacity = 0;
     /// The draws of a pass, and whether a second one draws what the first hid wrongly.
     uint32_t draw_count = 0;
     bool has_second_pass = false;
+    /// Whether @ref filled holds some of what its draws leave out.
+    bool is_filled = false;
     uint32_t last_used_frame = 0;
-    /// The last frame that a run used @ref triangles in.
-    uint32_t last_triangles_frame = 0;
 };
 
 } // namespace unravel

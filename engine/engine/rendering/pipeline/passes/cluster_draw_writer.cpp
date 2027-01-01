@@ -48,6 +48,9 @@ constexpr uint8_t cluster_triangles_records_stage = 1;
 constexpr uint8_t cluster_triangles_drawn_stage = 2;
 constexpr uint8_t cluster_triangles_counters_stage = 3;
 constexpr uint8_t cluster_triangles_instances_stage = 4;
+constexpr uint8_t cluster_triangles_filled_stage = 5;
+/// Of fs_cluster_filled.eshader.
+constexpr uint8_t cluster_filled_words_stage = 0;
 /// Of cs_cluster_draw_args.eshader.
 constexpr uint8_t cluster_args_instances_stage = 0;
 constexpr uint8_t cluster_args_counters_stage = 1;
@@ -83,6 +86,7 @@ void add_cluster_counts(gpu_frame_counts& counts,
                {.counters = buffers.counters,
                 .first = cluster_counter_clusters,
                 .has_all = true,
+                .drawn_otherwise = cluster_counter_filled,
                 .tested = list.get_cluster_count()});
 }
 
@@ -124,7 +128,7 @@ cluster_draw_writer::cpu_rows::~cpu_rows()
     }
 }
 
-void cluster_draw_writer::init(rtti::context& ctx)
+void cluster_draw_writer::init(rtti::context& ctx, bool may_fill)
 {
     // Uniforms before programs: the OpenGL renderer wires a program's uniforms at link time.
     programs_.cache_uniforms();
@@ -145,6 +149,12 @@ void cluster_draw_writer::init(rtti::context& ctx)
         programs_.count_occlusion = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_occlusion"), "count");
         programs_.cull_revealed = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_occlusion"), "revealed");
     }
+    if(may_fill)
+    {
+        const auto quad = ctx.get_cached<asset_manager>().get_asset<gfx::shader>("engine:/data/shaders/vs_clip_quad.eshader");
+        programs_.triangles_fill = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_triangles"), "fill");
+        programs_.filled = std::make_unique<gpu_program>(quad, get_cluster_shader("fs_cluster_filled"));
+    }
     counter_clear_.init(ctx);
 }
 
@@ -160,6 +170,11 @@ void cluster_draw_writer::set_writes_triangles(bool writes_triangles)
     {
         programs_.indices_triangles = std::make_unique<gpu_program>(get_cluster_shader("cs_cluster_indices"), "triangles");
     }
+}
+
+auto cluster_draw_writer::can_fill() const -> bool
+{
+    return begin_program(programs_.triangles_fill) && begin_program(programs_.filled);
 }
 
 auto cluster_draw_writer::begin() const -> bool
@@ -280,7 +295,12 @@ void cluster_draw_writer::dispatch_triangles(const pass_context& pass, uint32_t 
     bgfx::setBuffer(cluster_triangles_drawn_stage, buffers.drawn, bgfx::Access::ReadWrite);
     bgfx::setBuffer(cluster_triangles_counters_stage, buffers.counters, bgfx::Access::ReadWrite);
     instance_rows_.bind(cluster_triangles_instances_stage);
-    gfx::dispatch_indirect(pass.view, programs_.triangles->native_handle(), buffers.dispatch_args, picked_dispatch);
+    if(buffers.is_filled)
+    {
+        bgfx::setBuffer(cluster_triangles_filled_stage, buffers.filled.handle, bgfx::Access::ReadWrite);
+    }
+    const auto& triangles = buffers.is_filled ? programs_.triangles_fill : programs_.triangles;
+    gfx::dispatch_indirect(pass.view, triangles->native_handle(), buffers.dispatch_args, picked_dispatch);
 }
 
 void cluster_draw_writer::dispatch_again(const pass_context& pass) const
@@ -314,7 +334,7 @@ void cluster_draw_writer::dispatch_draws(const pass_context& pass) const
     bgfx::setBuffer(cluster_indices_output_stage, buffers.indices, bgfx::Access::Write);
     if(writes_triangles_)
     {
-        bgfx::setBuffer(cluster_indices_triangles_stage, buffers.triangles, bgfx::Access::Write);
+        bgfx::setBuffer(cluster_indices_triangles_stage, buffers.triangles.handle, bgfx::Access::Write);
     }
     gfx::dispatch_indirect(pass.view, indices->native_handle(), buffers.dispatch_args, get_picked_dispatch(pass));
 }
@@ -323,11 +343,16 @@ auto cluster_draw_writer::dispatch(bgfx::ViewId view,
                                    const cluster_draw_list& list,
                                    cluster_store& store,
                                    size_t phase,
-                                   const occlusion_input& occlusion) -> const cluster_draw_buffers&
+                                   const occlusion_input& occlusion,
+                                   bool fills) -> const cluster_draw_buffers&
 {
-    cluster_draw_buffers& buffers = store.get_draw_buffers(phase, writes_triangles_);
+    cluster_draw_buffers& buffers = store.get_draw_buffers(phase);
     const occlusion_input tested = can_test_occlusion() ? occlusion : occlusion_input{};
-    buffers.reserve(list, tested, writes_triangles_);
+    buffers.reserve(list, tested);
+    if(writes_triangles_)
+    {
+        buffers.reserve_triangles();
+    }
     instance_rows_.upload(list.get_draws().data(), buffers.draw_count * cluster_instance_rows);
     // A view that sees none of a draw's clusters still empties its indirect draw.
     const cluster_range_draw no_range;
@@ -341,6 +366,11 @@ auto cluster_draw_writer::dispatch(bgfx::ViewId view,
                             .buffers = buffers,
                             .pyramid = tested.pyramid};
     counter_clear_.dispatch(view, buffers.counters, 0, buffers.get_counter_count());
+    if(fills && can_fill())
+    {
+        const uint32_t pixels = buffers.reserve_filled(list.get_view().raster);
+        counter_clear_.dispatch(view, buffers.filled.handle, 0, pixels);
+    }
     dispatch_chunks(pass, false);
     dispatch_pick(pass, cluster_dispatch_listed, get_picked_dispatch(pass));
     if(list.get_most_coarsening() > 1.0f)
@@ -385,6 +415,29 @@ void cluster_draw_writer::submit(bgfx::ViewId view,
     // The second pass's draws keep the bindings, the state and the uniforms of the first's, which are what costs to set up.
     gfx::submit_indirect(view, program, buffers.args, first_draw, count, 0, BGFX_DISCARD_NONE);
     gfx::submit_indirect(revealed_view, program, buffers.args, buffers.draw_count + first_draw, count);
+}
+
+void cluster_draw_writer::submit_filled(bgfx::ViewId view,
+                                        bgfx::ViewId revealed_view,
+                                        uint64_t state,
+                                        uint32_t stencil,
+                                        const cluster_draw_buffers& buffers) const
+{
+    if(!buffers.is_filled)
+    {
+        return;
+    }
+    bgfx::setBuffer(cluster_filled_words_stage, buffers.filled.handle, bgfx::Access::Read);
+    bgfx::setStencil(stencil);
+    bgfx::setState(gfx::clip_quad(1.0f) | state);
+    const bgfx::ProgramHandle program = programs_.filled->native_handle();
+    if(revealed_view != UINT16_MAX && buffers.has_second_pass)
+    {
+        bgfx::submit(view, program, 0, BGFX_DISCARD_NONE);
+        bgfx::submit(revealed_view, program);
+        return;
+    }
+    bgfx::submit(view, program);
 }
 
 } // namespace unravel

@@ -83,6 +83,8 @@ public:
         uint32_t first = 0;
         /// Whether they are all there. Otherwise only what was drawn and its triangles are.
         bool has_all = false;
+        /// The word of more triangles, which no draw has. Only with @ref has_all.
+        uint32_t drawn_otherwise = 0;
         /// How many it chose from; 0 when that is not known.
         uint32_t tested = 0;
     };

@@ -1,9 +1,17 @@
+[variants]
+default
+// fill: also draws the small triangles of the draws that allow it, in place of the rasterizer (cluster_fill.sh).
+fill                      CLUSTER_FILL
+
 [code]
 /*
  * Leaves out the triangles that no pixel shows of the clusters a pass picked (cluster_draw_writer): those that the material
  * culls, that lie outside of the target, and that miss the center of every pixel, as most of a far mesh's do. A group a cluster.
  * The positions in the words of a cluster are rounded, so a triangle stays when it shows with any corners that may have been
  * rounded to its own. MIRROR of cluster_triangle_test in engine/engine/rendering/clusters/cluster_view.h.
+ *
+ * With CLUSTER_FILL a small triangle that shows is drawn here and left out of the draws: for the rasterizer a triangle of a few
+ * pixels costs as much as a large one.
  */
 
 #include "../bgfx_compute.sh"
@@ -21,6 +29,12 @@ uniform vec4 u_cluster_raster;
 SHARED vec4 g_points[CLUSTER_MAX_VERTICES];
 SHARED uint g_shown[CLUSTER_MASK_WORDS];
 SHARED uint g_shown_count;
+#if CLUSTER_FILL
+#include "cluster_fill.sh"
+/// The depths of the vertices.
+SHARED float g_depths[CLUSTER_MAX_VERTICES];
+SHARED uint g_filled_count;
+#endif
 
 /// The threads of a group: each takes CLUSTER_THREAD_TRIANGLES triangles.
 #define CLUSTER_THREADS 64
@@ -126,14 +140,21 @@ void main()
 	}
 	vec4 row_x = uintBitsToFloat(s_cluster_instances[instance_row + 5u]);
 	vec4 row_y = uintBitsToFloat(s_cluster_instances[instance_row + 6u]);
-	vec4 row_w = uintBitsToFloat(s_cluster_instances[instance_row + 7u]);
+	vec4 row_w = uintBitsToFloat(s_cluster_instances[instance_row + 8u]);
 	vec3 least = ClusterLeastCorner(opened);
 	vec3 farthest = abs(least) + vec3(uvec3(1u, 1u, 1u) << opened.position_widths) * opened.position_step;
 	float place_error = max(get_place_error(row_x, farthest), max(get_place_error(row_y, farthest), get_place_error(row_w, farthest)));
+#if CLUSTER_FILL
+	bool fills = s_cluster_instances[instance_row + 3u].w != 0u;
+	vec4 row_z = uintBitsToFloat(s_cluster_instances[instance_row + 7u]);
+#endif
 	for(uint place = local_index; place < vertices; place += uint(CLUSTER_THREADS))
 	{
 		vec3 position = least + vec3(ClusterPositionSteps(opened, place)) * opened.position_step;
 		g_points[place] = place_vertex(row_x, row_y, row_w, position, CLUSTER_HALF_STEP * opened.position_step, place_error);
+#if CLUSTER_FILL
+		g_depths[place] = dot(row_z, vec4(position, 1.0)) / dot(row_w, vec4(position, 1.0));
+#endif
 	}
 	if(local_index < uint(CLUSTER_MASK_WORDS))
 	{
@@ -142,6 +163,9 @@ void main()
 	if(local_index == 0u)
 	{
 		g_shown_count = 0u;
+#if CLUSTER_FILL
+		g_filled_count = 0u;
+#endif
 	}
 	barrier();
 	float culled_winding = uintBitsToFloat(s_cluster_instances[instance_row + 3u].z);
@@ -152,8 +176,19 @@ void main()
 		{
 			break;
 		}
-		if(shows_triangle(g_points[corners[j].x], g_points[corners[j].y], g_points[corners[j].z], culled_winding))
+		vec4 a = g_points[corners[j].x];
+		vec4 b = g_points[corners[j].y];
+		vec4 c = g_points[corners[j].z];
+		if(shows_triangle(a, b, c, culled_winding))
 		{
+#if CLUSTER_FILL
+			vec3 depths = vec3(g_depths[corners[j].x], g_depths[corners[j].y], g_depths[corners[j].z]);
+			if(fills && ClusterFill(a, b, c, depths))
+			{
+				atomicAdd(g_filled_count, 1u);
+				continue;
+			}
+#endif
 			atomicOr(g_shown[tested / 32u], 1u << (tested % 32u));
 			atomicAdd(g_shown_count, 1u);
 		}
@@ -170,4 +205,10 @@ void main()
 		s_cluster_drawn[drawn + 2u] = first_triangle;
 		atomicAdd(s_cluster_counters[CLUSTER_COUNTER_SHOWN], g_shown_count);
 	}
+#if CLUSTER_FILL
+	if(is_there && local_index == 0u && g_filled_count > 0u)
+	{
+		atomicAdd(s_cluster_counters[CLUSTER_COUNTER_FILLED], g_filled_count);
+	}
+#endif
 }

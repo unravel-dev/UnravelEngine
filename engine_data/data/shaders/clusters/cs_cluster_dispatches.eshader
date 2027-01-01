@@ -38,6 +38,7 @@ void main()
 	if(!has_room)
 	{
 		s_cluster_counters[CLUSTER_COUNTER_HIDDEN] = 0u;
+		s_cluster_counters[CLUSTER_COUNTER_FILLED] = 0u;
 	}
 #else
 	uint clusters = s_cluster_counters[CLUSTER_COUNTER_CLUSTERS];

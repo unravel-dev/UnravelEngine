@@ -1,0 +1,27 @@
+[inputs]
+vec2 v_texcoord0
+
+[code]
+/*
+ * Puts the triangles that cs_cluster_triangles.eshader drew itself into the depth of their target (cluster_draw_writer::submit_filled):
+ * a quad over the rectangle of the view.
+ */
+
+#include "../common.sh"
+#include "../bgfx_compute.sh"
+
+/// That of cluster_fill.sh.
+BUFFER_RO(s_cluster_filled, uint, 0);
+
+void main()
+{
+	uvec2 size = uvec2(u_viewRect.zw);
+	uvec2 pixel = min(uvec2(v_texcoord0 * u_viewRect.zw), size - uvec2(1u, 1u));
+	uint word = s_cluster_filled[(size.y - 1u - pixel.y) * size.x + pixel.x];
+	if(word == 0u)
+	{
+		discard;
+	}
+	gl_FragDepth = uintBitsToFloat(~word);
+	gl_FragColor = vec4_splat(0.0);
+}
