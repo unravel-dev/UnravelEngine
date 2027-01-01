@@ -333,14 +333,14 @@ void test_clusters_hold_the_mesh()
     for(const cluster_record& cluster : clusters.clusters)
     {
         const auto triangles = get_triangles(source, clusters, cluster);
-        const math::vec3 center(cluster.bounds.center[0], cluster.bounds.center[1], cluster.bounds.center[2]);
+        const math::bbox bounds = cluster.bounds.get_bounds();
         for(const cluster_corners& corners : triangles)
         {
             outside += uint32_t(std::count_if(corners.begin(),
                                               corners.end(),
                                               [&](const math::vec3& corner)
                                               {
-                                                  return math::distance(corner, center) > cluster.bounds.radius * 1.001f;
+                                                  return !math::all(math::lessThan(bounds.min, corner)) || !math::all(math::lessThan(corner, bounds.max));
                                               }));
         }
         shrinking += clusters.groups[cluster.coarser_group].error < clusters.groups[cluster.own_group].error ? 1u : 0u;
@@ -350,7 +350,7 @@ void test_clusters_hold_the_mesh()
         }
     }
     check(are_same_triangles(finest, expected), "the first level holds every triangle of the mesh once");
-    check_eq(outside, 0u, "a cluster's vertices lie outside of its bounds");
+    check_eq(outside, 0u, "a cluster's vertices lie outside of its bounds or on their sides");
     check_eq(shrinking, 0u, "a cluster is replaced by one of a smaller error");
 }
 
@@ -452,6 +452,72 @@ auto make_random_placement(std::mt19937& random, float most_scale_power) -> math
     return world;
 }
 
+/// Boxes of all sizes, flat ones and single points among them.
+void test_boxes_hold_what_they_are_of()
+{
+    std::printf("test_boxes_hold_what_they_are_of\n");
+    std::mt19937 random(31u);
+    std::uniform_real_distribution<float> power(-30.0f, 30.0f);
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    uint32_t cut = 0;
+    uint32_t tight = 0;
+    uint32_t loose = 0;
+    for(uint32_t i = 0; i < 4000; ++i)
+    {
+        math::vec3 size = math::abs(make_random_vector(random)) * std::pow(10.0f, power(random));
+        for(int axis = 0; axis < 3; ++axis)
+        {
+            size[axis] *= unit(random) < 0.3f ? 0.0f : 1.0f;
+        }
+        const float largest = std::max({size.x, size.y, size.z});
+        const math::vec3 low = make_random_vector(random) * largest * 3.0f;
+        const math::bbox held(low, low + size);
+        const cluster_box box = cluster_box::make(held);
+        const math::bbox bounds = box.get_bounds();
+        cut += bounds.contains_point(held.min) && bounds.contains_point(held.max) ? 0u : 1u;
+        // A step is between a 254th and a 127th of the largest half size.
+        const math::vec3 added = box.get_half_sizes() - size * 0.5f;
+        tight += std::min({added.x, added.y, added.z}) < largest * 0.5f / 255.0f ? 1u : 0u;
+        loose += largest > 0.0f && std::max({added.x, added.y, added.z}) > largest * 0.5f * 2.0f / 126.0f ? 1u : 0u;
+    }
+    check_eq(cut, 0u, "a box leaves out a part of what it is of");
+    check_eq(tight, 0u, "a box has less than a step of room around what it is of");
+    check_eq(loose, 0u, "a box has more than two steps of room around what it is of");
+}
+
+/// A placed box is tested as its corners are, however it is turned and skewed.
+void test_a_view_sees_boxes()
+{
+    std::printf("test_a_view_sees_boxes\n");
+    std::mt19937 random(37u);
+    std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
+    uint32_t wrong = 0;
+    uint32_t seen = 0;
+    constexpr uint32_t samples = 4000;
+    for(uint32_t i = 0; i < samples; ++i)
+    {
+        const math::vec3 low = make_random_vector(random);
+        const cluster_box box = cluster_box::make({low, low + math::abs(make_random_vector(random))});
+        const cluster_placement placement = cluster_placement::make(make_random_placement(random, 0.5f), math::vec3(0.0f));
+        cluster_view view = make_open_view(math::vec3(0.0f), 1.0f);
+        view.planes[0] = math::vec4(math::normalize(make_random_vector(random) + math::vec3(0.001f)), 8.0f * unit(random));
+        float nearest = std::numeric_limits<float>::max();
+        float size = 0.0f;
+        for(const math::vec3& corner : box.get_bounds().get_corners())
+        {
+            const math::vec3 placed(placement.world * math::vec4(corner, 1.0f));
+            nearest = std::min(nearest, math::dot(math::vec3(view.planes[0]), placed) + view.planes[0].w);
+            size = std::max(size, math::length(placed));
+        }
+        const bool is_seen = view.sees(placement.place(box));
+        seen += is_seen ? 1u : 0u;
+        // Nothing is asked of one that touches the plane.
+        wrong += std::abs(nearest) > size * 1.0e-5f && is_seen != (nearest < 0.0f) ? 1u : 0u;
+    }
+    check_eq(wrong, 0u, "boxes are seen that lie outside of a plane, or the other way round");
+    check(seen > samples / 5 && seen < samples * 4 / 5, "some are seen and some are not");
+}
+
 void test_extents_leave_out_nothing_drawn()
 {
     std::printf("test_extents_leave_out_nothing_drawn\n");
@@ -495,9 +561,10 @@ void test_extents_leave_out_nothing_drawn()
                        drawn.begin() + first_cluster + cluster_count;
             };
             const float least_coarsening = get_least_coarsening(view, placement, extent);
-            const bool is_kept = least_coarsening <= 1.0f;
+            const bool is_seen = view.sees(placement.place(extent.bounds));
+            const bool is_kept = is_seen && least_coarsening <= 1.0f;
             lost += has_any(are_drawn) && !is_kept ? 1u : 0u;
-            lost += has_any(are_drawn_raised) && least_coarsening > cluster_most_coarsening ? 1u : 0u;
+            lost += has_any(are_drawn_raised) && !(is_seen && least_coarsening <= cluster_most_coarsening) ? 1u : 0u;
             left_out += is_kept ? 0u : 1u;
         };
         for(const cluster_chunk& chunk : clusters.chunks)
@@ -528,7 +595,11 @@ void test_a_flat_map_keeps_one_detail()
         return cluster_view::make(around, from, {0.0f, 1.0f, 0.0f, 0.0f}, 1.0f / texel, 0.0f, {});
     };
     const cluster_view fine = make_map_view(origin, 0.001f);
-    check(fine.sees(math::vec3(-50.0f, 0.0f, 0.0f), 1.0f) && !fine.sees(math::vec3(0.0f), 1.0f),
+    const auto make_cube_at = [](const math::vec3& center) -> cluster_placed_box
+    {
+        return {center, {math::vec3(1.0f, 0.0f, 0.0f), math::vec3(0.0f, 1.0f, 0.0f), math::vec3(0.0f, 0.0f, 1.0f)}};
+    };
+    check(fine.sees(make_cube_at({-50.0f, 0.0f, 0.0f})) && !fine.sees(make_cube_at({0.0f, 0.0f, 0.0f})),
           "a map sees what is in its frustum, whose planes are moved to the origin");
 
     size_t finer = source.get_lod_face_count(0);
@@ -694,7 +765,7 @@ void test_a_jittered_view_stands_still()
         for(uint32_t corner = 0; corner < 4; ++corner)
         {
             const math::vec4 at = to_world * math::vec4(corner & 1u ? 1.0f : -1.0f, corner & 2u ? 1.0f : -1.0f, 0.01f, 1.0f);
-            cut += view.sees(math::vec3(at) / at.w, 0.0f) ? 0u : 1u;
+            cut += view.sees({math::vec3(at) / at.w, {}}) ? 0u : 1u;
         }
     }
     check_eq(moved, 0u, "the jitter does not move what the clusters are culled by");
@@ -785,6 +856,16 @@ void test_clusters_that_face_away()
         check(side.left_out * 2 > side.hidden, "most of the clusters that show nothing are left out");
     }
 
+    // A wall 8 by 8 that faces along z, with a cutoff a little over that of a flat one.
+    const cluster_box wall = cluster_box::make({math::vec3(-4.0f, -4.0f, 0.0f), math::vec3(4.0f, 4.0f, 0.0f)});
+    const cluster_cone toward_z{127u << 16u | 2u << 24u};
+    const auto is_wall_away = [&](float eye)
+    {
+        const cluster_view view = make_open_view({0.0f, 0.0f, eye}, 1.0f);
+        return cluster_facing::make(view, math::mat4(1.0f), cull_type::counter_clockwise).is_away(wall, toward_z);
+    };
+    check(is_wall_away(-0.5f) != is_wall_away(0.5f), "a flat wall is left out from close behind it, and from there alone");
+
     math::mat4 flattened(1.0f);
     flattened[2] = math::vec4(0.0f);
     const auto none = cluster_facing::make(make_open_view({0.0f, 0.0f, 4.0f}, 1.0f), flattened, cull_type::counter_clockwise);
@@ -818,7 +899,7 @@ void test_kept_positions_are_near()
                 const cluster_triangle corners = words.get_triangle(triangle);
                 side = std::max(side, math::distance(words.get_position(corners[0]), words.get_position(corners[1])));
             }
-            const float small = std::max({cluster.bounds.radius * 2.0f / 1000.0f, side * 0.05f, error * 0.1f});
+            const float small = std::max({math::length(cluster.bounds.get_half_sizes()) * 2.0f / 1000.0f, side * 0.05f, error * 0.1f});
             coarse += cluster.position_step > small ? 1u : 0u;
             triangles += cluster.get_triangle_count();
             for(uint32_t vertex = 0; vertex < cluster.get_vertex_count(); ++vertex)
@@ -1353,6 +1434,8 @@ void run_cluster_meshes_suite(rtti::context& ctx)
     RUN_CASE(test_far_views_draw_less());
     RUN_CASE(test_a_crown_keeps_its_leaves());
     RUN_CASE(test_a_flat_map_keeps_one_detail());
+    RUN_CASE(test_boxes_hold_what_they_are_of());
+    RUN_CASE(test_a_view_sees_boxes());
     RUN_CASE(test_extents_leave_out_nothing_drawn());
     RUN_CASE(test_a_view_lists_what_it_may_draw());
     RUN_CASE(test_a_list_too_large_takes_coarser_clusters());

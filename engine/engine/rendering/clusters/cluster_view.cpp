@@ -15,6 +15,11 @@ namespace unravel
 namespace
 {
 
+/// The most steps half a size of a cluster_box has, the room it gets beside them, and what a float adds to its exponent.
+constexpr float cluster_box_steps = 255.0f;
+constexpr float cluster_box_room = 2.0f;
+constexpr int cluster_float_bias = 127;
+
 /// What @p culling_cam sees, @p height pixels high, wherever its projection is jittered to this frame: were it to follow the
 /// jitter, a still view would count other clusters each frame, and with them pick another error allowance.
 auto get_steady_frustum(const camera& culling_cam, float height) -> math::frustum
@@ -36,6 +41,26 @@ auto get_row_reach(const math::vec3& row, const math::vec3& half_size) -> float
 }
 
 } // namespace
+
+auto cluster_box::make(const math::bbox& box) -> cluster_box
+{
+    const math::vec3 center = box.get_center();
+    const math::vec3 held = math::max(box.max - center, center - box.min);
+    // The step is the least with which the largest and its room fit in a byte. Of 0 frexp would say that it is as large as 1.
+    const float largest = math::max(std::max({held.x, held.y, held.z}), std::numeric_limits<float>::min());
+    int exponent = 0;
+    std::frexp(largest / (cluster_box_steps - cluster_box_room + 1.0f), &exponent);
+    exponent = std::max(exponent, 1 - cluster_float_bias);
+    cluster_box packed;
+    packed.half_sizes = uint32_t(exponent + cluster_float_bias) << 24u;
+    for(int axis = 0; axis < 3; ++axis)
+    {
+        packed.center[axis] = center[axis];
+        const float steps = std::floor(std::ldexp(held[axis], -exponent)) + cluster_box_room;
+        packed.half_sizes |= uint32_t(steps) << uint32_t(axis * 8);
+    }
+    return packed;
+}
 
 auto get_culled_winding(cull_type cull) -> float
 {
@@ -194,13 +219,17 @@ auto cluster_view::make(const math::frustum& frustum,
     return view;
 }
 
-auto cluster_view::sees(const math::vec3& center, float radius) const -> bool
+auto cluster_view::sees(const cluster_placed_box& box) const -> bool
 {
     return std::none_of(planes.begin(),
                         planes.end(),
                         [&](const math::vec4& plane)
                         {
-                            return math::dot(math::vec3(plane), center) + plane.w > radius;
+                            const math::vec3 normal(plane);
+                            const float reach = math::abs(math::dot(normal, box.half_edges[0])) +
+                                                math::abs(math::dot(normal, box.half_edges[1])) +
+                                                math::abs(math::dot(normal, box.half_edges[2]));
+                            return math::dot(normal, box.center) + plane.w > reach;
                         });
 }
 
@@ -224,6 +253,18 @@ auto cluster_placement::make(const math::mat4& world, const math::vec3& origin) 
     placement.world[3] = math::vec4(math::vec3(world[3]) - origin, 1.0f);
     placement.scale = math::get_largest_stretch(world);
     return placement;
+}
+
+auto cluster_placement::place(const cluster_box& box) const -> cluster_placed_box
+{
+    const math::vec3 half_sizes = box.get_half_sizes();
+    cluster_placed_box placed;
+    placed.center = math::vec3(world * math::vec4(box.get_center(), 1.0f));
+    for(int axis = 0; axis < 3; ++axis)
+    {
+        placed.half_edges[size_t(axis)] = math::vec3(world[axis]) * half_sizes[axis];
+    }
+    return placed;
 }
 
 } // namespace unravel

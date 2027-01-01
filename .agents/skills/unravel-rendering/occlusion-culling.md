@@ -20,6 +20,8 @@ the G-buffer's phases, or adding something else that is culled this way.
   its rectangle touches (`farthest_depth.sh`), at a mip where those are few.
 - The test reads up to `OCCLUSION_TEXELS` texels each way and stops at the first that shows the thing. Fewer, coarser ones take in
   more of what lies around it, and it stays drawn.
+- Plants are tested as spheres (`is_occluded`), clusters as boxes (`is_box_occluded`). What is tested must be larger than what it
+  draws: bounds that touch the surface can be hidden by its own depth of the last frame.
 - A view culled for another camera tests that camera's own pyramid and has no second pass: its depth is not that camera's.
   `culling_view::max_depth_age` says how old it may be; a frozen view keeps one (`pipeline::hold_culling_depth`).
 - After a camera cut nothing is tested: the old depth would hide things at random, more than the second pass has room for.
@@ -27,4 +29,4 @@ the G-buffer's phases, or adding something else that is culled this way.
   clusters' error is not raised in either.
 - Tiled GPUs go without it (`avoids_tiled_gpus`): the second pass's view splits the G-buffer pass, a store and reload of every
   target. Measure on a phone before turning it on there.
-- Suites: "foliage" (the pyramid and the bounds of a sphere, modelled line by line), "cluster meshes", "render feature support".
+- Suites: "foliage" (the pyramid, the bounds of a sphere and of a box, modelled line by line), "cluster meshes", "render feature support".

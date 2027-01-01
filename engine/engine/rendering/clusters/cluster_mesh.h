@@ -60,7 +60,7 @@ static_assert(sizeof(cluster_group_record) == cluster_group_rows * sizeof(cluste
 struct cluster_record
 {
     /// Holds its triangles.
-    cluster_sphere bounds;
+    cluster_box bounds;
     /// In cluster_mesh::groups: the one it came from, and the one it was simplified in.
     uint32_t own_group = 0;
     uint32_t coarser_group = 0;
@@ -96,7 +96,7 @@ static_assert(sizeof(cluster_record) == cluster_record_rows * sizeof(cluster_row
 struct cluster_extent
 {
     /// Holds the bounds of the clusters.
-    cluster_sphere bounds;
+    cluster_box bounds;
     /// Holds the groups of the clusters.
     cluster_sphere groups;
     float least_own_error = 0.0f;
@@ -166,8 +166,9 @@ ENGINE_EXPORT auto is_cluster_drawn(const cluster_view& view,
                                     const cluster_mesh& clusters,
                                     const cluster_record& cluster) -> bool;
 
-/// How many times the view's error allowance has to be at least for @p view to draw one of the clusters that @p extent is of:
-/// with that of the view it may draw some where this is no more than 1, and none is ever drawn where it is cluster_endless_error.
+/// How many times the view's error allowance has to be at least for @p view to draw one of the clusters that @p extent is of, if it
+/// sees them: with that of the view it may draw some where this is no more than 1, and none is ever drawn where it is
+/// cluster_endless_error.
 ENGINE_EXPORT auto get_least_coarsening(const cluster_view& view, const cluster_placement& placement, const cluster_extent& extent) -> float;
 
 /// The file beside the compiled mesh at @p compiled_mesh_path that keeps its clusters (load_or_build_cluster_mesh).

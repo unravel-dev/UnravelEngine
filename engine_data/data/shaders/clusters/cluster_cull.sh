@@ -64,8 +64,8 @@ void draw_cluster(uint _cluster, uint _draw)
 /// Whether cluster @p _cluster is hidden as a part of draw @p _draw.
 bool is_hidden(uint _cluster, uint _draw)
 {
-	vec4 bounds = place_sphere(get_placement(_draw), uintBitsToFloat(s_cluster_records[_cluster * uint(CLUSTER_RECORD_ROWS)]));
-	return is_occluded(bounds.xyz, bounds.w);
+	ClusterPlacedBox bounds = place_box(get_placement(_draw), s_cluster_records[_cluster * uint(CLUSTER_RECORD_ROWS)]);
+	return is_box_occluded(bounds.center, bounds.half_x, bounds.half_y, bounds.half_z);
 }
 #endif
 
@@ -94,12 +94,14 @@ uvec2 get_drawn_steps(uint _cluster, uint _draw)
 		float group_distance = length(bounds.xyz - u_cluster_view[6].xyz) - bounds.w;
 		steps = uvec2(steps.y, count_showing_steps(get_times_allowed(group_distance, error * placement.scale / coarsening)));
 	}
-	vec4 bounds = uintBitsToFloat(s_cluster_records[record]);
-	vec4 placed_bounds = place_sphere(placement, bounds);
-	vec4 viewpoint = uintBitsToFloat(s_cluster_instances[_draw * uint(CLUSTER_INSTANCE_ROWS) + 4u]);
-	if(steps.x < steps.y && (!is_seen(placed_bounds.xyz, placed_bounds.w) || ClusterFacesAway(viewpoint, bounds, about.z)))
+	if(steps.x < steps.y)
 	{
-		steps = uvec2(0u, 0u);
+		uvec4 bounds = s_cluster_records[record];
+		vec4 viewpoint = uintBitsToFloat(s_cluster_instances[_draw * uint(CLUSTER_INSTANCE_ROWS) + 4u]);
+		if(!is_seen(place_box(placement, bounds)) || ClusterFacesAway(viewpoint, bounds, about.z))
+		{
+			steps = uvec2(0u, 0u);
+		}
 	}
 	return steps;
 }
@@ -144,21 +146,24 @@ void main()
 	{
 		steps = get_drawn_steps(cluster, draw);
 	}
+	bool is_drawn = steps.x < steps.y;
+#if CLUSTER_OCCLUSION
+	// What is hidden is settled once, for the count and for the second pass alike.
+	bool is_left_out = false;
+	if(is_drawn)
+	{
+		is_left_out = is_hidden(cluster, draw);
+		is_drawn = !is_left_out;
+	}
+#endif
 #if CLUSTER_COUNT
 	if(local_index < uint(CLUSTER_COARSENING_STEPS * 2))
 	{
 		g_steps[local_index] = 0u;
 	}
 	barrier();
-	bool is_counted = steps.x < steps.y;
-#if CLUSTER_OCCLUSION
-	if(is_counted)
-	{
-		// The second pass has room of its own for those it brings back.
-		is_counted = !is_hidden(cluster, draw);
-	}
-#endif
-	if(is_counted)
+	// Those that are hidden are not counted: the second pass has room of its own for what it brings back.
+	if(is_drawn)
 	{
 		// It adds to the first of its steps and takes away after the last, so the sum up to a step is what that one draws.
 		uint triangles = ClusterTriangleCount(s_cluster_records[cluster * uint(CLUSTER_RECORD_ROWS) + 1u].w);
@@ -181,20 +186,15 @@ void main()
 		}
 	}
 #else
-	bool is_drawn = steps.x < steps.y;
 #if CLUSTER_OCCLUSION
 	if(local_index < uint(CLUSTER_HIDDEN_MASK_WORDS))
 	{
 		g_hidden[local_index] = 0u;
 	}
 	barrier();
-	if(is_drawn)
+	if(is_left_out)
 	{
-		if(is_hidden(cluster, draw))
-		{
-			is_drawn = false;
-			atomicOr(g_hidden[local_index / 32u], 1u << (local_index % 32u));
-		}
+		atomicOr(g_hidden[local_index / 32u], 1u << (local_index % 32u));
 	}
 	barrier();
 	if(local_index == 0u && u_cluster_pass[0].y > 0.0 && (g_hidden[0] | g_hidden[1]) != 0u)

@@ -63,6 +63,27 @@ vec4 place_sphere(ClusterPlacement _placement, vec4 _sphere)
 	return vec4(ClusterToView(_placement.row0, _placement.row1, _placement.row2, _sphere.xyz), _sphere.w * _placement.scale);
 }
 
+/// cluster_placed_box.
+struct ClusterPlacedBox
+{
+	vec3 center;
+	vec3 half_x;
+	vec3 half_y;
+	vec3 half_z;
+};
+
+/// cluster_placement::place of the cluster_box @p _box.
+ClusterPlacedBox place_box(ClusterPlacement _placement, uvec4 _box)
+{
+	vec3 half_sizes = ClusterHalfSizes(_box);
+	ClusterPlacedBox box;
+	box.center = ClusterToView(_placement.row0, _placement.row1, _placement.row2, uintBitsToFloat(_box).xyz);
+	box.half_x = vec3(_placement.row0.x, _placement.row1.x, _placement.row2.x) * half_sizes.x;
+	box.half_y = vec3(_placement.row0.y, _placement.row1.y, _placement.row2.y) * half_sizes.y;
+	box.half_z = vec3(_placement.row0.z, _placement.row1.z, _placement.row2.z) * half_sizes.z;
+	return box;
+}
+
 /// How many times the view's allowance an error of the mesh is at @p _distance from the eye: it shows where that is more than 1.
 float get_times_allowed(float _distance, float _error)
 {
@@ -70,12 +91,14 @@ float get_times_allowed(float _distance, float _error)
 }
 
 /// cluster_view::sees.
-bool is_seen(vec3 _center, float _radius)
+bool is_seen(ClusterPlacedBox _box)
 {
 	bool seen = true;
 	for(int i = 0; i < 6; ++i)
 	{
-		seen = seen && dot(u_cluster_view[i].xyz, _center) + u_cluster_view[i].w <= _radius;
+		vec3 normal = u_cluster_view[i].xyz;
+		float reach = abs(dot(normal, _box.half_x)) + abs(dot(normal, _box.half_y)) + abs(dot(normal, _box.half_z));
+		seen = seen && dot(normal, _box.center) + u_cluster_view[i].w <= reach;
 	}
 	return seen;
 }

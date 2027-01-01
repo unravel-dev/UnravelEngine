@@ -119,6 +119,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <random>
@@ -1955,10 +1956,23 @@ auto make_farthest_pyramid(const depth_mip& base) -> std::vector<depth_mip>
     return pyramid;
 }
 
+/// Checks that the shader has @p lines, with which it @p does what a model here does.
+void check_occlusion_lines(const std::string& does, std::initializer_list<const char*> lines)
+{
+#ifdef GI_TESTS_SHADER_DIR
+    const auto shader = read_text(std::string(GI_TESTS_SHADER_DIR) + "/occlusion.sh") +
+                        read_text(std::string(GI_TESTS_SHADER_DIR) + "/farthest_depth.sh");
+    for(const char* line : lines)
+    {
+        check(shader.find(line) != std::string::npos, "occlusion.sh " + does + " as the model does: " + line);
+    }
+#endif
+}
+
 /// The most texels it reads each way (occlusion.sh OCCLUSION_TEXELS).
 constexpr int occlusion_texels = 8;
 
-/// The farthest depth is_occluded (occlusion.sh) reads for what projects to the
+/// The farthest depth is_rectangle_occluded (occlusion.sh) reads for what projects to the
 /// normalized device rectangle @p low to @p high (y up), line by line as the shader does; @p mip_used receives the mip
 /// it reads. 2, past any depth, for what lies wholly off the screen, which the shader never hides.
 auto read_occlusion_rectangle(const std::vector<depth_mip>& pyramid, math::vec2 low, math::vec2 high, int& mip_used) -> float
@@ -2055,14 +2069,10 @@ void test_occlusion_pyramid_coverage()
     const auto centre = pixel_centre(10, 7);
     const float one_pixel = read_occlusion_rectangle(pyramid, centre - math::vec2(0.01f), centre + math::vec2(0.01f), mip);
     check(mip == 0 && one_pixel == pyramid.front().at(5, 3), "a rectangle inside one pixel reads the texel over that pixel at mip 0");
-#ifdef GI_TESTS_SHADER_DIR
-    // The model above is the shader's own lines.
-    const auto shader = read_text(std::string(GI_TESTS_SHADER_DIR) + "/occlusion.sh") +
-                        read_text(std::string(GI_TESTS_SHADER_DIR) + "/farthest_depth.sh");
-    const char* lines[] = {
-        "if(any(greaterThanEqual(low, vec2_splat(1.0))) || any(lessThanEqual(high, vec2_splat(-1.0))))",
-        "vec2 texel_low = clamp(vec2(low.x * 0.5 + 0.5, 0.5 - high.y * 0.5) * size, vec2_splat(0.0), size);",
-        "vec2 texel_high = clamp(vec2(high.x * 0.5 + 0.5, 0.5 - low.y * 0.5) * size, vec2_splat(0.0), size);",
+    check_occlusion_lines("reads the pyramid", {
+        "if(any(greaterThanEqual(_low, vec2_splat(1.0))) || any(lessThanEqual(_high, vec2_splat(-1.0))))",
+        "vec2 texel_low = clamp(vec2(_low.x * 0.5 + 0.5, 0.5 - _high.y * 0.5) * size, vec2_splat(0.0), size);",
+        "vec2 texel_high = clamp(vec2(_high.x * 0.5 + 0.5, 0.5 - _low.y * 0.5) * size, vec2_splat(0.0), size);",
         "#define OCCLUSION_TEXELS 8\n",
         "float largest = max(max(extent.x, extent.y) / float(OCCLUSION_TEXELS - 1), 1.0);",
         "int mip = int(ceil(log2(largest)));",
@@ -2071,20 +2081,15 @@ void test_occlusion_pyramid_coverage()
         "return max(ivec2(_size) >> _mip, ivec2(1, 1)) - ivec2(1, 1);",
         "ivec2 first = min(ivec2(texel_low * to_mip), last_texel);",
         "ivec2 last = min(ivec2(texel_high * to_mip), last_texel);",
-        "return is_behind_texels(s_occlusion_pyramid, first, last, mip, nearest);",
+        "return is_behind_texels(s_occlusion_pyramid, first, last, mip, _nearest);",
         "while(is_behind && at.y <= _last.y)",
         "is_behind = isDepthNearer(texelFetch(_pyramid, at, _mip).x, _depth);",
         "at = at.x < _last.x ? ivec2(at.x + 1, at.y) : ivec2(_first.x, at.y + 1);",
-    };
-    for(const char* line : lines)
-    {
-        check(shader.find(line) != std::string::npos, std::string("occlusion.sh reads the pyramid as the model does: ") + line);
-    }
-#endif
+    });
 }
 
-/// What is_occluded (occlusion.sh) takes a sphere for on the screen, line by line as the shader does.
-struct sphere_bounds
+/// What occlusion.sh takes a thing for on the screen.
+struct screen_bounds
 {
     math::vec2 low{0.0f};
     math::vec2 high{0.0f};
@@ -2092,7 +2097,8 @@ struct sphere_bounds
     bool is_in_front = false;
 };
 
-auto get_sphere_bounds(const math::mat4& view_proj, const math::vec3& center, float radius) -> sphere_bounds
+/// That of a sphere (is_occluded), line by line as the shader does.
+auto get_sphere_bounds(const math::mat4& view_proj, const math::vec3& center, float radius) -> screen_bounds
 {
     const math::mat4 rows = math::transpose(view_proj);
     const math::vec4 clip = view_proj * math::vec4(center, 1.0f);
@@ -2103,7 +2109,7 @@ auto get_sphere_bounds(const math::mat4& view_proj, const math::vec3& center, fl
     }
     const float near_w = clip.w - reach.w;
     const float far_w = clip.w + reach.w;
-    sphere_bounds bounds;
+    screen_bounds bounds;
     bounds.is_in_front = near_w > 0.0f;
     if(bounds.is_in_front)
     {
@@ -2117,23 +2123,21 @@ auto get_sphere_bounds(const math::mat4& view_proj, const math::vec3& center, fl
     return bounds;
 }
 
-void test_occlusion_sphere_bounds()
+/// Checks that what occlusion.sh takes @p things for on the screen holds them. @p make_bounds makes one of them for a view-projection,
+/// gives its screen_bounds and sets the function that gets points of it.
+template<typename Make_bounds>
+void check_screen_bounds(const std::string& things, Make_bounds&& make_bounds)
 {
-    std::mt19937 random(20261231u);
-    std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
-    // A reversed projection of a 90 degree view, near 0.1 and far 500, turned somewhere.
-    constexpr float near_plane = 0.1f;
-    constexpr float far_plane = 500.0f;
-    const math::mat4 projection = math::perspective_reversed_zo(math::radians(90.0f), 16.0f / 9.0f, near_plane, far_plane);
+    // A reversed projection of a 90 degree view, turned somewhere.
+    const math::mat4 projection = math::perspective_reversed_zo(math::radians(90.0f), 16.0f / 9.0f, 0.1f, 500.0f);
     const math::mat4 view_proj = projection * math::rotate(math::mat4(1.0f), 0.7f, math::normalize(math::vec3(0.3f, 1.0f, 0.2f)));
-    bool holds_sphere = true;
+    bool holds_points = true;
     bool is_nearest = true;
     uint32_t in_front = 0;
     for(uint32_t sample = 0; sample < 2000; ++sample)
     {
-        const math::vec3 center = math::vec3(unit(random), unit(random), unit(random)) * 60.0f;
-        const float radius = 0.05f + std::abs(unit(random)) * 6.0f;
-        const auto bounds = get_sphere_bounds(view_proj, center, radius);
+        std::function<math::vec3()> get_point;
+        const screen_bounds bounds = make_bounds(view_proj, get_point);
         if(!bounds.is_in_front)
         {
             continue;
@@ -2141,33 +2145,96 @@ void test_occlusion_sphere_bounds()
         ++in_front;
         for(uint32_t i = 0; i < 64; ++i)
         {
-            const math::vec3 side = math::normalize(math::vec3(unit(random), unit(random), unit(random)) + math::vec3(1.0e-4f));
-            const math::vec4 clip = view_proj * math::vec4(center + side * radius, 1.0f);
+            const math::vec4 clip = view_proj * math::vec4(get_point(), 1.0f);
             const math::vec3 seen = math::vec3(clip) / clip.w;
             constexpr float rounding = 1.0e-4f;
-            holds_sphere = holds_sphere && seen.x >= bounds.low.x - rounding && seen.y >= bounds.low.y - rounding &&
+            holds_points = holds_points && seen.x >= bounds.low.x - rounding && seen.y >= bounds.low.y - rounding &&
                            seen.x <= bounds.high.x + rounding && seen.y <= bounds.high.y + rounding;
             is_nearest = is_nearest && seen.z <= bounds.nearest * (1.0f + rounding);
         }
     }
-    check(in_front > 200, "enough of the spheres lie in front of the eye");
-    check(holds_sphere, "the rectangle a sphere is tested in holds all of it on the screen");
-    check(is_nearest, "no point of a sphere is nearer than the depth it is tested at");
-#ifdef GI_TESTS_SHADER_DIR
-    const auto shader = read_text(std::string(GI_TESTS_SHADER_DIR) + "/occlusion.sh");
-    const char* lines[] = {
+    check(in_front > 200, "enough of the " + things + " lie in front of the eye");
+    check(holds_points, "the rectangles " + things + " are tested in hold all of them on the screen");
+    check(is_nearest, "no point of the " + things + " is nearer than the depth they are tested at");
+}
+
+void test_occlusion_sphere_bounds()
+{
+    std::mt19937 random(20261231u);
+    std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
+    check_screen_bounds("spheres",
+                        [&](const math::mat4& view_proj, std::function<math::vec3()>& get_point)
+                        {
+                            const math::vec3 center = math::vec3(unit(random), unit(random), unit(random)) * 60.0f;
+                            const float radius = 0.05f + std::abs(unit(random)) * 6.0f;
+                            get_point = [&random, &unit, center, radius]
+                            {
+                                const math::vec3 side(unit(random), unit(random), unit(random));
+                                return center + math::normalize(side + math::vec3(1.0e-4f)) * radius;
+                            };
+                            return get_sphere_bounds(view_proj, center, radius);
+                        });
+    check_occlusion_lines("bounds a sphere", {
         "vec4 reach = u_occlusion[4] * _radius;",
         "float near_w = clip.w - reach.w;",
         "float far_w = clip.w + reach.w;",
         "vec2 low = min(least.xy / near_w, least.xy / far_w);",
         "vec2 high = max(most.xy / near_w, most.xy / far_w);",
         "float nearest = nearerDepth(nearerDepth(least.z / near_w, most.z / near_w), nearerDepth(least.z / far_w, most.z / far_w));",
-    };
-    for(const char* line : lines)
+    });
+}
+
+/// What is_box_occluded (occlusion.sh) takes the box that @p half_edges lead from @p center to the sides of for on the screen, line
+/// by line as the shader does.
+auto get_box_bounds(const math::mat4& view_proj, const math::vec3& center, const std::array<math::vec3, 3>& half_edges) -> screen_bounds
+{
+    const math::vec4 clip = view_proj * math::vec4(center, 1.0f);
+    const math::vec4 x = view_proj * math::vec4(half_edges[0], 0.0f);
+    const math::vec4 y = view_proj * math::vec4(half_edges[1], 0.0f);
+    const math::vec4 z = view_proj * math::vec4(half_edges[2], 0.0f);
+    screen_bounds bounds;
+    bounds.is_in_front = clip.w - std::abs(x.w) - std::abs(y.w) - std::abs(z.w) > 0.0f;
+    bounds.low = math::vec2(1.0e30f);
+    bounds.high = math::vec2(-1.0e30f);
+    for(int i = 0; bounds.is_in_front && i < 8; ++i)
     {
-        check(shader.find(line) != std::string::npos, std::string("occlusion.sh bounds a sphere as the model does: ") + line);
+        const math::vec4 corner =
+            clip + x * ((i & 1) != 0 ? 1.0f : -1.0f) + y * ((i & 2) != 0 ? 1.0f : -1.0f) + z * ((i & 4) != 0 ? 1.0f : -1.0f);
+        const math::vec3 seen = math::vec3(corner) / corner.w;
+        bounds.low = math::min(bounds.low, math::vec2(seen));
+        bounds.high = math::max(bounds.high, math::vec2(seen));
+        bounds.nearest = std::max(bounds.nearest, seen.z);
     }
-#endif
+    return bounds;
+}
+
+void test_occlusion_box_bounds()
+{
+    std::mt19937 random(20270101u);
+    std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
+    const auto make_vector = [&]
+    {
+        return math::vec3(unit(random), unit(random), unit(random));
+    };
+    check_screen_bounds("boxes",
+                        [&](const math::mat4& view_proj, std::function<math::vec3()>& get_point)
+                        {
+                            const math::vec3 center = make_vector() * 60.0f;
+                            const std::array<math::vec3, 3> edges{make_vector() * 4.0f, make_vector() * 4.0f, make_vector() * 0.1f};
+                            get_point = [&random, &unit, center, edges]
+                            {
+                                return center + edges[0] * unit(random) + edges[1] * unit(random) + edges[2] * unit(random);
+                            };
+                            return get_box_bounds(view_proj, center, edges);
+                        });
+    check_occlusion_lines("bounds a box", {
+        "if(u_occlusion[6].z < 1.0 || clip.w - abs(x.w) - abs(y.w) - abs(z.w) <= 0.0)",
+        "vec4 corner = clip + x * ((i & 1) != 0 ? 1.0 : -1.0) + y * ((i & 2) != 0 ? 1.0 : -1.0) + z * ((i & 4) != 0 ? 1.0 : -1.0);",
+        "vec3 seen = corner.xyz / corner.w;",
+        "low = min(low, seen.xy);",
+        "high = max(high, seen.xy);",
+        "nearest = nearerDepth(nearest, seen.z);",
+    });
 }
 
 /// Rolling hills 192 by 128 metres with layer 1 painted fully over a 40 metre square at (70, 10), for the scatter.
@@ -6008,6 +6075,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_gpu_cull_two_pass_layout());
     RUN_CASE(test_occlusion_pyramid_coverage());
     RUN_CASE(test_occlusion_sphere_bounds());
+    RUN_CASE(test_occlusion_box_bounds());
     RUN_CASE(test_scatter_sources(ctx));
     RUN_CASE(test_ground_sink());
     RUN_CASE(test_scatter_cells());

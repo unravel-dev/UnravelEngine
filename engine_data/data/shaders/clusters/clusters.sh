@@ -147,13 +147,23 @@ vec3 ClusterToView(vec4 _row0, vec4 _row1, vec4 _row2, vec3 _position)
 	return vec3(dot(_row0, position), dot(_row1, position), dot(_row2, position));
 }
 
-/// cluster_facing::is_away, with @p _cone a cluster_cone.
-bool ClusterFacesAway(vec4 _viewpoint, vec4 _bounds, uint _cone)
+/// cluster_box::get_half_sizes of the box @p _box.
+vec3 ClusterHalfSizes(uvec4 _box)
+{
+	vec3 steps = vec3(float(_box.w & 255u), float((_box.w >> 8u) & 255u), float((_box.w >> 16u) & 255u));
+	return steps * uintBitsToFloat((_box.w >> 24u) << 23u);
+}
+
+/// cluster_facing::is_away, with @p _bounds a cluster_box and @p _cone a cluster_cone.
+bool ClusterFacesAway(vec4 _viewpoint, uvec4 _bounds, uint _cone)
 {
 	ivec4 parts = ivec4(int(_cone << 24u), int(_cone << 16u), int(_cone << 8u), int(_cone)) >> 24;
 	vec4 cone = vec4(parts) / 127.0;
-	vec3 look = _bounds.xyz * _viewpoint.w - _viewpoint.xyz;
-	return dot(look, cone.xyz) > cone.w * length(look) + _bounds.w * abs(_viewpoint.w);
+	vec3 look = uintBitsToFloat(_bounds).xyz * _viewpoint.w - _viewpoint.xyz;
+	vec3 half_sizes = ClusterHalfSizes(_bounds);
+	float radius = length(half_sizes);
+	float reach = min(radius, dot(half_sizes, abs(cone.xyz)) + cone.w * radius);
+	return dot(look, cone.xyz) > cone.w * length(look) + reach * abs(_viewpoint.w);
 }
 
 #endif // CLUSTERS_SH_HEADER_GUARD

@@ -17,14 +17,14 @@ BUFFER_RO(s_cluster_ranges, uvec4, 2);
 BUFFER_WO(s_cluster_listed, uint, 4);
 
 /// get_least_coarsening of cluster_mesh.h.
-float get_least_coarsening(ClusterPlacement _placement, vec4 _bounds, vec4 _groups, float _leastOwnError, float _mostCoarserError)
+float get_least_coarsening(ClusterPlacement _placement, vec4 _groups, float _leastOwnError, float _mostCoarserError)
 {
 	vec4 groups = place_sphere(_placement, _groups);
 	float distance_to_groups = length(groups.xyz - u_cluster_view[6].xyz);
 	float most_error = _mostCoarserError * _placement.scale * CLUSTER_EXTENT_ERROR_SLACK;
 	float least_error = _leastOwnError * _placement.scale / CLUSTER_EXTENT_ERROR_SLACK;
 	// No group of the chunk is nearer than the near side of what holds them, or farther than its far side.
-	if(get_times_allowed(distance_to_groups - groups.w, most_error) <= 1.0 || !is_seen(_bounds.xyz, _bounds.w))
+	if(get_times_allowed(distance_to_groups - groups.w, most_error) <= 1.0)
 	{
 		return CLUSTER_ENDLESS_ERROR;
 	}
@@ -48,9 +48,7 @@ void main()
 	uint row = (range.y + gl_LocalInvocationID.x) * uint(CLUSTER_CHUNK_ROWS);
 	uvec4 about = s_cluster_chunks[row + 2u];
 	ClusterPlacement placement = get_placement(draw);
-	vec4 bounds = place_sphere(placement, uintBitsToFloat(s_cluster_chunks[row]));
 	float least_coarsening = get_least_coarsening(placement,
-	                                              bounds,
 	                                              uintBitsToFloat(s_cluster_chunks[row + 1u]),
 	                                              uintBitsToFloat(about.x),
 	                                              uintBitsToFloat(about.y));
@@ -60,8 +58,13 @@ void main()
 	{
 		return;
 	}
+	ClusterPlacedBox bounds = place_box(placement, s_cluster_chunks[row]);
+	if(!is_seen(bounds))
+	{
+		return;
+	}
 #if CLUSTER_OCCLUSION
-	if(is_occluded(bounds.xyz, bounds.w))
+	if(is_box_occluded(bounds.center, bounds.half_x, bounds.half_y, bounds.half_z))
 	{
 		if(u_cluster_pass[0].y > 0.0)
 		{

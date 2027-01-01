@@ -25,6 +25,42 @@ struct cluster_sphere
     float radius = 0.0f;
 };
 
+/// A box along the axes of a mesh as the shaders read it: its center, and half of its sizes in steps of a power of two, a byte for
+/// each axis from x in the lowest on and the step's exponent, that of a float, in the highest.
+struct cluster_box
+{
+    float center[3] = {0.0f, 0.0f, 0.0f};
+    uint32_t half_sizes = 0;
+
+    /// The one that holds @p box, with one step to two of room on every side: one that ends where its triangles do may be taken for
+    /// hidden behind them.
+    ENGINE_EXPORT static auto make(const math::bbox& box) -> cluster_box;
+
+    auto get_center() const -> math::vec3
+    {
+        return {center[0], center[1], center[2]};
+    }
+    auto get_half_sizes() const -> math::vec3
+    {
+        const math::vec3 steps(float(half_sizes & 0xFFu), float((half_sizes >> 8u) & 0xFFu), float((half_sizes >> 16u) & 0xFFu));
+        return steps * math::uintBitsToFloat((half_sizes >> 24u) << 23u);
+    }
+    auto get_bounds() const -> math::bbox
+    {
+        const math::vec3 middle = get_center();
+        const math::vec3 reach = get_half_sizes();
+        return {middle - reach, middle + reach};
+    }
+};
+
+/// A cluster_box among the offsets from the view origin, where it may be turned and skewed.
+struct cluster_placed_box
+{
+    math::vec3 center{0.0f};
+    /// From the center to the middle of the side along each axis of the mesh.
+    std::array<math::vec3, 3> half_edges{};
+};
+
 /// The directions the triangles of a cluster face, a cone around an axis, as the shaders read it: a signed byte for each part of
 /// the axis and, highest, for the cutoff, the sine of the widest angle between a triangle's normal and the axis. A value is a
 /// 127th of its byte.
@@ -165,8 +201,8 @@ struct cluster_view
     {
         return get_times_allowed(get_distance(center) - radius, error) > 1.0f;
     }
-    /// Whether the view sees any of the sphere at @p center of radius @p radius.
-    auto sees(const math::vec3& center, float radius) const -> bool;
+    /// Whether the view may see any of @p box: no plane has all of it outside.
+    ENGINE_EXPORT auto sees(const cluster_placed_box& box) const -> bool;
 };
 
 /**
@@ -185,15 +221,19 @@ struct cluster_facing
     ENGINE_EXPORT static auto make(const cluster_view& view, const math::mat4& world, cull_type cull) -> cluster_facing;
 
     /// Whether only culled sides can be seen of a cluster's triangles, which lie in @p bounds and face as @p cone says.
-    auto is_away(const cluster_sphere& bounds, const cluster_cone& cone) const -> bool
+    auto is_away(const cluster_box& bounds, const cluster_cone& cone) const -> bool
     {
-        const math::vec3 center(bounds.center[0], bounds.center[1], bounds.center[2]);
-        const math::vec3 look = center * viewpoint.w - math::vec3(viewpoint);
-        return math::dot(look, cone.get_axis()) > cone.get_cutoff() * math::length(look) + bounds.radius * math::abs(viewpoint.w);
+        const math::vec3 look = bounds.get_center() * viewpoint.w - math::vec3(viewpoint);
+        // What a point of the box may differ in from its center: by half the diagonal at most, or by the box's reach along the axis and
+        // what the cutoff takes of the longer look. The second is next to nothing for what is flat and faces one way, however large.
+        const math::vec3 half_sizes = bounds.get_half_sizes();
+        const float radius = math::length(half_sizes);
+        const float reach = math::min(radius, math::dot(half_sizes, math::abs(cone.get_axis())) + cone.get_cutoff() * radius);
+        return math::dot(look, cone.get_axis()) > cone.get_cutoff() * math::length(look) + reach * math::abs(viewpoint.w);
     }
 };
 
-/// Where a mesh stands, for the spheres of its clusters.
+/// Where a mesh stands, for the boxes of its clusters and the spheres of their groups.
 struct cluster_placement
 {
     /// To offsets from the view origin.
@@ -207,6 +247,7 @@ struct cluster_placement
     {
         return math::vec3(world * math::vec4(sphere.center[0], sphere.center[1], sphere.center[2], 1.0f));
     }
+    ENGINE_EXPORT auto place(const cluster_box& box) const -> cluster_placed_box;
 };
 
 } // namespace unravel

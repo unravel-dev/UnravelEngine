@@ -85,13 +85,17 @@ void cluster_draw_list::add(const stored_clusters& mesh,
     {
         const cluster_range_draw drawn{draw, mesh.first_chunk + range.first_chunk, range.chunk_count};
         const float least_coarsening = get_least_coarsening(view_, placement, range.extent);
+        if(least_coarsening > cluster_most_coarsening || !view_.sees(placement.place(range.extent.bounds)))
+        {
+            continue;
+        }
         if(least_coarsening <= 1.0f)
         {
             ranges_.push_back(drawn);
             cluster_count_ += range.cluster_count;
             triangles += range.triangle_count;
         }
-        else if(least_coarsening <= cluster_most_coarsening)
+        else
         {
             coarser_ranges_.push_back(drawn);
         }

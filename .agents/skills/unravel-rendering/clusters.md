@@ -28,6 +28,9 @@ the buffers.
 - A cluster's error covers what its triangles move, not what they cover: loose pieces, as leaves, would vanish one by one within
   it. `raise_thinned_errors` (`cluster_mesh.cpp`) raises the error of a group that lost too much of its area at full detail.
 
+- A cluster, a chunk and a range are bounded by a `cluster_box` along the mesh's axes, which decides what is out of view, hidden or
+  facing away; a group by a `cluster_sphere`, where its error is measured. A box has a step of room at least on every side: one
+  that ended where a wall's triangles do could be taken for hidden behind them, for good in a view without a second pass.
 - Three tests narrow them down: the CPU lists the ranges a view may draw something of (`cluster_draw_list`), which is all it
   uploads beside the draws; `cluster_chunks.sh` lists the chunks of those, and `cluster_cull.sh` tests the clusters of these. The
   first two are made with what the clusters have in common (`cluster_extent`) and only ever keep too much. A chunk hidden as a

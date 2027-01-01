@@ -30,7 +30,7 @@ namespace
 
 /// The version of what a mesh's file of clusters holds: a new one whenever build_cluster_mesh builds something else from the
 /// same mesh, so files written before read as missing.
-constexpr uint64_t cluster_file_version = 8;
+constexpr uint64_t cluster_file_version = 11;
 
 /// How much a normal that turns by one unit counts as an error, beside a position that moves.
 constexpr float cluster_normal_weight = 0.5f;
@@ -111,6 +111,17 @@ auto merge_spheres(const std::vector<cluster_sphere>& spheres) -> cluster_sphere
                                                               &spheres[0].radius,
                                                               sizeof(cluster_sphere));
     return {{merged.center[0], merged.center[1], merged.center[2]}, merged.radius * cluster_extent_radius_slack};
+}
+
+/// A box that holds the triangles of @p cluster.
+auto make_box(const cluster_source& source, const clodCluster& cluster) -> cluster_box
+{
+    math::bbox box;
+    for(const unsigned int vertex : hpp::span<const unsigned int>(cluster.indices, cluster.index_count))
+    {
+        box.add_point(source.positions[vertex]);
+    }
+    return cluster_box::make(box);
 }
 
 /// What the triangles of @p cluster face.
@@ -264,7 +275,8 @@ public:
 
     void add(const cluster_extent& extent)
     {
-        bounds_.push_back(extent.bounds);
+        const math::bbox bounds = extent.bounds.get_bounds();
+        bounds_.add_point(bounds.min).add_point(bounds.max);
         groups_.push_back(extent.groups);
         least_own_error_ = std::min(least_own_error_, extent.least_own_error);
         most_coarser_error_ = std::max(most_coarser_error_, extent.most_coarser_error);
@@ -272,11 +284,11 @@ public:
 
     auto get_extent() const -> cluster_extent
     {
-        return {merge_spheres(bounds_), merge_spheres(groups_), least_own_error_, most_coarser_error_};
+        return {cluster_box::make(bounds_), merge_spheres(groups_), least_own_error_, most_coarser_error_};
     }
 
 private:
-    std::vector<cluster_sphere> bounds_;
+    math::bbox bounds_;
     std::vector<cluster_sphere> groups_;
     float least_own_error_ = cluster_endless_error;
     float most_coarser_error_ = 0.0f;
@@ -359,7 +371,6 @@ auto get_cluster_config() -> clodConfig
     config.max_vertices = cluster_max_vertices;
     // Groups that follow one another lie together, and with them the clusters of a chunk.
     config.partition_sort = true;
-    config.optimize_bounds = true;
     return config;
 }
 
@@ -402,7 +413,7 @@ auto build_submesh_clusters(mesh& source, uint32_t submesh) -> cluster_mesh
                   for(const clodCluster& cluster : hpp::span<const clodCluster>(clusters, cluster_count))
                   {
                       cluster_record record;
-                      record.bounds = make_sphere(cluster.bounds);
+                      record.bounds = make_box(triangles, cluster);
                       record.cone = make_cone(triangles, cluster);
                       const float own_error = cluster.refined >= 0 ? groups[size_t(cluster.refined)].simplified.error : 0.0f;
                       add_cluster_words(triangles, cluster, uint32_t(group.depth), own_error, record, out);
@@ -504,7 +515,7 @@ auto is_cluster_drawn(const cluster_view& view,
         return view.shows_error(placement.get_center(group.bounds), group.bounds.radius * placement.scale, group.error * placement.scale);
     };
     return shows(clusters.groups[cluster.coarser_group]) && !shows(clusters.groups[cluster.own_group]) &&
-           view.sees(placement.get_center(cluster.bounds), cluster.bounds.radius * placement.scale);
+           view.sees(placement.place(cluster.bounds));
 }
 
 auto get_least_coarsening(const cluster_view& view, const cluster_placement& placement, const cluster_extent& extent) -> float
@@ -514,8 +525,7 @@ auto get_least_coarsening(const cluster_view& view, const cluster_placement& pla
     const float radius = extent.groups.radius * placement.scale;
     const float most_error = extent.most_coarser_error * placement.scale * cluster_extent_error_slack;
     const float least_error = extent.least_own_error * placement.scale / cluster_extent_error_slack;
-    if(view.get_times_allowed(distance - radius, most_error) <= 1.0f ||
-       !view.sees(placement.get_center(extent.bounds), extent.bounds.radius * placement.scale))
+    if(view.get_times_allowed(distance - radius, most_error) <= 1.0f)
     {
         return cluster_endless_error;
     }
