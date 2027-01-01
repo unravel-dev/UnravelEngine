@@ -150,6 +150,11 @@ auto cluster_pass::has_draws() const -> bool
                        });
 }
 
+auto cluster_pass::has_phase_draws() const -> bool
+{
+    return phases_[phase_count_ - 1]->buffers != nullptr;
+}
+
 void cluster_pass::dispatch_revealed(bgfx::ViewId view, const occlusion_pyramid* pyramid)
 {
     const phase_draws& phase = *phases_[phase_count_ - 1];

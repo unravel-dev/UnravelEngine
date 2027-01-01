@@ -62,7 +62,7 @@ uniform vec4 u_cluster_pass[3];
 #define CLUSTER_PIXEL_ROUNDING 0.000001
 
 /// The error allowances that cs_cluster_coarsen.eshader picks from (ClusterCoarsening).
-#define CLUSTER_COARSENING_STEPS 16
+#define CLUSTER_COARSENING_STEPS 32
 
 /// The words of the counters, the first four in the order of GPU_COUNT_* (gpu_counts/gpu_counts.sh). The clusters drawn, their
 /// triangles, and those of them that found no room in the index buffer, so nothing draws them.
@@ -74,19 +74,19 @@ uniform vec4 u_cluster_pass[3];
 /// The clusters and the triangles that each allowance adds to those of the one before, two words each.
 #define CLUSTER_COUNTER_STEPS 4
 /// The chunks that the first of two passes put clusters of aside, and the clusters it drew, from which on lie the second's.
-#define CLUSTER_COUNTER_HIDDEN 36
-#define CLUSTER_COUNTER_FIRST_REVEALED 37
+#define CLUSTER_COUNTER_HIDDEN 68
+#define CLUSTER_COUNTER_FIRST_REVEALED 69
 /// The triangles that cs_cluster_triangles.eshader left, and whether the clusters of the first pass are picked again with a larger
 /// error allowance.
-#define CLUSTER_COUNTER_SHOWN 38
-#define CLUSTER_COUNTER_PICKED_AGAIN 39
+#define CLUSTER_COUNTER_SHOWN 70
+#define CLUSTER_COUNTER_PICKED_AGAIN 71
 /// The chunks that a view may draw something of, 0 once those are picked that found room.
-#define CLUSTER_COUNTER_LISTED 40
+#define CLUSTER_COUNTER_LISTED 72
 /// The triangles that cs_cluster_triangles.eshader drew itself: no draw has them.
-#define CLUSTER_COUNTER_FILLED 41
+#define CLUSTER_COUNTER_FILLED 73
 /// A word a draw: its triangles, until cs_cluster_draw_args.eshader puts there where they start in the index buffer, counted in
 /// triangles: beyond its end for a draw without room. The draws of the first pass, then those of the second.
-#define CLUSTER_COUNTER_DRAWS 42
+#define CLUSTER_COUNTER_DRAWS 74
 
 /// The indirect dispatches: of a group for each cluster that a pass picked, of the cull of the second pass and for what that
 /// picked; to pick the first again of the test of the ranges, of what chooses the error allowance, and for what was picked. Last, of

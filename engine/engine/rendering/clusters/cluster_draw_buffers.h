@@ -23,7 +23,7 @@ constexpr uint32_t cluster_hidden_words = 4;
 /// found room with the view's), two words for each allowance the graphics card tries, the chunks that the first of two passes put
 /// clusters of aside, the clusters it drew, the triangles that show of what was picked, whether the first pass picks again,
 /// the chunks listed, the triangles that the compute shaders drew themselves, then a word a draw of each pass.
-constexpr uint32_t cluster_coarsening_steps = 16;
+constexpr uint32_t cluster_coarsening_steps = 32;
 constexpr uint32_t cluster_counter_clusters = 0;
 constexpr uint32_t cluster_counter_triangles = 1;
 constexpr uint32_t cluster_counter_lost = 2;

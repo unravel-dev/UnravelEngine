@@ -92,6 +92,8 @@ public:
     void dispatch_phase(const occlusion_input& occlusion);
     /// Whether the phases of the run so far draw anything from clusters.
     auto has_draws() const -> bool;
+    /// Whether the phase does.
+    auto has_phase_draws() const -> bool;
     /// Dispatches the second pass of the phase, against @p pyramid (cluster_draw_writer::dispatch_revealed).
     void dispatch_revealed(bgfx::ViewId view, const occlusion_pyramid* pyramid);
     /// Lets go of what the run drew.

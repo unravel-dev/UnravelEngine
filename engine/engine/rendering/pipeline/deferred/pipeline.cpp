@@ -498,12 +498,14 @@ void deferred::render_geometry(const run_context& run)
     else
     {
         // The renderers that receive decals, the decals over them, then the others over the decals: those keep none.
-        const auto receiver_count = size_t(std::distance(visibility_set.begin(), split_decal_receivers(visibility_set)));
-        const auto receivers = visible.first(receiver_count);
-        const auto others = visible.subspan(receiver_count);
+        const decal_split split = split_decal_receivers(visibility_set);
+        const auto receivers = visible.first(split.receiver_count);
+        const auto others = visible.subspan(split.receiver_count);
         // Lines, trails and plants draw in the second phase alone.
         const bool has_undecaled = !others.empty() || has_dynamic_opaque_geometry() || foliage_draw_count_ > 0;
-        run_g_buffer_pass(run, receivers, records, g_buffer_phase::first, !has_undecaled);
+        // Plants and clusters are tested for occlusion, the others are not.
+        const bool has_tested_undecaled = can_test_foliage_occlusion() || split.has_rigid_others;
+        run_g_buffer_pass(run, receivers, records, g_buffer_phase::first, !has_tested_undecaled);
         decal_pass_.run(run.rview, run.render_cam, run.culling, run.params.limits, depth_copy_pass_, mask_pass_, receivers);
         const auto& decal_stats = decal_pass_.get_stats();
         stats_.drawn_decals += decal_stats.decals;
@@ -511,7 +513,7 @@ void deferred::render_geometry(const run_context& run)
         stats_.decal_buffer_runs += decal_stats.is_full_path ? 1u : 0u;
         if(has_undecaled)
         {
-            run_g_buffer_pass(run, others, records, g_buffer_phase::after_decals, true);
+            run_g_buffer_pass(run, others, records, g_buffer_phase::after_decals, has_tested_undecaled);
         }
     }
     drop_stale_occlusion(run);
@@ -648,14 +650,21 @@ void deferred::run_post_process_materials(const run_context& run,
         post_material_pass_.run(run.rview, run.render_cam, run.params.post_process_materials, params, blit_pass_);
 }
 
-auto deferred::split_decal_receivers(visibility_set_models_t& visibility_set) -> visibility_set_models_t::iterator
+auto deferred::split_decal_receivers(visibility_set_models_t& visibility_set) -> decal_split
 {
-    return std::stable_partition(visibility_set.begin(),
-                                 visibility_set.end(),
-                                 [](const visibility_data& element)
-                                 {
-                                     return element.entity.get<model_component>().receives_decals();
-                                 });
+    decal_split split;
+    const auto others = std::stable_partition(visibility_set.begin(),
+                                              visibility_set.end(),
+                                              [&](const visibility_data& element)
+                                              {
+                                                  const auto& model = element.entity.get<model_component>();
+                                                  // Without a mode of its own, one that receives none is skinned.
+                                                  split.has_rigid_others |=
+                                                      model.get_decal_receive() == decal_receive::off && !model.is_skinned();
+                                                  return model.receives_decals();
+                                              });
+    split.receiver_count = size_t(std::distance(visibility_set.begin(), others));
+    return split;
 }
 
 void deferred::begin_velocity_recording(const run_params& params)

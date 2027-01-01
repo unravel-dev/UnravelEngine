@@ -15,7 +15,7 @@ namespace
 /// The render view's data and texture of the pyramid its last frame left (occlusion_pyramid).
 constexpr const char* OCCLUSION_PYRAMID_DATA = "OCCLUSION_PYRAMID";
 constexpr const char* OCCLUSION_PYRAMID_TEXTURE = "OCCLUSION_PYRAMID";
-/// The texture of a phase that others follow: what the last frame left is tested against until the last of them.
+/// The texture of a phase before others that test too: until the last of them, what the last frame left is tested against.
 constexpr const char* OCCLUSION_PHASE_TEXTURE = "OCCLUSION_PHASE_PYRAMID";
 
 /// The views a phase of the G-buffer makes to test occlusion (deferred::occlusion_test).
@@ -41,6 +41,11 @@ auto deferred::begin_occlusion_test(const run_context& run, const cluster_pass* 
         const bool is_current = pyramid != nullptr && gfx::get_render_frame() - pyramid->frame <= run.culling.max_depth_age;
         return {.input = {.pyramid = is_current ? pyramid : nullptr}};
     }
+    if(has_run_pyramid_)
+    {
+        // Seen from the same place in the same frame: what it hides is hidden for good.
+        return {.input = {.pyramid = pyramid}};
+    }
     // The views must follow the G-buffer view's in one frame: ids running out between them would flush it.
     if(gfx::render_pass::get_passes_left() < OCCLUSION_VIEW_COUNT)
     {
@@ -64,24 +69,26 @@ auto deferred::begin_occlusion_test(const run_context& run, const cluster_pass* 
     return test;
 }
 
-void deferred::finish_occlusion_test(const run_context& run, const occlusion_test& test, cluster_pass* clusters, bool is_last_phase)
+void deferred::finish_occlusion_test(const run_context& run, const occlusion_test& test, cluster_pass* clusters, bool keeps_pyramid)
 {
-    const bool has_tested = has_culled_foliage() || (clusters != nullptr && clusters->has_draws());
-    // The pyramid of a phase that others follow serves its second pass alone.
-    const bool has_reader = is_last_phase || test.input.has_second_pass;
+    // The pyramid for the next frame serves what any phase tested, another one the second pass of its own phase alone.
+    const bool has_tested =
+        has_culled_foliage() || (clusters != nullptr && (keeps_pyramid ? clusters->has_draws() : clusters->has_phase_draws()));
+    const bool has_reader = keeps_pyramid || test.input.has_second_pass;
     if(!test.builds_pyramid() || !has_tested || !has_reader)
     {
         return;
     }
     APP_SCOPE_PERF("Rendering/Occlusion Pyramid");
     const auto desc = hiz_pass::get_farthest_desc(run.render_size);
-    const auto& texture = is_last_phase ? run.rview.tex_acquire(OCCLUSION_PYRAMID_TEXTURE, desc)
+    const auto& texture = keeps_pyramid ? run.rview.tex_acquire(OCCLUSION_PYRAMID_TEXTURE, desc)
                                         : run.rview.tex_acquire_transient(OCCLUSION_PHASE_TEXTURE, desc);
     const occlusion_pyramid built = build_occlusion_pyramid(run, test, texture);
     const occlusion_pyramid* pyramid = built.texture ? &built : nullptr;
-    if(is_last_phase && pyramid != nullptr)
+    if(keeps_pyramid && pyramid != nullptr)
     {
         run.rview.data().get_or_emplace<occlusion_pyramid>(OCCLUSION_PYRAMID_DATA) = built;
+        has_run_pyramid_ = true;
     }
     if(test.input.has_second_pass)
     {

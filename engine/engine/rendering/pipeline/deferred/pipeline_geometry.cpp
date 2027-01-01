@@ -402,7 +402,7 @@ void deferred::run_g_buffer_pass(const run_context& run,
                                  hpp::span<const visibility_data> visibility_set,
                                  model_render_records& records,
                                  g_buffer_phase phase,
-                                 bool is_last_phase)
+                                 bool keeps_pyramid)
 {
     APP_SCOPE_PERF("Rendering/G-Buffer Pass");
 
@@ -410,6 +410,7 @@ void deferred::run_g_buffer_pass(const run_context& run,
     const bool has_subsurface = run.params.limits.subsurface;
 
     const bool is_first_phase = phase == g_buffer_phase::first;
+    has_run_pyramid_ = has_run_pyramid_ && !is_first_phase;
     // Its dispatches run before the draws of this pass.
     cluster_pass* clusters = begin_cluster_phase(run, phase);
     gfx::render_pass pass(is_first_phase ? "G-Buffer/Pass" : "G-Buffer/After Decals");
@@ -534,7 +535,7 @@ void deferred::run_g_buffer_pass(const run_context& run,
         submit_terrain(pass, camera);
     }
     g_buffer_stencil_ = BGFX_STENCIL_NONE;
-    finish_occlusion_test(run, occlusion, clusters, is_last_phase);
+    finish_occlusion_test(run, occlusion, clusters, keeps_pyramid);
     bgfx::discard();
 }
 

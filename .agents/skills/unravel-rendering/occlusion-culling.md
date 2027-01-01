@@ -12,8 +12,10 @@ the G-buffer's phases, or adding something else that is culled this way.
   pass follows is not drawn: whoever sets one up dispatches both.
 - The second pass's draws are submitted with the first's, into a later view with `BGFX_DISCARD_NONE`: replaying the submit
   path costs the main thread a whole pass again. A pass that draws the same geometry again (velocity, a debug view) draws both.
-- With decals in view the G-buffer has two phases, each with a pyramid of its own; the last one's stays for the next frame.
-  What only the second phase draws hides nothing from the second pass of the first.
+- With decals in view the G-buffer has two phases. The last one that draws plants or rigid models builds the pyramid that stays
+  for the next frame (`keeps_pyramid`); a phase before it builds one of its own, for its second pass. A phase after it tests against
+  the pyramid of its own frame, which needs no second pass (`has_run_pyramid_`). What only the second phase draws hides nothing
+  from the second pass of the first.
 - The pyramid holds the farthest depth, from half the G-buffer's size down, 3 texels along an odd dimension
   (`hiz_pass::get_farthest_desc`, `cs_hiz_downsample.eshader`). The screen traces march another one, of the nearest
   depth. The GI fog volume reads the farthest one for its hidden cells. A reader takes every texel

@@ -594,12 +594,13 @@ private:
     /// Draws the visible models into the G-buffer; without subsurface in the run's limits (feature_limits::subsurface),
     /// with every subsurface color black.
     /// @param records The records of the models' scene.
-    /// @param is_last_phase Whether the G-buffer is whole after this phase.
+    /// @param keeps_pyramid Whether this is the last phase that draws anything tested for occlusion: the pyramid of the depth
+    /// after it then serves the next frame.
     void run_g_buffer_pass(const run_context& run,
                            hpp::span<const visibility_data> visibility_set,
                            model_render_records& records,
                            g_buffer_phase phase,
-                           bool is_last_phase);
+                           bool keeps_pyramid);
     /// Produces the per-pixel velocity (motion vector) buffer ("VELOCITY", RGBA16F, uv delta
     /// uv_curr - uv_prev): a fullscreen camera-motion pass reconstructed from depth, then the
     /// movers (has_motion models) drawn over it with true per-object motion, depth-tested
@@ -662,9 +663,15 @@ private:
     };
     /// Draws @p lone into the G-buffer @p pass.
     void draw_lone_model(gfx::render_pass& pass, const lone_model& lone, const run_context& run);
+    /// The models that receive decals, at the front of the visible ones, and the others.
+    struct decal_split
+    {
+        size_t receiver_count{};
+        /// Whether some of the others is not skinned, so that clusters may draw it.
+        bool has_rigid_others{};
+    };
     /// Moves the models that receive decals to the front of @p visibility_set, keeping their order.
-    /// @return The end of the receivers.
-    static auto split_decal_receivers(visibility_set_models_t& visibility_set) -> visibility_set_models_t::iterator;
+    static auto split_decal_receivers(visibility_set_models_t& visibility_set) -> decal_split;
     /// Decides whether this run has a velocity buffer, and asks the models to record their motion for it.
     void begin_velocity_recording(const run_params& params);
     /// The reflections ahead of the lighting: the probe layer, then SSR's traced layer over the Hi-Z pyramid it marches.
@@ -960,6 +967,7 @@ private:
      * @brief How a phase of the G-buffer leaves out the plants and clusters that are hidden. Its first pass draws what the
      * pyramid of the last frame's depth does not hide and puts the rest aside. Once the phase is drawn, the pyramid is built
      * anew, and a second pass draws what it does not hide of that, so what came into sight is there in the same frame.
+     * A phase after the one whose pyramid serves the next frame has that to test against, and no second pass.
      */
     struct occlusion_test
     {
@@ -997,9 +1005,9 @@ private:
      * @param clusters What the phase draws from clusters, or null.
      */
     auto begin_occlusion_test(const run_context& run, const cluster_pass* clusters, bool draws_foliage) -> occlusion_test;
-    /// Builds the pyramid of what the phase drew and dispatches the second pass. That of the last phase holds all that the run
-    /// draws, and serves the next frame.
-    void finish_occlusion_test(const run_context& run, const occlusion_test& test, cluster_pass* clusters, bool is_last_phase);
+    /// Builds the pyramid of what the run drew so far and dispatches the second pass of the phase. With @p keeps_pyramid it serves
+    /// the next frame.
+    void finish_occlusion_test(const run_context& run, const occlusion_test& test, cluster_pass* clusters, bool keeps_pyramid);
     /// Lets @p pass draw into the run's G-buffer as its camera sees it.
     void bind_g_buffer_view(const run_context& run, gfx::render_pass& pass) const;
     /// Builds the pyramid of the G-buffer's depth in the views of @p test, into @p texture, with how that depth was drawn. Its
@@ -1182,6 +1190,9 @@ private:
     /// The fragment shader of the velocity programs, which graph materials whose World Position Offset moves their
     /// vertices pair with their own vertex shader (graph_material_programs::begin_moved_vertices).
     asset_handle<gfx::shader> velocity_fragment_shader_;
+    /// Whether a phase of this run built the pyramid that serves the next frame. Phases after it test against that one and build
+    /// none of their own.
+    bool has_run_pyramid_ = false;
     /// The G-buffer pass of this run drew a graph material whose World Position Offset animates: the velocity pass
     /// looks for still models drawn with one.
     bool draws_animated_offsets_{};
