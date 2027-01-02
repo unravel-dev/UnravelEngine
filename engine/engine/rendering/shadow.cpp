@@ -1183,8 +1183,9 @@ auto shadowmap_generator::tests_occlusion(uint8_t view) const -> bool
     {
         return false;
     }
-    const drawn_cascade& last = *drawn_cascades_[view];
-    return (parts_[view] ? last.listed_in_part : last.listed_clusters) >= get_least_tested_clusters(current_shadow_map_size_);
+    // The pyramids are of the whole map, however little of it is drawn.
+    const float drawn_share = parts_[view] ? parts_[view]->tiles.get_share() : 1.0f;
+    return float(drawn_cascades_[view]->listed_clusters) * drawn_share >= float(get_least_tested_clusters(current_shadow_map_size_));
 }
 
 auto shadowmap_generator::holds_clip_depth() const -> bool
@@ -2440,11 +2441,7 @@ void shadowmap_generator::submit_clustered_casters(uint8_t view,
     collector.prepare_batches({});
     shadow_cluster_draws& draws = *get_cluster_draws();
     const cluster_draw_buffers* buffers = draws.dispatch(view_id, seen, collector, occlusion, fill);
-    if(part)
-    {
-        drawn.listed_in_part = draws.get_listed_clusters();
-    }
-    else
+    if(!part)
     {
         drawn.listed_clusters = draws.get_listed_clusters();
         drawn.is_filled = buffers != nullptr && buffers->fill != cluster_fill::nothing;

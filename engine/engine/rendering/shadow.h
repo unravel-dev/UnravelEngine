@@ -790,9 +790,8 @@ private:
     struct drawn_cascade
     {
         shadow_map_place place;
-        /// How many clusters there were to pick from, for the whole map and for the last part of one.
+        /// How many clusters there were to pick from for the whole map.
         uint32_t listed_clusters = 0;
-        uint32_t listed_in_part = 0;
         /// Its small triangles were drawn without the rasterizer.
         bool is_filled = false;
     };

@@ -121,6 +121,13 @@ auto raster_tiles::is_full() const -> bool
     return std::all_of(rows_.begin(), rows_.end(), [](std::uint16_t row) { return row == 0xffff; });
 }
 
+auto raster_tiles::get_share() const -> float
+{
+    std::uint32_t count = 0;
+    for_each_run([&](std::uint32_t, std::uint32_t, std::uint32_t run) { count += run; });
+    return float(count) / float(side * side);
+}
+
 auto raster_tiles::get_extent() const -> extent
 {
     extent result{side, side, 0, 0};

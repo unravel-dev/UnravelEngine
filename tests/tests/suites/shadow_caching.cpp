@@ -524,11 +524,11 @@ void test_raster_tiles()
     tiles.for_each_run([&](uint32_t column, uint32_t row, uint32_t count) { runs.push_back({column, row, count}); });
     check(runs == std::vector<std::array<uint32_t, 3>>{{2u, 3u, 3u}, {7u, 3u, 9u}}, "a row is split where it has a gap");
 
-    check(!tiles.is_full(), "a part is not the whole map");
+    check(!tiles.is_full() && tiles.get_share() == 12.0f / 256.0f, "a part is not the whole map");
     tiles.add(make_rect(-1.0f, -1.0f, 2.0f, 2.0f));
     runs.clear();
     tiles.for_each_run([&](uint32_t column, uint32_t row, uint32_t count) { runs.push_back({column, row, count}); });
-    check(tiles.is_full() && runs.size() == raster_tiles::side && runs.back()[2] == raster_tiles::side, "all of it is");
+    check(tiles.is_full() && tiles.get_share() == 1.0f && runs.size() == raster_tiles::side && runs.back()[2] == raster_tiles::side, "all of it is");
 
     std::vector<std::array<uint32_t, 2>> bands;
     raster_tiles apart;

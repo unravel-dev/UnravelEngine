@@ -65,6 +65,8 @@ public:
     auto is_empty() const -> bool;
     /// Whether it is the whole target.
     auto is_full() const -> bool;
+    /// How much of the target it is, 1 for all of it.
+    auto get_share() const -> float;
 
     /// The smallest block of tiles around all of them, which are not none.
     auto get_extent() const -> extent;

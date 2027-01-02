@@ -53,6 +53,8 @@ Under a light that stands still a caster that moves has only its part of each ca
   apart have a wide extent and few tiles: what tests only the frustum, which goes around the extent, draws far more.
 - A caster that is no model (a patch of terrain, plants, a trail) is known by its shadow key and its box, as nothing names it from
   frame to frame: a key has to tell all that its shadow shows.
+- The pyramids that hide clusters cover the whole map, so a part builds them only where its share of the map's clusters pays for
+  them (`tests_occlusion`).
 - Only maps that hold the depth of clip space are drawn in part (`holds_clip_depth`); others are drawn whole.
 - To check a change: move casters for a while, then compare with the same maps drawn whole at the same placement (turn Cluster
   Rendering off and on). They match within capture noise.
