@@ -2526,6 +2526,11 @@ auto particle_emitter_component::collect_mesh_shadow_instances(std::vector<shado
     return is_collected;
 }
 
+auto particle_emitter_component::has_unbounded_mesh_shadow() const -> bool
+{
+    return draws_with(mesh_model_, &graph_material::has_unbounded_shadow);
+}
+
 auto particle_emitter_component::get_mesh_shadow_key() const -> uint64_t
 {
     std::size_t key = XXH3_64bits(mesh_transforms_.data(), mesh_transforms_.size() * sizeof(math::mat4));

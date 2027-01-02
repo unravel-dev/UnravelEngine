@@ -166,6 +166,11 @@ auto instanced_cluster::get_mesh_shadow_key() const -> uint64_t
     return key;
 }
 
+auto instanced_cluster::has_unbounded_mesh_shadow() const -> bool
+{
+    return owner_->draws_[draw_].has_unbounded_shadow;
+}
+
 void instanced_draw_list::add(const draw_settings& settings,
                               hpp::span<const math::mat4> transforms,
                               hpp::span<const math::mat4> previous)
@@ -540,6 +545,7 @@ void instanced_draw_list::build_draw_parts(draw& item)
     item.offset_padding = 0.0f;
     item.has_animated_offset = false;
     item.has_animated_shadow = false;
+    item.has_unbounded_shadow = false;
     const uint32_t stride = get_stride(item);
     // A material instance draws in place of the shared material in every slot; without overrides it is the shared
     // material itself.
@@ -642,6 +648,7 @@ void instanced_draw_list::add_part(draw& item, instanced_part part, const packed
         }
         item.has_animated_offset = item.has_animated_offset || graph->is_world_position_offset_animated();
         item.has_animated_shadow = item.has_animated_shadow || graph->is_shadow_animated();
+        item.has_unbounded_shadow = item.has_unbounded_shadow || graph->has_unbounded_shadow();
     }
     auto& packed = parts_.emplace_back();
     packed.part = std::move(part);

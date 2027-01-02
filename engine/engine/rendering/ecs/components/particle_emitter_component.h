@@ -819,6 +819,7 @@ public:
      * shadows read of the materials. Unchanged while the emitter is paused or frozen, so a cached shadow map keeps it.
      */
     auto get_mesh_shadow_key() const -> uint64_t override;
+    auto has_unbounded_mesh_shadow() const -> bool override;
     /// Builds the model the particles draw once the render mesh has loaded, and again when the mesh or the
     /// material changes. Main thread (it resolves the mesh's materials).
     void refresh_render_mesh();

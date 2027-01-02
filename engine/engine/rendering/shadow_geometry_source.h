@@ -66,6 +66,10 @@ public:
     /// What the shadow draws, as a key: a cached shadow map is reused while it does not change.
     [[nodiscard]] virtual auto get_shadow_key() const -> uint64_t = 0;
 
+    /// Whether a material may cast the shadow from outside the world box of the caster entry (graph_material::has_unbounded_shadow).
+    /// Asked only while a graph material alive has such a shadow.
+    [[nodiscard]] virtual auto has_unbounded_shadow() const -> bool = 0;
+
     /// Whether the source draws its shadow with its own programs (submit_own_shadow), as a terrain's vertices come
     /// from its heights, rather than through bind_shadow_geometry and the material's programs.
     [[nodiscard]] virtual auto draws_own_shadow() const -> bool

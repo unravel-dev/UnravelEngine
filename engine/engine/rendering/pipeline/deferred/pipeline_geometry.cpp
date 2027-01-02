@@ -151,20 +151,6 @@ auto deferred::begin_model_offset_velocity_program(const material& mat,
 
 namespace
 {
-/// Whether a material @p mdl draws with moves its vertices by a World Position Offset that animates: the model moves
-/// though it stands still (graph_material::is_world_position_offset_animated).
-auto has_animated_offset(const model& mdl) -> bool
-{
-    bool is_animated = false;
-    mdl.for_each_loaded_render_material(
-        [&is_animated](const material& mat)
-        {
-            const auto* graph = mat.safe_cast<graph_material>();
-            is_animated = is_animated || (graph != nullptr && graph->is_world_position_offset_animated());
-        });
-    return is_animated;
-}
-
 /// What a draw of the G-buffer does to the stencil that surface overdraw view @p debug_pass shows: one more where it is in
 /// front of what is drawn, and for the layers where it is behind it too.
 auto get_surface_count_stencil(int debug_pass) -> uint32_t
@@ -1019,7 +1005,7 @@ void deferred::run_velocity_pass(const run_context& run)
                 continue;
             }
             // A still model moves too while a World Position Offset of its materials animates.
-            if(!model_comp.has_motion() && !(draws_animated_offsets_ && has_animated_offset(model)))
+            if(!model_comp.has_motion() && !(draws_animated_offsets_ && draws_with(model, &graph_material::is_world_position_offset_animated)))
             {
                 continue;
             }

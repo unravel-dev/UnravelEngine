@@ -219,6 +219,12 @@ auto deferred::terrain_shadow_caster::get_shadow_key() const -> uint64_t
     return key;
 }
 
+auto deferred::terrain_shadow_caster::has_unbounded_shadow() const -> bool
+{
+    // The heights alone place its vertices.
+    return false;
+}
+
 auto deferred::terrain_shadow_caster::draws_own_shadow() const -> bool
 {
     return true;

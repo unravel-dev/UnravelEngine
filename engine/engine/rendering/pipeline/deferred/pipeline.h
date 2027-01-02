@@ -813,6 +813,7 @@ private:
         [[nodiscard]] auto bind_shadow_geometry() const -> bool override;
         [[nodiscard]] auto get_shadow_material() const -> const material& override;
         [[nodiscard]] auto get_shadow_key() const -> uint64_t override;
+        [[nodiscard]] auto has_unbounded_shadow() const -> bool override;
 
         /// Keeps the material alive for the frame.
         std::shared_ptr<material> drawn;
@@ -873,6 +874,7 @@ private:
         [[nodiscard]] auto bind_shadow_geometry() const -> bool override;
         [[nodiscard]] auto get_shadow_material() const -> const material& override;
         [[nodiscard]] auto get_shadow_key() const -> uint64_t override;
+        [[nodiscard]] auto has_unbounded_shadow() const -> bool override;
         [[nodiscard]] auto draws_own_shadow() const -> bool override;
         [[nodiscard]] auto submit_own_shadow(const shadow_own_draw& draw) const -> bool override;
 
@@ -927,6 +929,7 @@ private:
         [[nodiscard]] auto bind_shadow_geometry() const -> bool override;
         [[nodiscard]] auto get_shadow_material() const -> const material& override;
         [[nodiscard]] auto get_shadow_key() const -> uint64_t override;
+        [[nodiscard]] auto has_unbounded_shadow() const -> bool override;
         [[nodiscard]] auto draws_own_shadow() const -> bool override;
         [[nodiscard]] auto submit_own_shadow(const shadow_own_draw& draw) const -> bool override;
 

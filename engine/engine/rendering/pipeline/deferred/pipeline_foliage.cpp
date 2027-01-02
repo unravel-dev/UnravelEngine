@@ -224,6 +224,18 @@ auto deferred::foliage_shadow_caster::get_shadow_key() const -> uint64_t
     return key;
 }
 
+auto deferred::foliage_shadow_caster::has_unbounded_shadow() const -> bool
+{
+    for(size_t t = 0; draw != nullptr && t < std::min(draw->types.size(), draw->input.types.size()); ++t)
+    {
+        if(draw->input.types[t].is_drawn && draw->types[t].has_unbounded_shadow)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 auto deferred::foliage_shadow_caster::draws_own_shadow() const -> bool
 {
     return true;

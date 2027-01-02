@@ -287,17 +287,7 @@ auto model::get_lod_unseen_sizes() const -> lod_unseen_sizes
 
 auto model::has_vertex_offsets() const -> bool
 {
-    bool is_moved = false;
-    if(graph_material::has_vertex_offsets())
-    {
-        for_each_loaded_render_material(
-            [&is_moved](const material& mat)
-            {
-                const auto* graph = mat.safe_cast<graph_material>();
-                is_moved = is_moved || (graph != nullptr && graph->uses_world_position_offset());
-            });
-    }
-    return is_moved;
+    return graph_material::has_vertex_offsets() && draws_with(*this, &graph_material::uses_world_position_offset);
 }
 
 auto model::read_levels(const mesh* loaded) const -> model_levels

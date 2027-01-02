@@ -57,7 +57,7 @@ Under a light that stands still a caster that moves has only its part of each ca
   them (`tests_occlusion`).
 - Only maps that hold the depth of clip space are drawn in part (`holds_clip_depth`); others are drawn whole.
 - A material that moves vertices without a Max Offset casts outside its caster's box (`graph_material::has_unbounded_shadow`): the
-  cascades that hold such a caster are drawn whole (`find_unbounded_views`).
+  cascades that hold such a caster are drawn whole (`shadow_collection::unbounded_views`). Each source of casters answers for its materials.
 - To check a change: move casters for a while, then compare with the same maps drawn whole at the same placement (turn Cluster
   Rendering off and on). They match within capture noise.
 

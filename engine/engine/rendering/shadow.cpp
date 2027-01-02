@@ -303,6 +303,16 @@ auto shadow_matrix_for_view_origin(const float* matrix, const math::vec3& matrix
     return math::mat4(glm::dmat4(math::make_mat4(matrix)) * glm::translate(glm::dmat4(1.0), move));
 }
 
+/// Whether the shadow of @p caster may lie outside of its world bounds. @p record is the one of a model, null for what is none.
+auto is_unbounded_caster(const shadow_visibility_data& caster, const model_cull_record* record) -> bool
+{
+    if(record != nullptr)
+    {
+        return record->has_unbounded_shadow;
+    }
+    return caster.instances != nullptr ? caster.instances->has_unbounded_mesh_shadow() : caster.geometry->has_unbounded_shadow();
+}
+
 } // namespace
 
 auto view_depth_axis::of(const camera& cam) -> view_depth_axis
@@ -1025,7 +1035,7 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
     uint8_t render_views = 0;
     if(!collection.reuse_all && is_directional)
     {
-        render_views = find_stale_cascades(models, view_keys);
+        render_views = find_stale_cascades(models, collection.unbounded_views, view_keys);
     }
     else if(!collection.reuse_all && find_changed_views(collection.content_hash, view_keys) != 0u)
     {
@@ -1416,6 +1426,7 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
         key = mix_key(key, settings_key);
         static_key = mix_key(static_key, settings_key);
     }
+    const bool has_unbounded_materials = graph_material::has_unbounded_shadows();
     caster_facts_.resize(models.size());
     for(size_t caster_index = 0; caster_index < models.size(); ++caster_index)
     {
@@ -1443,14 +1454,16 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
         facts.lod_index = 0;
         facts.content_hash = 0;
         facts.is_mover = true;
-        // What is no model does not tell its materials.
-        facts.is_unbounded = record != nullptr ? record->has_unbounded_shadow : graph_material::has_unbounded_shadows();
         key = mix_key(key, facts.view_mask);
         if(facts.view_mask == 0u)
         {
             continue;
         }
         collection.has_casters = true;
+        if(has_unbounded_materials && is_unbounded_caster(element, record))
+        {
+            collection.unbounded_views |= facts.view_mask;
+        }
         if(!is_model)
         {
             // Playing particles and scripted instances move every frame, as does geometry built for the camera; a
@@ -1757,8 +1770,9 @@ auto shadowmap_generator::find_changed_views(uint64_t content_hash, uint64_t key
     return views;
 }
 
-auto shadowmap_generator::find_stale_cascades(const shadow_map_models_t& models, uint64_t keys[ShadowMapRenderTargets::Count])
-    -> uint8_t
+auto shadowmap_generator::find_stale_cascades(const shadow_map_models_t& models,
+                                              uint8_t unbounded_views,
+                                              uint64_t keys[ShadowMapRenderTargets::Count]) -> uint8_t
 {
     const auto all_views = uint8_t((1u << get_view_count()) - 1u);
     uint8_t views = find_changed_views(0, keys);
@@ -1787,8 +1801,7 @@ auto shadowmap_generator::find_stale_cascades(const shadow_map_models_t& models,
     // The maps whose color holds the depth share the one they are sorted by, and are blurred whole.
     const bool can_draw_parts = holds_clip_depth();
     // Of a caster whose shadow may lie anywhere no tiles are known, neither of those the maps hold nor of those they get.
-    const uint8_t held_unbounded_views = std::exchange(unbounded_views_, find_unbounded_views());
-    const auto unbounded_views = uint8_t(held_unbounded_views | unbounded_views_);
+    const auto placeless_views = uint8_t(std::exchange(held_unbounded_views_, unbounded_views) | unbounded_views);
     for(uint8_t ii = 0; ii < get_view_count(); ++ii)
     {
         if(stale[ii].is_empty())
@@ -1796,21 +1809,11 @@ auto shadowmap_generator::find_stale_cascades(const shadow_map_models_t& models,
             continue;
         }
         views |= uint8_t(1u << ii);
-        const bool is_bounded = (unbounded_views & (1u << ii)) == 0u;
+        const bool is_bounded = (placeless_views & (1u << ii)) == 0u;
         if(can_draw_parts && is_bounded && !stale[ii].is_full())
         {
             narrow_to_part(ii, placements[ii], stale[ii]);
         }
-    }
-    return views;
-}
-
-auto shadowmap_generator::find_unbounded_views() const -> uint8_t
-{
-    uint8_t views = 0;
-    for(const auto& facts : caster_facts_)
-    {
-        views |= facts.is_unbounded ? facts.view_mask : uint8_t(0);
     }
     return views;
 }

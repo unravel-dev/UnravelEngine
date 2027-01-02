@@ -391,6 +391,20 @@ private:
     live_count_registration unbounded_shadow_registration_{live_count_kind::unbounded_shadow};
 };
 
+/// Whether @p question holds for a graph material that @p drawn, a model, draws with now; never waits for one that is loading.
+template<typename Model>
+auto draws_with(const Model& drawn, auto (graph_material::*question)() const->bool) -> bool
+{
+    bool holds = false;
+    drawn.for_each_loaded_render_material(
+        [&holds, question](const material& mat)
+        {
+            const auto* graph = mat.template safe_cast<graph_material>();
+            holds = holds || (graph != nullptr && (graph->*question)());
+        });
+    return holds;
+}
+
 /// The domain @p mat draws in: its graph's (surface, decal or post process); Surface for any other material.
 auto get_material_domain(const material& mat) -> material_domain;
 

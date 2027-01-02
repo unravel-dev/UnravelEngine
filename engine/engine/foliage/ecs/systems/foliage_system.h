@@ -81,6 +81,8 @@ struct foliage_type_draw
     /// Position Offset or an Opacity Mask that animates): its plants near the camera change in their shadows when small
     /// enough (apply_foliage_wind).
     bool has_animated_shadow = false;
+    /// A material of its mesh may cast its shadow from outside the plants' bounds (graph_material::has_unbounded_shadow).
+    bool has_unbounded_shadow = false;
     /// How the type answers the wind (get_foliage_type_wind, foliage_wind.sh's u_foliage_wind): its Wind Bend, its Wind
     /// Flutter, its Wind Distance (very far for none), and how it moves in its shadows (apply_foliage_wind:
     /// FOLIAGE_SHADOW_STILL, FOLIAGE_SHADOW_SWAYS or FOLIAGE_SHADOW_MOVES).

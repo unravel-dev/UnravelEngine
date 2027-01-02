@@ -111,14 +111,14 @@ auto has_any_animated_offset(const std::vector<std::shared_ptr<material>>& mater
 
 /// Whether a material of @p materials that foliage draws (not one of the translucency pass) casts a shadow that changes
 /// every frame.
-auto has_any_animated_shadow(const std::vector<std::shared_ptr<material>>& materials) -> bool
+auto has_any_shadow(const std::vector<std::shared_ptr<material>>& materials, auto (graph_material::*question)() const->bool) -> bool
 {
     return std::any_of(materials.begin(),
                        materials.end(),
-                       [](const std::shared_ptr<material>& mat)
+                       [question](const std::shared_ptr<material>& mat)
                        {
                            const auto* graph = mat ? mat->safe_cast<graph_material>() : nullptr;
-                           return graph != nullptr && !graph->is_forward() && graph->is_shadow_animated();
+                           return graph != nullptr && !graph->is_forward() && (graph->*question)();
                        });
 }
 
@@ -747,7 +747,8 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
         }
         draw.is_foliage_shaded = is_any_foliage_shaded(draw.materials);
         draw.has_animated_offset = has_any_animated_offset(draw.materials);
-        draw.has_animated_shadow = has_any_animated_shadow(draw.materials);
+        draw.has_animated_shadow = has_any_shadow(draw.materials, &graph_material::is_shadow_animated);
+        draw.has_unbounded_shadow = has_any_shadow(draw.materials, &graph_material::has_unbounded_shadow);
         // Its size on screen and its height are the full-detail level's; culling holds every level.
         const auto& detail = draw.mesh_ptr->get_detail_bounds();
         take_foliage_impostor(draw);

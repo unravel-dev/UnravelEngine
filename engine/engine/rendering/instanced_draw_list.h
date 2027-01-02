@@ -32,6 +32,7 @@ public:
     void collect_mesh_runs(instanced_run_list& runs, instanced_layout layout) const override;
     auto collect_mesh_shadow_runs(std::vector<instanced_run_list>& runs, uint8_t view_mask) const -> bool override;
     auto get_mesh_shadow_key() const -> uint64_t override;
+    auto has_unbounded_mesh_shadow() const -> bool override;
 
     /// The layers the instances are on; a camera draws them when its render mask shares one.
     auto get_layer_mask() const -> int;
@@ -196,10 +197,12 @@ private:
         bool has_previous = false;
         /// What its parts' graph materials do (build_draw_parts): how far their World Position Offset moves a vertex at
         /// most, which its clusters' bounds grow by; whether that offset animates, so the draw moves though its
-        /// instances stand still; and whether a shadow they draw changes every frame.
+        /// instances stand still; whether a shadow they draw changes every frame; and whether one may lie outside of the clusters'
+        /// bounds.
         float offset_padding = 0.0f;
         bool has_animated_offset = false;
         bool has_animated_shadow = false;
+        bool has_unbounded_shadow = false;
         /// Its matrices in the input arrays.
         uint32_t input_first = 0;
         uint32_t input_count = 0;

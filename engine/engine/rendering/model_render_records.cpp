@@ -21,17 +21,25 @@ namespace
 /// Fewest models whose records are written across the frame pool: for fewer, waking the pool costs more than writing.
 constexpr uint32_t MIN_PARALLEL_RECORD_WRITES = 1536;
 
-/// Whether @p test, a question of graph_material, holds for a material @p drawn draws with.
-auto has_graph_material(const model& drawn, auto (graph_material::*test)() const->bool) -> bool
+/// Puts into @p record what the materials @p drawn draws with do to its shadow. They are only looked at while a graph material alive does
+/// any of it.
+void find_shadow_traits(const model& drawn, model_cull_record& record)
 {
-    bool holds = false;
+    record.is_shadow_animated = false;
+    record.has_unbounded_shadow = false;
+    if(!record.casts_shadow || (!graph_material::has_animated_shadows() && !graph_material::has_unbounded_shadows()))
+    {
+        return;
+    }
     drawn.for_each_loaded_render_material(
-        [&holds, test](const material& mat)
+        [&record](const material& mat)
         {
-            const auto* graph = mat.safe_cast<graph_material>();
-            holds = holds || (graph != nullptr && (graph->*test)());
+            if(const auto* graph = mat.safe_cast<graph_material>())
+            {
+                record.is_shadow_animated = record.is_shadow_animated || graph->is_shadow_animated();
+                record.has_unbounded_shadow = record.has_unbounded_shadow || graph->has_unbounded_shadow();
+            }
         });
-    return holds;
 }
 
 /// Whether testing @p bounds against a view may tell more than testing @p model_bounds, which hold them: a turned model's
@@ -266,10 +274,7 @@ void model_render_records::write(entt::entity entity,
     // Only shadows pick a level from the record. A box not measured yet may be one of a mesh still loading, whose
     // levels are not known: nothing here waits for it.
     record.lods = record.casts_shadow && record.world_bounds.is_populated() ? drawn.get_lod_switches() : lod_switches{};
-    record.is_shadow_animated =
-        record.casts_shadow && graph_material::has_animated_shadows() && has_graph_material(drawn, &graph_material::is_shadow_animated);
-    record.has_unbounded_shadow =
-        record.casts_shadow && graph_material::has_unbounded_shadows() && has_graph_material(drawn, &graph_material::has_unbounded_shadow);
+    find_shadow_traits(drawn, record);
     record.pass = pass_;
     // A model not measured yet is nowhere: no view and no light finds it.
     if(record.world_bounds.is_populated())

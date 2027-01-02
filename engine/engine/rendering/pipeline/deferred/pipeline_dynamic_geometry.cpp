@@ -216,6 +216,11 @@ auto deferred::dynamic_shadow_caster::get_shadow_key() const -> uint64_t
     return key;
 }
 
+auto deferred::dynamic_shadow_caster::has_unbounded_shadow() const -> bool
+{
+    return graph != nullptr && graph->has_unbounded_shadow();
+}
+
 void deferred::release_dynamic_draws(std::vector<dynamic_draw>& draws, size_t& count)
 {
     for(size_t i = 0; i < count; ++i)

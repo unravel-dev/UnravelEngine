@@ -129,6 +129,10 @@ public:
 
     /// What the shadows draw, as a key: a cached shadow map is reused while it does not change.
     [[nodiscard]] virtual auto get_mesh_shadow_key() const -> uint64_t = 0;
+
+    /// Whether a material may cast the shadows from outside the bounds of the instances (graph_material::has_unbounded_shadow). Asked
+    /// only while a graph material alive has such a shadow.
+    [[nodiscard]] virtual auto has_unbounded_mesh_shadow() const -> bool = 0;
 };
 
 } // namespace unravel
