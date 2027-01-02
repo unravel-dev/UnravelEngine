@@ -181,13 +181,17 @@ auto make_banded_cascades() -> cascade_frustums
 
 /// The views of a light whose maps hold @p cascades, which leave out what lies whole in the one before them of @p nesting (null:
 /// nothing) and are to reach @p seen (null: everything).
-auto make_caster_views(const cascade_frustums& cascades, const cascade_frustums* nesting, const math::frustum* seen = nullptr)
-    -> std::array<shadow_caster_view, CASCADE_COUNT>
+auto make_caster_views(const cascade_frustums& cascades,
+                       const cascade_frustums* nesting,
+                       const math::frustum* seen = nullptr,
+                       float shadow_distance = 200.0f) -> std::array<shadow_caster_view, CASCADE_COUNT>
 {
     std::array<shadow_caster_view, CASCADE_COUNT> views;
     for(uint8_t ii = 0; ii < CASCADE_COUNT; ++ii)
     {
-        views[ii] = {&cascades[ii], nesting != nullptr && ii > 0 ? &(*nesting)[ii - 1] : nullptr, seen};
+        // Under a sun that shines straight down.
+        const math::frustum* left_out = nesting != nullptr && ii > 0 ? &(*nesting)[ii - 1] : nullptr;
+        views[ii] = {&cascades[ii], left_out, seen, math::vec3(0.0f, -1.0f, 0.0f), shadow_distance};
     }
     return views;
 }
@@ -236,7 +240,7 @@ void test_view_mask_nested_cascade_cases()
     check(compute_nested(make_box(math::vec3(0.0f), 500.0f)) == 0b1111, "contained by no cascade -> every cascade");
     const uint8_t actual_unnested = compute_shadow_view_mask(make_caster_views(frustums, nullptr).data(), CASCADE_COUNT, make_box(math::vec3(0.0f), 1.0f));
     check(actual_unnested == 0b1111, "point / spot views are not nested: every touched view is drawn");
-    const uint8_t actual_candidates = compute_shadow_view_mask(nested.data(), CASCADE_COUNT, make_box(math::vec3(5.0f, 0.0f, 0.0f), 1.0f), shadow_reach{}, 0b1110);
+    const uint8_t actual_candidates = compute_shadow_view_mask(nested.data(), CASCADE_COUNT, make_box(math::vec3(5.0f, 0.0f, 0.0f), 1.0f), nullptr, 0b1110);
     check(actual_candidates == 0b0010, "views outside the candidate mask are never drawn");
 
     // The lighting leaves receivers in a cascade's edge band to the next one: a caster held whole by cascade 0 but
@@ -263,7 +267,7 @@ void test_view_mask_submesh_granularity()
     check(model_mask == 0b0011, "the model straddles cascade 0 and is contained by cascade 1");
     const auto compute_submesh = [&](const math::bbox& bounds) -> uint8_t
     {
-        return compute_shadow_view_mask(views.data(), CASCADE_COUNT, bounds, shadow_reach{}, model_mask);
+        return compute_shadow_view_mask(views.data(), CASCADE_COUNT, bounds, nullptr, model_mask);
     };
     check(compute_submesh(make_box(math::vec3(0.0f), 1.0f)) == 0b0001, "a submesh fully inside cascade 0 skips cascade 1 although its model is drawn there");
     check(compute_submesh(make_box(math::vec3(10.0f, 0.0f, 0.0f), 1.0f)) == 0b0010, "a submesh beyond cascade 0 is drawn into cascade 1 only");
@@ -302,7 +306,7 @@ void test_view_mask_matches_old_cascade_loop()
                 const math::bbox submesh_bounds(math::min(first, second), math::max(first, second));
                 // Old: the submesh loop ran ungated. New: gated by the model's mask.
                 const uint8_t expected_views = run_old_cascade_loop(frustums, submesh_bounds, nested_cascades);
-                const uint8_t actual_views = model_mask == 0u ? uint8_t(0u) : compute_shadow_view_mask(views.data(), CASCADE_COUNT, submesh_bounds, shadow_reach{}, model_mask);
+                const uint8_t actual_views = model_mask == 0u ? uint8_t(0u) : compute_shadow_view_mask(views.data(), CASCADE_COUNT, submesh_bounds, nullptr, model_mask);
                 mismatches += actual_views != expected_views ? 1 : 0;
                 nested_breaks += nested_cascades && expected_views != run_old_cascade_loop(frustums, submesh_bounds, false) ? 1 : 0;
             }
@@ -331,30 +335,30 @@ auto make_sky_view_frustum() -> math::frustum
 void test_shadow_reach_rejects_casters_that_cannot_shadow_the_view()
 {
     const auto frustum = make_sky_view_frustum();
-    const math::vec3 sun_direction(0.0f, -1.0f, 0.0f); // straight down
-    shadow_reach reach;
-    reach.light_direction = sun_direction;
-    reach.max_distance = 200.0f;
+    shadow_caster_view view;
+    view.seen = &frustum;
+    view.light_direction = math::vec3(0.0f, -1.0f, 0.0f);
+    view.shadow_distance = 200.0f;
 
     // Ground geometry off to the side: sweeping it DOWN only takes it further from a frustum
     // that points up, so nothing it shadows can be on screen.
     const math::bbox ground_caster = make_box(math::vec3(40.0f, 0.5f, 40.0f), 1.0f);
-    check(!reach.can_reach_view(&frustum, ground_caster), "a caster whose shadow sweeps away from the view is rejected");
+    check(!view.is_shadow_seen(ground_caster), "a caster whose shadow sweeps away from the view is rejected");
 
     // Directly above the camera: its shadow falls straight through the frustum.
     const math::bbox overhead_caster = make_box(math::vec3(0.0f, 30.0f, 0.0f), 1.0f);
-    check(reach.can_reach_view(&frustum, overhead_caster), "a caster sweeping through the view is kept");
+    check(view.is_shadow_seen(overhead_caster), "a caster sweeping through the view is kept");
 
     // Inside the frustum outright - the early-out in test_swept_aabb.
     const math::bbox caster_in_view = make_box(math::vec3(0.0f, 20.0f, 0.0f), 2.0f);
-    check(reach.can_reach_view(&frustum, caster_in_view), "a caster already inside the view is kept");
+    check(view.is_shadow_seen(caster_in_view), "a caster already inside the view is kept");
 
     // Beyond the shadow range up-sun: too far for its shadow to land within the cascades.
     const math::bbox distant_caster = make_box(math::vec3(0.0f, 900.0f, 0.0f), 1.0f);
-    check(!reach.can_reach_view(&frustum, distant_caster), "a caster beyond the shadow range is rejected");
+    check(!view.is_shadow_seen(distant_caster), "a caster beyond the shadow range is rejected");
 
     // Without a view to reach (point / spot lights) nothing is rejected.
-    check(reach.can_reach_view(nullptr, ground_caster), "a reach with no view frustum keeps every caster");
+    check(shadow_caster_view{}.is_shadow_seen(ground_caster), "a view that names no seen one keeps every caster");
 }
 
 /// What holds_shadow_view_mask says of a model must be so for every box inside the model's, with and without a view the
@@ -363,16 +367,11 @@ void test_held_view_mask_is_every_submeshes()
 {
     const auto cascades = make_nested_cascades();
     const auto view = make_sky_view_frustum();
-    shadow_reach reach;
-    reach.light_direction = math::vec3(0.0f, -1.0f, 0.0f);
-    reach.max_distance = 20.0f;
     const math::bsphere lit(math::vec3(4.0f, 0.0f, -3.0f), 18.0f);
-    shadow_reach lamp_reach;
-    lamp_reach.light_bounds = &lit;
-    const std::array<shadow_reach, 3> reaches{reach, shadow_reach{}, lamp_reach};
+    const std::array<const math::bsphere*, 3> lit_spheres{nullptr, nullptr, &lit};
     // What a cascade leaves out may be of where the one before it was.
     const auto last_cascades = make_banded_cascades();
-    const std::array<std::array<shadow_caster_view, CASCADE_COUNT>, 3> light_views{make_caster_views(cascades, &last_cascades, &view),
+    const std::array<std::array<shadow_caster_view, CASCADE_COUNT>, 3> light_views{make_caster_views(cascades, &last_cascades, &view, 20.0f),
                                                                                  make_caster_views(cascades, &last_cascades),
                                                                                  make_caster_views(cascades, nullptr)};
     constexpr int MODEL_COUNT = 40000;
@@ -389,19 +388,19 @@ void test_held_view_mask_is_every_submeshes()
         const math::vec3 center(position(random_engine), position(random_engine), position(random_engine));
         const math::vec3 extents(half_extent(random_engine), half_extent(random_engine), half_extent(random_engine));
         const math::bbox model_bounds(center - extents, center + extents);
-        const shadow_reach& used_reach = reaches[size_t(model_index) % reaches.size()];
+        const math::bsphere* used_sphere = lit_spheres[size_t(model_index) % lit_spheres.size()];
         const auto& used_views = light_views[size_t(model_index) % light_views.size()];
-        const uint8_t model_mask = compute_shadow_view_mask(used_views.data(), CASCADE_COUNT, model_bounds, used_reach);
-        const bool is_held = holds_shadow_view_mask(used_views.data(), model_mask, model_bounds, used_reach);
+        const uint8_t model_mask = compute_shadow_view_mask(used_views.data(), CASCADE_COUNT, model_bounds, used_sphere);
+        const bool is_held = holds_shadow_view_mask(used_views.data(), model_mask, model_bounds, used_sphere);
         held += is_held ? 1 : 0;
         const math::vec3 first = model_bounds.min + (model_bounds.max - model_bounds.min) * math::vec3(unit(random_engine), unit(random_engine), unit(random_engine));
         const math::vec3 second = model_bounds.min + (model_bounds.max - model_bounds.min) * math::vec3(unit(random_engine), unit(random_engine), unit(random_engine));
         const math::bbox submesh_bounds(math::min(first, second), math::max(first, second));
         const uint8_t submesh_mask =
-            compute_shadow_view_mask(used_views.data(), CASCADE_COUNT, submesh_bounds, used_reach, model_mask);
+            compute_shadow_view_mask(used_views.data(), CASCADE_COUNT, submesh_bounds, used_sphere, model_mask);
         tested_apart += submesh_mask != model_mask ? 1 : 0;
         mismatches += is_held && submesh_mask != model_mask ? 1 : 0;
-        unlit += used_reach.light_bounds != nullptr && !model_bounds.intersect(lit) && model_mask != 0u ? 1 : 0;
+        unlit += used_sphere != nullptr && !model_bounds.intersect(lit) && model_mask != 0u ? 1 : 0;
     }
     std::printf("  held masks: %d of %d models, %d submeshes cast elsewhere\n", held, MODEL_COUNT, tested_apart);
     check(mismatches == 0, "a held mask is the one of every box inside (" + std::to_string(mismatches) + " mismatches)");
@@ -413,23 +412,20 @@ void test_shadow_reach_clears_the_whole_view_mask()
 {
     const auto cascades = make_nested_cascades();
     const auto frustum = make_sky_view_frustum();
-    shadow_reach reach;
     const auto everywhere = make_caster_views(cascades, &cascades);
     const auto seen = make_caster_views(cascades, &cascades, &frustum);
-    reach.light_direction = math::vec3(0.0f, -1.0f, 0.0f);
-    reach.max_distance = 200.0f;
 
     // A box every cascade accepts (the cascade slab spans the shadow distance along the light,
     // which is exactly why the cascades cannot reject it) but whose shadow misses the view.
     const math::bbox unreachable = make_box(math::vec3(40.0f, 0.5f, 40.0f), 1.0f);
     const uint8_t without_reach = compute_shadow_view_mask(everywhere.data(), CASCADE_COUNT, unreachable);
-    const uint8_t with_reach = compute_shadow_view_mask(seen.data(), CASCADE_COUNT, unreachable, reach);
+    const uint8_t with_reach = compute_shadow_view_mask(seen.data(), CASCADE_COUNT, unreachable);
     check(without_reach != 0u, "the cascades alone accept this caster");
     check(with_reach == 0u, "the reach test clears the whole mask");
 
     // ... and a caster it keeps still gets the cascade mask it would have had.
     const math::bbox reachable = make_box(math::vec3(0.0f, 4.0f, 0.0f), 1.0f);
-    check(compute_shadow_view_mask(seen.data(), CASCADE_COUNT, reachable, reach)
+    check(compute_shadow_view_mask(seen.data(), CASCADE_COUNT, reachable)
               == compute_shadow_view_mask(everywhere.data(), CASCADE_COUNT, reachable),
           "a caster the reach keeps is unaffected by it");
 }

@@ -142,8 +142,8 @@ struct shadow_uniform_values
     /// Perspective maps: x = texel world size per unit distance along the light axis,
     /// y / z = map width / height per unit distance (spot and point lights).
     float persp_texel_params[4] = {};
-    /// World-space unit vectors along +u and +v of the map, for the receiver-plane bias
-    /// (zero for point lights, whose faces would each need their own pair).
+    /// World-space unit vectors along +u and +v of a spot light's map, for the receiver-plane bias (zero for the other lights, whose
+    /// maps would each need their own pair).
     float axis_u[4] = {};
     float axis_v[4] = {};
 };
@@ -234,18 +234,19 @@ struct caster_test
 {
     std::array<shadow_caster_view, ShadowMapRenderTargets::Count> views;
     uint8_t view_count = 0;
-    shadow_reach reach;
+    /// The sphere around what a point or spot light lights; null for the sun.
+    const math::bsphere* light_bounds = nullptr;
 
     /// @param candidate_mask The views to consider: those of a box around this one.
     auto operator()(const math::bbox& bounds, uint8_t candidate_mask = ALL_SHADOW_VIEWS) const -> uint8_t
     {
-        return compute_shadow_view_mask(views.data(), view_count, bounds, reach, candidate_mask);
+        return compute_shadow_view_mask(views.data(), view_count, bounds, light_bounds, candidate_mask);
     }
 
     /// Whether every box inside @p bounds casts into the views @p view_mask that it does.
     auto holds(const math::bbox& bounds, uint8_t view_mask) const -> bool
     {
-        return holds_shadow_view_mask(views.data(), view_mask, bounds, reach);
+        return holds_shadow_view_mask(views.data(), view_mask, bounds, light_bounds);
     }
 };
 

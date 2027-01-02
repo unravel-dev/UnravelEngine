@@ -197,8 +197,8 @@ uniform vec4 u_csmTexelWorld;
 /// Spot / point: x = texel world size per unit distance along the light axis,
 /// y / z = map width / height per unit distance.
 uniform vec4 u_perspTexelParams;
-/// World-space unit vectors along +u / +v of the map (zero for point lights, whose tetrahedron
-/// faces take the receiver plane from the face matrix, see omniPlaneGradient).
+/// World-space unit vectors along +u / +v of a spot light's map (the maps of the other lights face several
+/// ways: they take the receiver plane from the map's matrix, see csmPlaneGradient and omniPlaneGradient).
 uniform vec4 u_shadowAxisU;
 uniform vec4 u_shadowAxisV;
 
@@ -310,6 +310,15 @@ vec2 shadowPlaneGradient(ShadowReceiver r, vec2 mapExtent, float depthScale)
 {
     return vec2(r.nU, r.nV) * mapExtent * (r.invNdotL * depthScale);
 }
+
+#if SM_CSM
+// The same from the matrix of the cascade, which is a map axis / mapExtent in each row: every cascade is
+// drawn for the way the light shone when it was placed.
+vec2 csmPlaneGradient(ShadowReceiver r, mat4 mtx, vec3 N, float mapExtent, float depthScale)
+{
+    return mul(mtx, vec4(N, 0.0)).xy * (mapExtent * mapExtent * r.invNdotL * depthScale);
+}
+#endif
 
 #if SM_OMNI
 // A tetrahedron face spans about 152 x 128 degrees and most receivers sit far off its axis, where
@@ -466,7 +475,7 @@ ShadowTerms csmCascadeShadow(sampler2D _sampler SHADOW_COMPARE_PARAM, mat4 _mtx,
     float depthScale = u_shadowBiasParams.y;
     float mapExtent = _texelWorld / u_shadowMapTexelSize;
     float bias = shadowDepthBias(_r, _texelWorld, depthScale);
-    vec2 planeGrad = shadowPlaneGradient(_r, vec2_splat(mapExtent), depthScale);
+    vec2 planeGrad = csmPlaneGradient(_r, _mtx, _N, mapExtent, depthScale);
     ShadowTerms terms = makeShadowTerms(computeVisibility(_sampler SHADOW_COMPARE_ARG(_compareSampler)
                                                         , shadowcoord
                                                         , bias

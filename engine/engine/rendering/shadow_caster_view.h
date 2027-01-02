@@ -12,48 +12,19 @@ namespace unravel
 /// Every shadow view is a candidate (compute_shadow_view_mask).
 constexpr uint8_t ALL_SHADOW_VIEWS = 0xFF;
 
-/**
- * @brief Whether a caster's shadow can land anywhere the view can see.
- *
- * A directional light's rays are parallel, so the volume a caster's shadow can ever occupy is
- * its bounds swept along the light direction. If that volume misses the view frustum, nothing
- * the caster shadows is on screen and it can be left out of the cascade.
- *
- * The cascades cannot make this call themselves: their light-space depth range spans the whole
- * shadow distance in BOTH directions (shadow.cpp builds the base ortho as -far .. +far) so that
- * a caster between the sun and a receiver is still in the map. That depth range accepts
- * everything within the shadow distance along the light axis, which is why a scene looked away
- * from still rasterises all of its geometry without this gate.
- *
- * A point or spot light has no such test, its rays diverge, so there is no single sweep direction.
- * Every ray from it to what it lights stays inside the sphere of its reach instead: a caster wholly
- * outside has nothing to shadow.
- *
- * Default-constructed (no sphere) it accepts everything for a shadow view that names no seen one.
- */
-struct ENGINE_EXPORT shadow_reach
-{
-    /// The sphere around what a point or spot light lights; null accepts every caster.
-    const math::bsphere* light_bounds{nullptr};
-    /// Unit direction the light TRAVELS (test_swept_aabb needs it normalized).
-    math::vec3 light_direction{};
-    /// How far along the light a shadow is still within the shadow range.
-    float max_distance{};
-
-    /// Whether the shadow of a caster with the bounds @p world_bounds can fall on something in @p view; on null always.
-    auto can_reach_view(const math::frustum* view, const math::bbox& world_bounds) const -> bool;
-};
-
 /// What decides which casters are drawn into one view of a light's maps.
-struct shadow_caster_view
+struct ENGINE_EXPORT shadow_caster_view
 {
     /// What the view's map holds.
     const math::frustum* frustum{nullptr};
     /// A caster that lies whole in this is left out: no receiver of the view reads it. For a cascade, what it leaves to the one
     /// before it (shadow::held_cascade). Null leaves out none.
     const math::frustum* left_out{nullptr};
-    /// The camera's view that a caster's shadow is to reach; null accepts every caster.
+    /// For a cascade, the camera's view that a caster's shadow is to reach; null accepts every caster.
     const math::frustum* seen{nullptr};
+    /// The unit direction that the shadow falls in, and how far along it: the Shadow Distance.
+    math::vec3 light_direction{};
+    float shadow_distance{};
 
     /// Whether the map takes a caster with @p bounds, a world box or sphere, wherever its shadow falls.
     template<typename Bounds>
@@ -62,6 +33,17 @@ struct shadow_caster_view
         return classify(*frustum, bounds) != math::volume_query::outside &&
                (left_out == nullptr || classify(*left_out, bounds) != math::volume_query::inside);
     }
+
+    /**
+     * @brief Whether the shadow of a caster with the bounds @p world_bounds can land anywhere in @ref seen.
+     *
+     * A directional light's rays are parallel, so its shadow stays within its bounds swept along them. The map cannot turn it down
+     * itself: its depth range spans the Shadow Distance in both directions, so that a caster between the sun and a receiver is in
+     * it, and would take everything along the light.
+     *
+     * The rays of a point or spot light diverge, so its views name no seen one: what it lights bounds its casters instead.
+     */
+    auto is_shadow_seen(const math::bbox& world_bounds) const -> bool;
 
 private:
     static auto classify(const math::frustum& volume, const math::bbox& box) -> math::volume_query
@@ -86,8 +68,8 @@ private:
  *
  * @param views The light's views, @p view_count of them, nearest cascade first.
  * @param world_bounds World AABB of the caster (a whole model, or one submesh instance).
- * @param reach Rejects the caster outright when the light does not reach it, and tells how its
- *              shadow falls.
+ * @param light_bounds The sphere around what a point or spot light lights, which its rays stay in: a caster that lies outside of
+ *                     it has nothing to shadow. Null accepts every caster.
  * @param candidate_mask Views to consider at all; the others stay cleared. For a submesh pass
  *                       the mask of its model: bounds inside the model's reach no view that the
  *                       model does not.
@@ -96,17 +78,17 @@ private:
 ENGINE_EXPORT auto compute_shadow_view_mask(const shadow_caster_view* views,
                               uint8_t view_count,
                               const math::bbox& world_bounds,
-                              const shadow_reach& reach = {},
+                              const math::bsphere* light_bounds = nullptr,
                               uint8_t candidate_mask = ALL_SHADOW_VIEWS) -> uint8_t;
 
 /**
  * @brief Whether compute_shadow_view_mask gives every box inside @p world_bounds the mask @p view_mask it gave those: they
- *        are in one view, whole in it and in what @p reach asks for, and clear of what it leaves out. The submeshes of
+ *        are in one view, whole in it, in the one seen and in @p light_bounds, and clear of what it leaves out. The submeshes of
  *        such a caster need no test of their own.
  */
 ENGINE_EXPORT auto holds_shadow_view_mask(const shadow_caster_view* views,
                             uint8_t view_mask,
                             const math::bbox& world_bounds,
-                            const shadow_reach& reach) -> bool;
+                            const math::bsphere* light_bounds) -> bool;
 
 } // namespace unravel

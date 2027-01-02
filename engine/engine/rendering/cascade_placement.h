@@ -49,10 +49,9 @@ ENGINE_EXPORT auto get_practical_split_depth(float near_depth,
 ENGINE_EXPORT auto get_cascade_fade_start(float far_depth, float border) -> float;
 
 /**
- * @brief What places a directional light's cascades: the light's settings, the camera's lens and where the camera
- * sits and faces in light space.
+ * @brief What a directional light's cascades are sized by: the light's settings and the camera's lens.
  */
-struct cascade_placement_input
+struct cascade_settings
 {
     /// The light's Near Plane: the view depth the first cascade starts at.
     float near_plane = 0.2f;
@@ -76,14 +75,21 @@ struct cascade_placement_input
     /// Whether sizes are rounded to steady values and crops snap to steps of cascade_snap_texels whole texels of absolute light
     /// space, with slack to stay where they are while the camera moves a little (Stabilize).
     bool stabilize = true;
+
+    auto operator==(const cascade_settings& other) const -> bool = default;
+};
+
+/**
+ * @brief What places a directional light's cascades: their settings and where the camera sits and faces in light space.
+ */
+struct cascade_placement_input : cascade_settings
+{
     /// Camera space to light space, bx layout (a point p maps to p * M, the translation in elements 12 to 14): the
     /// camera's inverse view, taken from the cascades' origin, then the light's view, a rotation.
     float camera_to_light[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
                                  0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
     /// The cascades' origin in light space: the snapping grids are fixed in absolute light space.
     double origin_light[3] = {0.0, 0.0, 0.0};
-
-    auto operator==(const cascade_placement_input& other) const -> bool = default;
 };
 
 /// One placed cascade: its crop of light space and the section of the view it is placed over.
@@ -137,6 +143,10 @@ struct cascade_placement
  * holds the nearest part of the view. The placement reads only the camera and the settings, never the scene.
  */
 ENGINE_EXPORT auto place_cascades(const cascade_placement_input& input) -> cascade_placement;
+
+/// Places @p crop over the section of the view it has (place_cascades) once more, for the camera and the light of @p input, whose
+/// settings are those it was sized by. @p is_last: it is the last of its light's.
+ENGINE_EXPORT void place_cascade_again(cascade_crop& crop, const cascade_placement_input& input, bool is_last);
 
 /// Share of a crop's half width on a map of @p map_size texels that receivers can read: less the shaders' edge band and a texel and
 /// a half for the filter on each side.

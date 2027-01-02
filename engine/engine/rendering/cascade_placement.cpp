@@ -30,6 +30,25 @@ struct cascade_lens
     double half_height = 0.0;
 };
 
+/// The view depths that the cascades cover.
+struct cascade_depths
+{
+    double near_depth = 0.0;
+    double far_depth = 0.0;
+};
+
+auto get_cascade_lens(const cascade_settings& settings) -> cascade_lens
+{
+    const double half_height = std::tan(double(settings.fov_y_degrees) * 3.14159265358979323846 / 360.0);
+    return {half_height * double(settings.aspect), half_height};
+}
+
+auto get_cascade_depths(const cascade_settings& settings) -> cascade_depths
+{
+    const double near_depth = std::max(double(settings.near_plane), CASCADE_MIN_NEAR_PLANE);
+    return {near_depth, std::max(double(settings.far_plane), near_depth * 2.0)};
+}
+
 /// Light-space bounds of a section of the view.
 struct cascade_section_bounds
 {
@@ -347,16 +366,29 @@ auto place_cascades(const cascade_placement_input& input) -> cascade_placement
     cascade_placement placement;
     placement.count = std::clamp(input.cascade_count, std::uint32_t(1), max_cascade_count);
 
-    const double near_depth = std::max(double(input.near_plane), CASCADE_MIN_NEAR_PLANE);
-    const double far_depth = std::max(double(input.far_plane), near_depth * 2.0);
-    const double half_height = std::tan(double(input.fov_y_degrees) * 3.14159265358979323846 / 360.0);
-    const cascade_lens lens{half_height * double(input.aspect), half_height};
+    const auto [near_depth, far_depth] = get_cascade_depths(input);
+    const cascade_lens lens = get_cascade_lens(input);
     // Of the cascades before the last.
     const double usable_share = get_cascade_usable_share(input, false);
 
     size_cascades(placement, input, lens, near_depth, far_depth, usable_share);
     place_cascade_sections(placement, input, lens, near_depth, far_depth, usable_share);
     return placement;
+}
+
+void place_cascade_again(cascade_crop& crop, const cascade_placement_input& input, bool is_last)
+{
+    const cascade_lens lens = get_cascade_lens(input);
+    if(is_last)
+    {
+        const auto [near_depth, far_depth] = get_cascade_depths(input);
+        place_last_cascade(crop, input, lens, near_depth, far_depth);
+        return;
+    }
+    const double section_near = double(crop.section_near);
+    const double section_far = double(crop.section_far);
+    const auto bounds = get_cascade_section_bounds(lens, input.camera_to_light, section_near, section_far);
+    place_cascade_over_section(crop, input, bounds, bounds.get_center(2), section_near, section_far);
 }
 
 auto get_cascade_dither_origin(const cascade_crop& crop, const double origin_light[3], std::uint32_t map_size)

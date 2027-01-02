@@ -14,6 +14,11 @@ Sun shadow edges never move while the camera moves or turns (`shadow::place_casc
   as it serves the camera, and places one that no longer does ahead of the camera. In a frame in which all serve, the one that will
   the least longer goes early, so seldom are two drawn in a frame. Each is judged alone against a fresh `place_cascades`: nothing a
   cascade is drawn for may depend on where another one is now.
+- Each cascade is held for the way the light shone when it was placed (`held_cascade::light`), so the cascades of a light that turns
+  have light spaces of their own: what reads a cascade's view, its direction or a box in its space takes that cascade's, never the
+  light's as it stands. One is placed anew once the edge of a shadow would step by half a texel (`cascade_turn_texels`, for a caster a
+  quarter of the Shadow Distance away), and each catches up with a light that stands still. A light too fast for that, or maps that
+  are not kept, draw every cascade at every turn.
 - What a crop may lie off its view (`cascade_slack_share`) draws a kept map less often and leaves receivers less of each crop: the
   cascades before the last lose reach, the last one grows and its texels with it, so its share is a quarter of theirs.
 - The sizes come from the settings and the lens alone (Split 1 to 3, in metres, end the inner cascades' slices).

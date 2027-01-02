@@ -808,11 +808,7 @@ auto shadowmap_generator::get_projection(uint8_t view) const -> ProjType::Enum
 
 auto shadowmap_generator::get_view_transform(uint8_t view) const -> view_transform
 {
-    if(has_cascades())
-    {
-        return {light_view_[0], light_proj_[view]};
-    }
-    return {light_view_[view], light_proj_[get_projection(view)]};
+    return {light_view_[view], light_proj_[has_cascades() ? view : uint8_t(get_projection(view))]};
 }
 
 auto shadowmap_generator::get_view_rect(uint8_t view) const -> view_rect
@@ -900,59 +896,35 @@ void shadowmap_generator::fit_point_map(const light& l)
 void shadowmap_generator::fit_cascades(const light& l, const camera& cam)
 {
     const auto& params = l.directional_shadow_params;
-    // Every cascade looks the same way, whatever the camera does; what it holds is in its projection. +Y is up, or +Z
-    // for a light that shines nearly straight down or up.
-    float(&light_view)[16] = light_view_[0];
-    const bx::Vec3 direction = bx::normalize(bx::Vec3{direction_.x, direction_.y, direction_.z});
-    bx::Vec3 up = {0.0f, 1.0f, 0.0f};
-    if(bx::abs(bx::dot(direction, up)) > 0.99f)
-    {
-        up = {0.0f, 0.0f, 1.0f};
-    }
-    bx::mtxLookAt(light_view, bx::Vec3{0.0f, 0.0f, 0.0f}, direction, up);
-
     // The cascades take offsets from the camera position on a grid of CASCADE_ORIGIN_STEP (origin_): small numbers
     // anywhere in the world, and a still map keeps its matrices (and its cache key) while the camera moves within a
-    // cell. The frustum corners come from the camera-relative inverse view, moved by the camera's place in the cell.
+    // cell.
     cascade_origin_ = hold_cascade_origin(cascade_origin_, cam.get_position());
     origin_ = cascade_origin_;
-    math::mat4 view_inverse = cam.get_view_inverse_relative().get_matrix();
-    view_inverse[3] = math::vec4(cam.get_position() - origin_, 1.0f);
-    // The origin in light space, in double: the texel snapping is done in absolute light space, so the grid
-    // stays fixed to the world wherever the origin is.
-    double origin_light[3] = {};
-    for(int axis = 0; axis < 3; ++axis)
-    {
-        origin_light[axis] = double(origin_.x) * light_view[axis] + double(origin_.y) * light_view[4 + axis] +
-                             double(origin_.z) * light_view[8 + axis];
-    }
 
     values_.cascade_fade_start = get_cascade_fade_start(settings_.far_plane, params.last_border);
     values_.csm_depth = view_depth_axis::of(cam);
     // Fixed sizes placed around the view (held_cascades): edges hold still while the camera moves or turns.
-    cascade_placement_input input;
-    input.near_plane = l.shadow_params.near_plane;
-    input.far_plane = settings_.far_plane;
-    input.split_ends[0] = params.split_1;
-    input.split_ends[1] = params.split_2;
-    input.split_ends[2] = params.split_3;
-    input.fade_start = values_.cascade_fade_start;
-    input.cascade_count = settings_.cascade_count;
-    input.fov_y_degrees = cam.get_fov();
-    input.aspect = cam.get_aspect_ratio();
-    input.map_size = current_shadow_map_size_;
-    input.stabilize = params.stabilize;
-    bx::mtxMul(input.camera_to_light, math::value_ptr(view_inverse), light_view);
-    std::copy(std::begin(origin_light), std::end(origin_light), std::begin(input.origin_light));
-    held_cascades_.update(input, direction_, cam, is_map_caching_enabled());
+    cascade_settings settings;
+    settings.near_plane = l.shadow_params.near_plane;
+    settings.far_plane = settings_.far_plane;
+    settings.split_ends[0] = params.split_1;
+    settings.split_ends[1] = params.split_2;
+    settings.split_ends[2] = params.split_3;
+    settings.fade_start = values_.cascade_fade_start;
+    settings.cascade_count = settings_.cascade_count;
+    settings.fov_y_degrees = cam.get_fov();
+    settings.aspect = cam.get_aspect_ratio();
+    settings.map_size = current_shadow_map_size_;
+    settings.stabilize = params.stabilize;
+    held_cascades_.update(settings, origin_, direction_, cam, is_map_caching_enabled());
 
     // The projection the cascades are cropped from.
     float base_proj[16];
     bx::mtxOrtho(base_proj, -1.0f, 1.0f, -1.0f, 1.0f, -settings_.far_plane, settings_.far_plane, 0.0f, false);
-    const math::mat4 absolute_view = get_absolute_view(0);
     float bias[16];
     make_map_bias(bias);
-    for(uint32_t ii = 0; ii < held_cascades_.get_count(); ++ii)
+    for(uint8_t ii = 0; ii < held_cascades_.get_count(); ++ii)
     {
         const held_cascade& cascade = held_cascades_.get(ii);
         const cascade_crop& crop = cascade.crop;
@@ -961,8 +933,10 @@ void shadowmap_generator::fit_cascades(const light& l, const camera& cam)
         // One texel of this cascade in world units, the unit every bias is expressed in.
         values_.csm_texel_world[ii] = crop.texel_world;
         // Where the world's texel grid starts in the map: the casters' dither keeps to the world's texels with it.
-        cascade_dither_origins_[ii] = get_cascade_dither_origin(crop, origin_light, current_shadow_map_size_);
+        cascade_dither_origins_[ii] = get_cascade_dither_origin(crop, cascade.light.origin, current_shadow_map_size_);
 
+        // Each looks the way the light shone when it was placed, whatever the camera does; what it holds is in its projection.
+        std::copy_n(math::value_ptr(cascade.light.view), 16, light_view_[ii]);
         float crop_matrix[16];
         bx::mtxIdentity(crop_matrix);
         crop_matrix[0] = crop.scale;
@@ -971,6 +945,7 @@ void shadowmap_generator::fit_cascades(const light& l, const camera& cam)
         crop_matrix[13] = crop.offset[1];
         crop_matrix[14] = -crop.depth_center;
         bx::mtxMul(light_proj_[ii], crop_matrix, base_proj);
+        const math::mat4 absolute_view = get_absolute_view(ii);
         light_frustums_[ii].update(absolute_view, math::make_mat4(light_proj_[ii]));
         if(ii > 0)
         {
@@ -982,7 +957,7 @@ void shadowmap_generator::fit_cascades(const light& l, const camera& cam)
 
         float clip_to_map[16];
         bx::mtxMul(clip_to_map, light_proj_[ii], bias);
-        bx::mtxMul(shadow_map_mtx_[ii], light_view, clip_to_map);
+        bx::mtxMul(shadow_map_mtx_[ii], light_view_[ii], clip_to_map);
     }
 }
 
@@ -995,19 +970,10 @@ void shadowmap_generator::update_bias_values()
     params[1] = params[2] = params[3] = 0.0f;
     std::fill(std::begin(values_.axis_u), std::end(values_.axis_u), 0.0f);
     std::fill(std::begin(values_.axis_v), std::end(values_.axis_v), 0.0f);
-    const auto set_axes = [&](const float* view)
-    {
-        // +v of the map runs down the light view's up axis.
-        for(int axis = 0; axis < 3; ++axis)
-        {
-            values_.axis_u[axis] = view[4 * axis];
-            values_.axis_v[axis] = -view[4 * axis + 1];
-        }
-    };
     if(has_cascades())
     {
+        // The axes stay zero: the shader takes each cascade's receiver plane from its matrix, as they may face different ways.
         params[1] = light_proj_[0][10];
-        set_axes(light_view_[0]);
         return;
     }
     const float map_size = float(current_shadow_map_size_);
@@ -1022,7 +988,13 @@ void shadowmap_generator::update_bias_values()
     if(settings_.type == light_type::spot)
     {
         persp[0] = persp[2] / map_size;
-        set_axes(light_view_[0]);
+        // +v of the map runs down the light view's up axis.
+        const float* view = light_view_[0];
+        for(int axis = 0; axis < 3; ++axis)
+        {
+            values_.axis_u[axis] = view[4 * axis];
+            values_.axis_v[axis] = -view[4 * axis + 1];
+        }
         return;
     }
     // Point light: every tetrahedron face covers half the map height; the stencil-packed
@@ -1335,18 +1307,19 @@ auto shadowmap_generator::make_caster_test(const camera& cam) const -> caster_te
     test.view_count = get_view_count();
     if(!has_cascades())
     {
-        test.reach.light_bounds = &light_bounds_;
+        test.light_bounds = &light_bounds_;
         return test;
     }
-    // Directional lights only (see shadow_reach): a cascade leaves out a caster whose shadow cannot reach the view. Resolved
-    // once per pass over the casters - get_frustum() resolves lazily and the caster loops must not be the one to trigger it.
-    test.reach.light_direction = direction_;
-    test.reach.max_distance = settings_.far_plane;
+    // A cascade leaves out a caster whose shadow cannot reach the view. Resolved once per pass over the casters - get_frustum()
+    // resolves lazily and the caster loops must not be the one to trigger it.
     const math::frustum& camera_view = cam.get_frustum();
     for(uint8_t ii = 0; ii < test.view_count; ++ii)
     {
-        const auto* held = held_cascades_.get(ii).seen.find();
+        const held_cascade& cascade = held_cascades_.get(ii);
+        const auto* held = cascade.seen.find();
         test.views[ii].seen = held != nullptr ? held : &camera_view;
+        test.views[ii].light_direction = cascade.light.direction;
+        test.views[ii].shadow_distance = settings_.far_plane;
     }
     return test;
 }
@@ -2330,7 +2303,8 @@ auto shadowmap_generator::make_cluster_view(uint8_t view) const -> cluster_view
 {
     // Of a perspective map, a texel's size is that at a distance of one.
     const float texel = has_cascades() ? values_.csm_texel_world[view] : values_.persp_texel_params[0];
-    const math::vec4 viewpoint = has_cascades() ? math::vec4(-direction_, 0.0f) : math::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+    const math::vec4 viewpoint =
+        has_cascades() ? math::vec4(-held_cascades_.get(view).light.direction, 0.0f) : math::vec4(0.0f, 0.0f, 0.0f, 1.0f);
     const view_rect rect = get_view_rect(view);
     const view_transform transform = get_view_transform(view);
     const math::mat4 view_proj = math::make_mat4(transform.projection) * math::make_mat4(transform.view);
