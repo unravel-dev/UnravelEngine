@@ -1,0 +1,22 @@
+[code]
+/*
+ * A corner of a tile of the target that shows small triangles of a draw which the compute shaders drew (cs_cluster_tiles.eshader).
+ * The pixels work out the rest (cluster_surface.sh), their depth too.
+ */
+
+#include "../common.sh"
+#include "clusters.sh"
+
+void main()
+{
+	uint index = uint(gl_VertexID);
+	uint tile = index >> uint(CLUSTER_TILE_CORNER_BITS);
+	uint corner = ClusterLowBits(index, uint(CLUSTER_TILE_CORNER_BITS));
+	vec2 size = u_viewRect.zw;
+	uint tiles_x = ClusterTileCount(uint(size.x));
+	bool is_whole = tile == uint(CLUSTER_WHOLE_TILE);
+	vec2 low = is_whole ? vec2_splat(0.0) : vec2(float(tile % tiles_x), float(tile / tiles_x)) * float(CLUSTER_TILE_SIDE);
+	vec2 high = is_whole ? size : min(low + float(CLUSTER_TILE_SIDE), size);
+	vec2 pixel = mix(low, high, vec2(float(corner & 1u), float(corner >> 1u)));
+	gl_Position = vec4(pixel / size * 2.0 - 1.0, 0.5, 1.0);
+}

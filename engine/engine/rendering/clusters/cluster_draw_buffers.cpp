@@ -3,6 +3,7 @@
 
 #include <engine/rendering/gpu_resource_utils.h>
 #include <engine/rendering/occlusion_pyramid.h>
+#include <engine/rendering/pipeline/passes/pass_helpers.h>
 
 #include <graphics/eviction.h>
 
@@ -26,6 +27,11 @@ static_assert(cluster_most_triangles / cluster_least_shown < 1u << (32u - cluste
 /// The least entries the buffers are made for.
 constexpr uint32_t cluster_least_entries = 256;
 constexpr uint32_t cluster_least_triangles = 1u << 16u;
+/// The draws that the tiles of a target have room for, on average over all of them, and the words of the buffer for each.
+constexpr uint32_t cluster_draws_of_tile = 3;
+constexpr uint32_t cluster_tile_words = 7;
+static_assert(cluster_tile_draws <= 1u << (32u - cluster_tile_list_bits), "A word names a tile and the draw that it is listed for.");
+static_assert(cluster_max_triangles <= 1u << cluster_triangle_bits, "A pixel names any triangle of a cluster.");
 
 /// A buffer of @p words words within the memory budget of the GPU.
 auto make_counted_uint_buffer(uint32_t words) -> bgfx::DynamicIndexBufferHandle
@@ -53,6 +59,7 @@ cluster_draw_buffers::~cluster_draw_buffers()
     gpu_resource::destroy_handle(hidden);
     gpu_resource::destroy_handle(indices);
     filled.release();
+    tiles.release();
     gpu_resource::destroy_handle(args);
     gpu_resource::destroy_handle(dispatch_args);
 }
@@ -67,21 +74,38 @@ auto cluster_draw_buffers::get_room(const cluster_view& view) -> cluster_room
     return {triangles / cluster_least_shown, triangles};
 }
 
-auto cluster_draw_buffers::reserve_filled(const cluster_raster& raster) -> uint32_t
+void cluster_draw_buffers::reserve_filled(const cluster_raster& raster)
 {
-    const auto pixels = uint32_t(raster.size.x) * uint32_t(raster.size.y);
-    is_filled = true;
+    const auto width = uint32_t(raster.size.x);
+    const auto height = uint32_t(raster.size.y);
+    filled_pixels = width * height;
+    const uint32_t words = fill == cluster_fill::surfaces ? 2 * filled_pixels : filled_pixels;
     filled.last_used_frame = last_used_frame;
-    gpu_resource::reserve_buffer(filled.handle, filled.capacity, {pixels, pixels, pixels}, &make_counted_uint_buffer);
-    return pixels;
+    gpu_resource::reserve_buffer(filled.handle, filled.capacity, {words, words, words}, &make_counted_uint_buffer);
+    if(fill != cluster_fill::surfaces)
+    {
+        return;
+    }
+    const uint32_t tile_count = compute_group_count(width, cluster_tile_side) * compute_group_count(height, cluster_tile_side);
+    // Without room for its tiles, each draw takes a place for one over the whole target.
+    tile_capacity = std::max(cluster_draws_of_tile * tile_count, draw_count);
+    const uint32_t tile_words = tile_capacity * cluster_tile_words;
+    tiles.last_used_frame = last_used_frame;
+    gpu_resource::reserve_buffer(tiles.handle, tiles.capacity, {tile_words, tile_words}, &make_counted_uint_buffer);
 }
 
-void cluster_draw_buffers::reserve(const cluster_draw_list& list, const occlusion_input& occlusion)
+void cluster_draw_buffers::reserve(const cluster_draw_list& list, const occlusion_input& occlusion, cluster_fill wanted_fill)
 {
     using gpu_resource::reserve_buffer;
     draw_count = list.get_draw_count();
     has_second_pass = occlusion.pyramid != nullptr && occlusion.has_second_pass;
-    is_filled = false;
+    fill = wanted_fill;
+    filled_pixels = 0;
+    tile_capacity = 0;
+    if(fill != cluster_fill::nothing)
+    {
+        reserve_filled(list.get_view().raster);
+    }
     const cluster_room& room = list.get_room();
     // Where all it lists has room it needs no more than that; else it may pick any clusters.
     const bool may_pick_again = list.get_most_coarsening() > 1.0f;
@@ -114,7 +138,7 @@ void cluster_draw_buffers::reserve(const cluster_draw_list& list, const occlusio
     }
     reserve_buffer(args,
                    args_capacity,
-                   {get_draw_count(), cluster_least_entries},
+                   {get_draw_count() + get_surface_draw_count(), cluster_least_entries},
                    [](uint32_t count)
                    {
                        return bgfx::createIndirectBuffer(count);

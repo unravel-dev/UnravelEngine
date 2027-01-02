@@ -116,6 +116,9 @@ struct settings
         /// The error a cluster may have on a camera's screen, in pixels of a view UNSEEN_ERROR_VIEW_HEIGHT high
         /// (min_cluster_pixel_error to max_cluster_pixel_error). A larger one draws fewer triangles.
         float cluster_pixel_error{min_cluster_pixel_error};
+        /// Compute shaders draw the small triangles of clusters in a camera's view in place of the rasterizer. It takes GPU memory and
+        /// time for each pixel of the view, and pays only on a graphics card that rasterizes triangles of a few pixels slowly.
+        bool cluster_small_triangles{false};
 
         /// Whether the project draws from clusters: they are batches.
         auto draws_clusters() const -> bool

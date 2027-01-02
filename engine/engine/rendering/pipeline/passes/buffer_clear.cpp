@@ -74,14 +74,39 @@ void buffer_clear::dispatch(uint16_t view_id, bgfx::DynamicIndexBufferHandle buf
     {
         return;
     }
+    bind(buffer, first, count);
+    // Folded into rows past one axis's groups: a large range (the far canopy's sums) needs more than 65535.
+    dispatch_folded_groups(view_id, program_.program->native_handle(), get_group_count(count));
+    program_.program->end();
+}
+
+auto buffer_clear::get_group_count(uint32_t count) -> uint32_t
+{
+    return compute_group_count(count, CLEAR_GROUP_SIZE);
+}
+
+void buffer_clear::dispatch_indirect(uint16_t view_id,
+                                     bgfx::DynamicIndexBufferHandle buffer,
+                                     uint32_t count,
+                                     bgfx::IndirectBufferHandle args,
+                                     uint32_t index) const
+{
+    if(!bgfx::isValid(buffer) || !begin_program(program_.program))
+    {
+        return;
+    }
+    bind(buffer, 0, count);
+    gfx::dispatch_indirect(view_id, program_.program->native_handle(), args, index);
+    program_.program->end();
+}
+
+void buffer_clear::bind(bgfx::DynamicIndexBufferHandle buffer, uint32_t first, uint32_t count) const
+{
     bgfx::setBuffer(CLEAR_BUFFER_STAGE, buffer, bgfx::Access::Write);
     // u_clear_uints: the range's first uint and its length, each in 16-bit halves a float holds exactly; the shader
     // skips the threads past the range's end.
     const math::vec4 range(split_halves(first), split_halves(count));
     gfx::set_uniform(program_.u_clear_uints, range);
-    // Folded into rows past one axis's groups: a large range (the far canopy's sums) needs more than 65535.
-    dispatch_folded_groups(view_id, program_.program->native_handle(), compute_group_count(count, CLEAR_GROUP_SIZE));
-    program_.program->end();
 }
 
 } // namespace unravel

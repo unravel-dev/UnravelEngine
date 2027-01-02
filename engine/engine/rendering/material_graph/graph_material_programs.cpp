@@ -26,6 +26,9 @@ constexpr float MAX_MATERIAL_FRAME_SECONDS = 0.1f;
 /// The variant of a graph material's vertex shader that draws the velocity of @p vertex_variant's draws.
 constexpr const char* VELOCITY_VARIANT = "velocity";
 
+/// The variant of a graph material's shader for begin_cluster_surface().
+constexpr const char* CLUSTER_SURFACE_VARIANT = "cluster_surface";
+
 /// The components of a vec4 register: the normal map layouts of four textures (MATERIAL_GRAPH_NORMAL_CHANNELS_UNIFORM).
 constexpr size_t REGISTER_COMPONENTS = 4;
 
@@ -189,6 +192,18 @@ auto graph_material_programs::begin_moved_vertices(const material& mat,
         submit_camera_position(camera_position);
     }
     return program;
+}
+
+auto graph_material_programs::begin_cluster_surface(const graph_material& mat, const asset_handle<gfx::shader>& vertex_shader) -> gpu_program*
+{
+    const auto shader_object = mat.draws_cluster_surface() ? get_loaded_shader(mat.get_shader()) : nullptr;
+    const auto vertex_object = get_loaded_shader(vertex_shader);
+    if(!shader_object || !vertex_object || !shader_object->find_variant(CLUSTER_SURFACE_VARIANT))
+    {
+        return nullptr;
+    }
+    const program_key_view key{shader_object.get(), vertex_object.get(), shader_object.get(), gfx::shader::DEFAULT_VARIANT, CLUSTER_SURFACE_VARIANT};
+    return begin_entry(key, vertex_shader, mat.get_shader());
 }
 
 auto graph_material_programs::get_position_only_variant(bool is_skinned) -> const char*

@@ -37,22 +37,37 @@ struct ClusterCorner
 	uvec4 about;
 };
 
+/// What the vertices of the cluster at place @p _drawn are read with, but for which of them it is.
+ClusterCorner ClusterFindInstance(uint _drawn)
+{
+	ClusterCorner corner;
+	corner.drawn = _drawn;
+	corner.vertex_word = 0u;
+	corner.instance_row = s_cluster_drawn[_drawn * uint(CLUSTER_DRAWN_WORDS) + 1u] * uint(CLUSTER_INSTANCE_ROWS);
+	corner.about = s_cluster_instances[corner.instance_row + 3u];
+	return corner;
+}
+
+/// The same for vertex @p _vertex of the cluster, whose vertices in the mesh start at @p _first_vertex and take @p _width bits each, from
+/// word @p _vertices_word on.
+ClusterCorner ClusterAtVertex(ClusterCorner _corner, uint _first_vertex, uint _vertices_word, uint _width, uint _vertex)
+{
+	uint vertex = _first_vertex + ClusterReadBits(_vertices_word, _vertex * _width, _width);
+	_corner.vertex_word = vertex * ((_corner.about.z >> uint(CLUSTER_VERTEX_WORDS_SHIFT)) & 255u);
+	return _corner;
+}
+
 ClusterCorner ClusterFindCorner(int _index)
 {
 	uint index = uint(_index);
-	ClusterCorner corner;
-	corner.drawn = index >> uint(CLUSTER_CORNER_BITS);
-	uint first_word = corner.drawn * uint(CLUSTER_DRAWN_WORDS);
-	uint about_vertices = s_cluster_drawn[first_word + uint(CLUSTER_DRAWN_VERTICES) + 1u];
-	uint width = about_vertices >> uint(CLUSTER_FIRST_VERTEX_BITS);
-	uint vertex = ClusterLowBits(about_vertices, uint(CLUSTER_FIRST_VERTEX_BITS))
-	            + ClusterReadBits(s_cluster_drawn[first_word + uint(CLUSTER_DRAWN_VERTICES)],
-	                              ClusterLowBits(index, uint(CLUSTER_CORNER_BITS)) * width,
-	                              width);
-	corner.instance_row = s_cluster_drawn[first_word + 1u] * uint(CLUSTER_INSTANCE_ROWS);
-	corner.about = s_cluster_instances[corner.instance_row + 3u];
-	corner.vertex_word = vertex * ((corner.about.z >> uint(CLUSTER_VERTEX_WORDS_SHIFT)) & 255u);
-	return corner;
+	uint drawn = index >> uint(CLUSTER_CORNER_BITS);
+	uint first_word = drawn * uint(CLUSTER_DRAWN_WORDS) + uint(CLUSTER_DRAWN_VERTICES);
+	uint about_vertices = s_cluster_drawn[first_word + 1u];
+	return ClusterAtVertex(ClusterFindInstance(drawn),
+	                       ClusterLowBits(about_vertices, uint(CLUSTER_FIRST_VERTEX_BITS)),
+	                       s_cluster_drawn[first_word],
+	                       about_vertices >> uint(CLUSTER_FIRST_VERTEX_BITS),
+	                       ClusterLowBits(index, uint(CLUSTER_CORNER_BITS)));
 }
 
 vec3 ClusterReadPosition(ClusterCorner _corner)

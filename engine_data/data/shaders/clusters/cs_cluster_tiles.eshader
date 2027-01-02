@@ -1,0 +1,134 @@
+[variants]
+// default: lists, for each tile of pixels that cs_cluster_triangles.eshader drew itself, the draws that it shows.
+default
+// draws: gives each draw a range of the index buffer for its tiles, and writes its indirect draw.
+draws                     CLUSTER_TILE_RANGES
+// quads: writes the indices of the tiles listed into the ranges of their draws.
+quads                     CLUSTER_TILE_QUADS
+
+[code]
+/*
+ * Finds the tiles that the pixels of each material lie in, of the small triangles that the compute shaders drew for a camera
+ * (cluster_draw_writer::submit_surfaces): a material then goes through its own tiles and not through the whole target. Where the
+ * tiles find no room in the index buffer, each draw that shows anything covers the target instead.
+ */
+
+#include "../bgfx_compute.sh"
+#include "clusters.sh"
+
+BUFFER_RW(s_cluster_counters, uint, 1);
+/// Six indices for each tile there is room for, then a word for each tile listed (CLUSTER_TILE_LIST_BITS).
+BUFFER_RW(s_cluster_tiles, uint, 2);
+#if CLUSTER_TILE_RANGES
+BUFFER_WO(s_cluster_draw_args, uvec4, 3);
+BUFFER_WO(s_cluster_dispatch_args, uvec4, 4);
+#elif !CLUSTER_TILE_QUADS
+/// That of cs_cluster_triangles.eshader.
+uniform vec4 u_cluster_raster[5];
+/// The words of cluster_fill.sh.
+BUFFER_RO(s_cluster_filled, uint, 0);
+/// CLUSTER_DRAWN_WORDS words for each.
+BUFFER_RO(s_cluster_drawn, uint, 3);
+/// cluster_instance, CLUSTER_INSTANCE_ROWS rows each.
+BUFFER_RO(s_cluster_instances, uvec4, 4);
+/// A bit for each draw that the tile has listed.
+#define CLUSTER_TILE_MASK_WORDS (CLUSTER_TILE_DRAWS / 32)
+SHARED uint g_listed[CLUSTER_TILE_MASK_WORDS];
+#endif
+
+#if CLUSTER_TILE_RANGES || CLUSTER_TILE_QUADS
+/// Writes the two triangles of tile @p _tile to place @p _place.
+void write_quad(uint _place, uint _tile)
+{
+	uint first = _place * 6u;
+	uint corner = _tile << uint(CLUSTER_TILE_CORNER_BITS);
+	s_cluster_tiles[first] = corner;
+	s_cluster_tiles[first + 1u] = corner + 1u;
+	s_cluster_tiles[first + 2u] = corner + 2u;
+	s_cluster_tiles[first + 3u] = corner + 2u;
+	s_cluster_tiles[first + 4u] = corner + 1u;
+	s_cluster_tiles[first + 5u] = corner + 3u;
+}
+#endif
+
+#if CLUSTER_TILE_RANGES || CLUSTER_TILE_QUADS
+NUM_THREADS(CLUSTER_TILE_THREADS, 1, 1)
+#else
+NUM_THREADS(CLUSTER_TILE_SIDE, CLUSTER_TILE_SIDE, 1)
+#endif
+void main()
+{
+	uint counters = uint(u_cluster_pass[2].y);
+	uint room = uint(u_cluster_pass[2].z);
+	uint thread = ClusterGroupIndex(gl_WorkGroupID) * uint(CLUSTER_TILE_THREADS) + gl_LocalInvocationIndex;
+#if CLUSTER_TILE_RANGES
+	uint draws = uint(u_cluster_pass[0].z);
+	uint listed = s_cluster_counters[counters + uint(CLUSTER_TILES_LISTED)];
+	bool has_room = listed <= room;
+	if(thread == 0u)
+	{
+		uint groups = has_room ? (listed + uint(CLUSTER_TILE_THREADS) - 1u) / uint(CLUSTER_TILE_THREADS) : 0u;
+		ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_TILES), groups);
+	}
+	if(thread >= draws)
+	{
+		return;
+	}
+	uint counter = counters + uint(CLUSTER_TILES_DRAWS) + thread;
+	uint tiles = s_cluster_counters[counter];
+	uint first;
+	atomicFetchAndAdd(s_cluster_counters[counters + uint(CLUSTER_TILES_PLACED)], tiles, first);
+	if(!has_room)
+	{
+		tiles = min(tiles, 1u);
+		first = thread;
+		write_quad(first, uint(CLUSTER_WHOLE_TILE));
+	}
+	s_cluster_counters[counter] = first;
+	// The draws of the tiles follow those of the passes. Laid out as in cs_cluster_draw_args.eshader.
+	uint place = counters - uint(CLUSTER_COUNTER_DRAWS) + thread;
+	s_cluster_draw_args[place * 2u] = uvec4(tiles * 6u, 1u, first * 6u, 0u);
+	s_cluster_draw_args[place * 2u + 1u] = uvec4(0u, 0u, 0u, 0u);
+#elif CLUSTER_TILE_QUADS
+	if(thread >= s_cluster_counters[counters + uint(CLUSTER_TILES_LISTED)])
+	{
+		return;
+	}
+	uint entry = s_cluster_tiles[room * 6u + thread];
+	uint place;
+	atomicFetchAndAdd(s_cluster_counters[counters + uint(CLUSTER_TILES_DRAWS) + (entry >> uint(CLUSTER_TILE_LIST_BITS))], 1u, place);
+	write_quad(place, ClusterLowBits(entry, uint(CLUSTER_TILE_LIST_BITS)));
+#else
+	for(uint word = gl_LocalInvocationIndex; word < uint(CLUSTER_TILE_MASK_WORDS); word += uint(CLUSTER_TILE_THREADS))
+	{
+		g_listed[word] = 0u;
+	}
+	barrier();
+	uvec2 size = uvec2(u_cluster_raster[0].xy);
+	uvec2 pixel = gl_GlobalInvocationID.xy;
+	bool is_inside = pixel.x < size.x && pixel.y < size.y;
+	uint pixel_word = is_inside ? pixel.y * size.x + pixel.x : 0u;
+	if(!is_inside || s_cluster_filled[pixel_word] == 0u)
+	{
+		return;
+	}
+	uint slot = s_cluster_filled[size.x * size.y + pixel_word] >> uint(CLUSTER_TRIANGLE_BITS);
+	uint instance = s_cluster_drawn[slot * uint(CLUSTER_DRAWN_WORDS) + 1u];
+	uint draw = s_cluster_instances[instance * uint(CLUSTER_INSTANCE_ROWS) + 3u].y;
+	uint bit = 1u << (draw % 32u);
+	uint listed_before;
+	atomicFetchAndOr(g_listed[draw / 32u], bit, listed_before);
+	if((listed_before & bit) != 0u)
+	{
+		return;
+	}
+	uint tile = gl_WorkGroupID.y * ClusterTileCount(size.x) + gl_WorkGroupID.x;
+	uint place;
+	atomicFetchAndAdd(s_cluster_counters[counters + uint(CLUSTER_TILES_LISTED)], 1u, place);
+	atomicAdd(s_cluster_counters[counters + uint(CLUSTER_TILES_DRAWS) + draw], 1u);
+	if(place < room)
+	{
+		s_cluster_tiles[room * 6u + place] = (draw << uint(CLUSTER_TILE_LIST_BITS)) | tile;
+	}
+#endif
+}

@@ -403,6 +403,8 @@ public:
         /// The error a cluster may have in the G-buffer, in pixels of a view UNSEEN_ERROR_VIEW_HEIGHT high
         /// (graphics.cluster_pixel_error). A shadow map goes by its own texels.
         float cluster_pixel_error = UNSEEN_CLUSTER_PIXEL_ERROR;
+        /// Compute shaders draw the small triangles of clusters in the G-buffer (graphics.cluster_small_triangles).
+        bool fills_cluster_triangles = false;
 
         /// Camera runs: called with the lit scene after temporal AA and the scene history the next frame's
         /// reflections read, before the exposure, bloom and tone curve. The image it returns, of the lit scene's

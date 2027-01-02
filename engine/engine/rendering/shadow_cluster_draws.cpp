@@ -26,7 +26,7 @@ auto pays_to_fill(const cluster_draw_list& list) -> bool
 
 shadow_cluster_draws::shadow_cluster_draws(rtti::context& ctx)
 {
-    writer_.init(ctx, true);
+    writer_.init(ctx, cluster_fill::depths);
 }
 
 void shadow_cluster_draws::begin_run(const shadow_cluster_run& run)

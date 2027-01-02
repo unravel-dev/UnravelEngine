@@ -33,6 +33,32 @@ constexpr uint32_t MATERIAL_GRAPH_MAX_TERRAIN_BLEND_TEXTURES = 11;
 /// No stage for the ground map: the surface's shader has no "foliage" variant (material_graph_binding::
 /// foliage_ground_stage).
 constexpr uint8_t MATERIAL_NO_FOLIAGE_GROUND_STAGE = 0xff;
+
+/// Where a number of a surface sits in the u_mg_params array (material_graph_parameter::register_index).
+struct material_graph_scalar_source
+{
+    /// No register: the graph fixes the number, which the compiler knows.
+    static constexpr uint32_t FIXED = UINT32_MAX;
+
+    uint32_t register_index{FIXED};
+    uint32_t component{};
+};
+
+/// Whether a surface of Fade @p fade shows whole.
+inline auto material_keeps_pixels_at_fade(float fade) -> bool
+{
+    return fade >= 1.0f;
+}
+
+/// Whether a surface of Camera Fade Distance @p distance shows whole however near the camera is.
+inline auto material_keeps_pixels_at_camera_fade(float distance) -> bool
+{
+    return distance <= 0.0f;
+}
+
+/// The first stage that the "cluster_surface" variant of a surface binds the clusters at, which the compiler tells
+/// clusters/cluster_surface.sh: only a surface whose textures lie below has it.
+constexpr uint8_t MATERIAL_CLUSTER_SURFACE_FIRST_STAGE = 10;
 /// The most textures a post-process material reads: its main reads the scene's colour, depth, G-buffer, velocity, the
 /// custom mask and the pre-exposure on stages of its own (mg_post.sh).
 constexpr uint32_t MATERIAL_GRAPH_MAX_POST_PROCESS_TEXTURES = 7;
@@ -402,6 +428,13 @@ struct material_graph_compile_result
     /// stage its own textures leave free. MATERIAL_NO_FOLIAGE_GROUND_STAGE for a surface whose shader has no such
     /// variant: one of the translucency pass, a terrain's own, or one whose textures leave no stage.
     uint8_t foliage_ground_stage{MATERIAL_NO_FOLIAGE_GROUND_STAGE};
+    /// The shader has the "cluster_surface" variant: an opaque surface that leaves out no pixel, but for its Fade and its Camera Fade
+    /// Distance.
+    bool has_cluster_surface{};
+    /// What those two are, for a surface with that variant: it draws with it while neither takes a pixel away
+    /// (material_keeps_pixels_at_fade, material_keeps_pixels_at_camera_fade).
+    material_graph_scalar_source fade;
+    material_graph_scalar_source camera_fade;
     /// What the material draws: its output node's domain.
     material_domain domain{material_domain::surface};
     /// Decals: the channels written (material_decal_write_bits).
@@ -502,6 +535,10 @@ struct material_graph_binding
     bool uses_terrain_blend{};
     /// material_graph_compile_result::foliage_ground_stage.
     uint8_t foliage_ground_stage{MATERIAL_NO_FOLIAGE_GROUND_STAGE};
+    /// material_graph_compile_result's of the same names.
+    bool has_cluster_surface{};
+    material_graph_scalar_source fade;
+    material_graph_scalar_source camera_fade;
 };
 
 /// The binding of a compiled graph.

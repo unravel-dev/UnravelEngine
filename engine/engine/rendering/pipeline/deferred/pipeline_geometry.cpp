@@ -513,8 +513,9 @@ void deferred::run_g_buffer_pass(const run_context& run,
     }
     if(clusters != nullptr)
     {
-        clusters->dispatch_phase(occlusion.input);
+        clusters->dispatch_phase(occlusion.input, [&](const batch_group& batch) { return begin_cluster_surface(batch); });
         submit_cluster_geometry(pass, camera, occlusion);
+        submit_cluster_surfaces(pass, camera, occlusion);
     }
     if(skinned_batching_run_)
     {
@@ -767,6 +768,49 @@ void deferred::submit_cluster_geometry(gfx::render_pass& pass, const camera& cam
                 stats_.drawn_static_submeshes += instance_count;
                 cluster_pass_->submit(pass.id, occlusion.draws, handle, phase, batch);
             });
+    }
+}
+
+auto deferred::begin_cluster_surface(const batch_group& batch) -> gpu_program*
+{
+    const auto* graph = get_g_buffer_graph(*batch.key.material_ptr);
+    if(graph == nullptr)
+    {
+        return nullptr;
+    }
+    // Each instance that brings values of its own may fade by them.
+    const bool is_whole = !batch.has_material_overrides ||
+                          std::all_of(batch.instances.begin(),
+                                      batch.instances.end(),
+                                      [&](const batch_instance& instance)
+                                      {
+                                          const auto* own = instance.get_material(*graph).safe_cast<graph_material>();
+                                          return own != nullptr && own->draws_cluster_surface();
+                                      });
+    return is_whole ? graph_material_programs_.begin_cluster_surface(*graph, cluster_pass_->get_surface_shader()) : nullptr;
+}
+
+void deferred::submit_cluster_surfaces(gfx::render_pass& pass, const camera& camera, const occlusion_test& occlusion)
+{
+    if(!cluster_pass_->has_surfaces())
+    {
+        return;
+    }
+    cluster_pass_->submit_filled(pass.id);
+    // What moves is rasterized.
+    for(const auto* batch : cluster_pass_->get_batches(cluster_pass_->get_phase_count() - 1, false).get_prepared_batches())
+    {
+        if(cluster_pass_->get_surface_program(*batch) == nullptr)
+        {
+            continue;
+        }
+        const auto* graph = get_g_buffer_graph(*batch->key.material_ptr);
+        graph_material_programs_.submit_values(*graph);
+        graph_material_programs_.submit_camera_position(camera.get_position());
+        // The triangles are culled, and the depth of the first pass is there already.
+        constexpr uint64_t TESTS = BGFX_STATE_DEPTH_TEST_MASK | BGFX_STATE_CULL_MASK;
+        set_g_buffer_state((graph->get_render_states(batch->key.is_mirrored) & ~TESTS) | gfx::depth_test_nearer_or_equal);
+        cluster_pass_->submit_surfaces(pass.id, occlusion.draws, *batch);
     }
 }
 

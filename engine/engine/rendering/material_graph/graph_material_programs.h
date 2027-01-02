@@ -83,6 +83,13 @@ public:
                               const math::vec3& camera_position,
                               const std::string& fragment_variant = gfx::shader::DEFAULT_VARIANT) -> gpu_program*;
 
+    /**
+     * @brief The program drawing the surface of @p mat at the pixels of small triangles that the compute shaders drew: @p vertex_shader
+     * with the "cluster_surface" variant of its own shader, made at the first call. Null while it cannot run, and for a material that
+     * the variant does not draw as its others do (graph_material::draws_cluster_surface).
+     */
+    auto begin_cluster_surface(const graph_material& mat, const asset_handle<gfx::shader>& vertex_shader) -> gpu_program*;
+
     /// The variant of a moved-vertices vertex shader that draws the velocity of @p vertex_variant's draws: "velocity"
     /// for the default, "velocity_" + the variant for the others.
     static auto get_velocity_variant(const std::string& vertex_variant) -> std::string;

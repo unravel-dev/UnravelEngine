@@ -155,6 +155,11 @@ void save_binding(Archive& ar, const material_graph_binding& binding)
     try_save(ar, ser20::make_nvp("uses_terrain_layers", binding.uses_terrain_layers));
     try_save(ar, ser20::make_nvp("uses_terrain_blend", binding.uses_terrain_blend));
     try_save(ar, ser20::make_nvp("foliage_ground_stage", binding.foliage_ground_stage));
+    try_save(ar, ser20::make_nvp("has_cluster_surface", binding.has_cluster_surface));
+    try_save(ar, ser20::make_nvp("fade_register", binding.fade.register_index));
+    try_save(ar, ser20::make_nvp("fade_component", binding.fade.component));
+    try_save(ar, ser20::make_nvp("camera_fade_register", binding.camera_fade.register_index));
+    try_save(ar, ser20::make_nvp("camera_fade_component", binding.camera_fade.component));
 }
 
 template<typename Archive>
@@ -206,6 +211,11 @@ void load_binding(Archive& ar, material_graph_binding& binding)
     try_load(ar, ser20::make_nvp("uses_terrain_layers", binding.uses_terrain_layers));
     try_load(ar, ser20::make_nvp("uses_terrain_blend", binding.uses_terrain_blend));
     try_load(ar, ser20::make_nvp("foliage_ground_stage", binding.foliage_ground_stage));
+    try_load(ar, ser20::make_nvp("has_cluster_surface", binding.has_cluster_surface));
+    try_load(ar, ser20::make_nvp("fade_register", binding.fade.register_index));
+    try_load(ar, ser20::make_nvp("fade_component", binding.fade.component));
+    try_load(ar, ser20::make_nvp("camera_fade_register", binding.camera_fade.register_index));
+    try_load(ar, ser20::make_nvp("camera_fade_component", binding.camera_fade.component));
 }
 
 constexpr const char* FUNCTIONS_KEY = "functions";

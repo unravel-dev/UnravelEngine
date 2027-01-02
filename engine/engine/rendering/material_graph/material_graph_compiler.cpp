@@ -92,6 +92,10 @@ constexpr const char* SHADER_VARIANTS =
 constexpr const char* FOLIAGE_GROUND_VARIANT = "// foliage: plants, which take on the ground under them far away (foliage/foliage_ground.sh).\n"
                                                "foliage             FOLIAGE_GROUND";
 
+/// The variant that draws the pixels of small triangles of clusters which compute shaders drew (deferred::submit_cluster_surfaces).
+constexpr const char* CLUSTER_SURFACE_VARIANT_LINES = "// cluster_surface: pixels that work out their triangle themselves (clusters/cluster_surface.sh).\n"
+                                                      "cluster_surface     CLUSTER_SURFACE MATERIAL_GRAPH_INSTANCE_MATERIAL";
+
 /// The variants of a graph whose Opacity Mask clips: its shadow casters (fs_material_graph_shadow.sh), one per kind of
 /// shadow map, as fs_shadowmaps_packdepth.eshader has them.
 constexpr const char* SHADER_SHADOW_VARIANTS = "// shadow*: the shadow casters, clipped by the Opacity Mask (fs_material_graph_shadow.sh).\n"
@@ -255,6 +259,29 @@ auto has_code(const std::vector<std::string>& body, const std::vector<std::strin
 
 /// What generated code reads that changes without an edit: the time, the camera and the screen (MaterialInputs).
 constexpr std::array<const char*, 5> CHANGING_INPUT_CODES = {"i.time", "i.view_direction", "i.camera_position", "i.screen_uv", "i.camera_direction"};
+
+/// What code written by hand compares the pixels beside one another with, or leaves one out with. The versions of material_graph.sh, which
+/// begin with HEADER_PREFIX, know what such a pixel shows.
+constexpr std::array<const char*, 7> NEIGHBOUR_CODES = {"dFd", "fwidth(", "texture2D(", "texture2DBias(", "textureCube(", "textureCubeBias(", "discard"};
+constexpr hpp::string_view HEADER_PREFIX = "mg_";
+
+/// Whether @p code names one of NEIGHBOUR_CODES.
+auto names_neighbours(const std::string& code) -> bool
+{
+    const auto names = [&code](const char* name)
+    {
+        for(size_t at = code.find(name); at != std::string::npos; at = code.find(name, at + 1))
+        {
+            const size_t prefix = HEADER_PREFIX.size();
+            if(at < prefix || code.compare(at - prefix, prefix, HEADER_PREFIX.data(), prefix) != 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    return std::any_of(NEIGHBOUR_CODES.begin(), NEIGHBOUR_CODES.end(), names);
+}
 
 /// The engine shader files every generated shader includes before its code, from engine:/data/shaders.
 constexpr std::array<const char*, 3> SHADER_HEADER_INCLUDES = {"common.sh", "lighting.sh", "material_graph/material_graph.sh"};
@@ -3559,6 +3586,126 @@ private:
         result_.max_world_position_offset = std::max(0.0f, parse_number(index, max_offset, get_setting(state, max_offset.name)));
     }
 
+    /// Where the parameters hold what the number input @p pin of node @p index reads component @p component of, through reroutes and
+    /// static switches; none for anything else that it may be linked to.
+    auto find_scalar_source(size_t index, size_t pin, int component = 0, int depth = 0) const -> hpp::optional<material_graph_scalar_source>
+    {
+        const auto& state = states_[index];
+        if(depth > MAX_ESTIMATE_DEPTH || pin >= state.sources.size() || state.is_composed[pin] || !state.sources[pin].is_linked())
+        {
+            return {};
+        }
+        const auto& source = state.sources[pin];
+        const auto swizzle = parse_swizzle(source.output->swizzle);
+        for(const auto* picked : {&source.components, &swizzle})
+        {
+            if(!picked->empty())
+            {
+                if(component >= int(picked->size()))
+                {
+                    return {};
+                }
+                component = (*picked)[size_t(component)];
+            }
+        }
+        const auto node = size_t(source.node);
+        switch(states_[node].def->code)
+        {
+            case material_node_code::parameter:
+                return find_parameter_source(node, component);
+            case material_node_code::reroute:
+            case material_node_code::named_reroute_declaration:
+            case material_node_code::named_reroute:
+                return find_scalar_source(node, 0, component, depth + 1);
+            case material_node_code::static_switch:
+                return find_scalar_source(node, get_chosen_input(states_[node]), component, depth + 1);
+            default:
+                return {};
+        }
+    }
+
+    /// Where component @p component of the parameter that node @p node reads sits; none when it has no register or no such component.
+    auto find_parameter_source(size_t node, int component) const -> hpp::optional<material_graph_scalar_source>
+    {
+        const auto name = parameter_names_.find(node);
+        if(name == parameter_names_.end())
+        {
+            return {};
+        }
+        const auto parameter = std::find_if(result_.parameters.begin(),
+                                            result_.parameters.end(),
+                                            [&](const material_graph_parameter& candidate)
+                                            {
+                                                return candidate.name == name->second;
+                                            });
+        if(parameter == result_.parameters.end() || component >= int(get_material_value_width(parameter->type)))
+        {
+            return {};
+        }
+        return material_graph_scalar_source{parameter->register_index, parameter->component + uint32_t(component)};
+    }
+
+    /// Finds what the number input @p pin_name of the output reads, into @p source: a parameter, or nothing where it is a number that
+    /// @p keeps_pixels. False for a surface that may leave out pixels by it whatever its parameters are.
+    template<typename Test>
+    auto find_pixel_keeper(const char* pin_name, material_graph_scalar_source& source, Test&& keeps_pixels) const -> bool
+    {
+        const size_t index = size_t(output_);
+        const auto& state = states_[index];
+        const size_t pin = find_input_pin(*state.def, pin_name);
+        if(!is_input_linked(state, pin))
+        {
+            return keeps_pixels(get_value(state, pin).x);
+        }
+        const auto found = find_scalar_source(index, pin);
+        source = found.value_or(material_graph_scalar_source{});
+        return found.has_value();
+    }
+
+    /// Whether the code of a Custom node depends on the pixels beside a pixel, or leaves pixels out (NEIGHBOUR_CODES).
+    auto has_custom_neighbour_code() const -> bool
+    {
+        for(size_t i = 0; i < states_.size(); ++i)
+        {
+            if(is_used_kind_def(i, material_node_code::custom) && result_.nodes[i].is_used && names_neighbours(get_setting(states_[i], CUSTOM_CODE_SETTING)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Whether the surface can have the "cluster_surface" variant but for what its Fade and its Camera Fade Distance are: it draws from
+    /// clusters (can_draw_clusters), takes nothing that the graph computes for its vertices, clips no pixel, leaves the variant its
+    /// stages, and has no code that needs the pixels beside one to show the same triangle.
+    auto may_have_cluster_surface() const -> bool
+    {
+        if(!is_surface_domain() || output_ < 0 || result_.is_translucent() || result_.uses_opacity_mask)
+        {
+            return false;
+        }
+        if(result_.uses_world_position_offset || result_.interpolator_count > 0 || result_.uses_terrain_layers || result_.uses_terrain_blend)
+        {
+            return false;
+        }
+        const bool has_stages = std::all_of(result_.textures.begin(),
+                                            result_.textures.end(),
+                                            [](const material_graph_texture& texture)
+                                            {
+                                                return texture.stage < MATERIAL_CLUSTER_SURFACE_FIRST_STAGE;
+                                            });
+        return has_stages && !has_custom_neighbour_code();
+    }
+
+    /// Decides whether the shader has the "cluster_surface" variant: for a surface that leaves out no pixel, as the compute shaders
+    /// cannot, while its parameters do not fade it.
+    void find_cluster_surface()
+    {
+        result_.has_cluster_surface = may_have_cluster_surface() &&
+                                      find_pixel_keeper(MATERIAL_FADE_PIN, result_.fade, &material_keeps_pixels_at_fade) &&
+                                      find_pixel_keeper(CAMERA_FADE_DISTANCE_PIN, result_.camera_fade, &material_keeps_pixels_at_camera_fade);
+    }
+
     /// Whether the graph has a node reading a terrain's own layers: its terrain textures take stages a graph texture
     /// could.
     auto has_terrain_layers_node() const -> bool
@@ -4468,6 +4615,14 @@ private:
             add_lines(lines, FOLIAGE_GROUND_VARIANT);
             defines_.push_back(fmt::format("#define FOLIAGE_GROUND_STAGE {}", uint32_t(result_.foliage_ground_stage)));
         }
+        find_cluster_surface();
+        if(result_.has_cluster_surface)
+        {
+            add_lines(lines, CLUSTER_SURFACE_VARIANT_LINES);
+            defines_.push_back(fmt::format("#define MATERIAL_PARAMETER_REGISTERS {}", result_.parameter_registers));
+            defines_.push_back(fmt::format("#define CLUSTER_FILLED_STAGE {}", uint32_t(MATERIAL_CLUSTER_SURFACE_FIRST_STAGE)));
+            defines_.push_back(fmt::format("#define CLUSTER_RECORDS_STAGE {}", MATERIAL_CLUSTER_SURFACE_FIRST_STAGE + 1));
+        }
         if(is_forward && result_.order_independent)
         {
             add_lines(lines, FORWARD_OIT_VARIANT);
@@ -4521,8 +4676,16 @@ private:
             add_lines(lines, PARTICLE_SHADER_VELOCITY_INPUTS);
             lines.emplace_back("#else");
         }
+        if(result_.has_cluster_surface)
+        {
+            lines.emplace_back("#if !CLUSTER_SURFACE");
+        }
         add_lines(lines, SHADER_INPUTS);
         add_vertex_output_lines(lines, false);
+        if(result_.has_cluster_surface)
+        {
+            lines.emplace_back("#endif");
+        }
         if(result_.particle_use)
         {
             lines.emplace_back("#endif");
@@ -5097,6 +5260,9 @@ auto make_material_graph_binding(const material_graph_compile_result& result) ->
     binding.uses_terrain_layers = result.uses_terrain_layers;
     binding.uses_terrain_blend = result.uses_terrain_blend;
     binding.foliage_ground_stage = result.foliage_ground_stage;
+    binding.has_cluster_surface = result.has_cluster_surface;
+    binding.fade = result.fade;
+    binding.camera_fade = result.camera_fade;
     return binding;
 }
 

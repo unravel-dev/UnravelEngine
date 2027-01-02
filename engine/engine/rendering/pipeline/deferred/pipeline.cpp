@@ -547,7 +547,10 @@ void deferred::update_cluster_pass(const run_context& run)
         cluster_pass_->init(ctx);
         want_clustered_programs(true);
     }
-    cluster_pass_->set_debug_view_wanted(is_cluster_debug_pass(debug_pass_));
+    const bool shows_clusters = is_cluster_debug_pass(debug_pass_);
+    cluster_pass_->set_debug_view_wanted(shows_clusters);
+    // The cluster views draw the triangles again and the overdraw views count them, so both need all of them rasterized.
+    cluster_pass_->set_fills_wanted(run.params.fills_cluster_triangles && !shows_clusters && !counts_surface_overdraw(run));
 }
 
 void deferred::want_clustered_programs(bool is_wanted)

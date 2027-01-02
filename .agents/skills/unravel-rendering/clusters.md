@@ -71,6 +71,17 @@ the buffers.
   positions and cover exactly what those cover: with the slack of the test, edges grow and surfaces shadow themselves. With few casters
   the words of the whole map cost more than they save (`pays_to_fill`). Casters whose own program may clip them stay with the
   rasterizer (`cluster_draw_traits::may_fill`).
+- With `graphics.cluster_small_triangles` (off by default, a switch in the stats overlay) a camera's small triangles are drawn so too.
+  Each pixel keeps the depth and which triangle it shows (`cluster_fill::surfaces`). `cs_cluster_tiles.eshader` lists the tiles that
+  each draw shows in, and the material's `cluster_surface` variant shades them: a pixel reads its three corners and works out what a
+  vertex shader hands on elsewhere (`cluster_surface.sh`). A new input of the G-buffer main has to be worked out there too.
+  Differences to the pixel beside cross from one triangle to another, so that variant reads textures with gradients held to those
+  of its own triangle (`mg_gradient_scale`). The surfaces draw after the second pass; the first puts the depths alone into
+  the target, for the pyramid.
+- Compute shaders cannot leave out a pixel, so a graph has that variant only where nothing but its Fade and its Camera Fade
+  Distance can (`find_cluster_surface`), and a batch takes it while neither does on any of its instances. A Custom node whose code
+  compares pixels on its own (`NEIGHBOUR_CODES`) leaves the graph without it: such code calls the `mg_` versions instead. What moves
+  stays with the rasterizer, whose depth the velocity pass tests for.
 
 ## The file
 

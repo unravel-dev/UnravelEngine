@@ -246,6 +246,7 @@ void test_settings_round_trip()
     settings saved;
     saved.graphics.render_scale = 0.75f;
     saved.graphics.cluster_pixel_error = 0.75f;
+    saved.graphics.cluster_small_triangles = true;
     saved.graphics.limits.bloom = false;
     saved.graphics.limits.volumetric_fog = false;
     saved.graphics.limits.max_anti_aliasing = anti_aliasing_limit::fxaa;
@@ -264,6 +265,8 @@ void test_settings_round_trip()
     check(loaded.graphics.render_scale == 0.75f && loaded.graphics.limits == saved.graphics.limits,
                  "the render scale and the limits round trip");
     check(loaded.graphics.cluster_pixel_error == 0.75f, "the error clusters may have round trips");
+    check(loaded.graphics.cluster_small_triangles && !settings().graphics.cluster_small_triangles,
+          "the switch of the clusters' small triangles round trips, and is off in a new project");
 }
 
 void test_cluster_pixel_error()

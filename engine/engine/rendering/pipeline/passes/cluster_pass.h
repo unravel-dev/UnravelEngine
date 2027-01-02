@@ -12,6 +12,7 @@
 #include <bgfx/bgfx.h>
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -87,9 +88,20 @@ public:
     auto takes(const drawn_model& drawn, const model_draw& draw) -> bool;
     /// Adds a draw that it takes to the phase. False when the mesh was reloaded without the submesh.
     auto add(const drawn_model& drawn, const model_draw& draw, const batch_instance& instance) -> bool;
+    /// Whether compute shaders are to draw the small triangles of what stands still (graphics.cluster_small_triangles), which needs
+    /// programs of its own.
+    void set_fills_wanted(bool is_wanted);
+    /// The vertex shader of a program for submit_surfaces(), while they are.
+    auto get_surface_shader() const -> const asset_handle<gfx::shader>&
+    {
+        return surface_shader_;
+    }
+    /// Finds such a program for a batch, which can run this frame; null where none draws the batch.
+    using surface_program_finder = std::function<gpu_program*(const batch_group&)>;
     /// Dispatches what picks the phase's clusters, without what @p occlusion hides when can_test_occlusion(), and writes their
-    /// draws.
-    void dispatch_phase(const occlusion_input& occlusion);
+    /// draws. With set_fills_wanted() the small triangles of the batches that @p find_surface_program has one for are drawn without the
+    /// rasterizer.
+    void dispatch_phase(const occlusion_input& occlusion, const surface_program_finder& find_surface_program);
     /// Whether the phases of the run so far draw anything from clusters.
     auto has_draws() const -> bool;
     /// Whether the phase does.
@@ -114,6 +126,18 @@ public:
     /// Submits the draw of @p batch of phase @p phase, with the state set; that of its second pass, if it has one, into
     /// @p revealed_view.
     void submit(bgfx::ViewId view, bgfx::ViewId revealed_view, bgfx::ProgramHandle program, size_t phase, const batch_group& batch) const;
+
+    /// Puts the depths of the small triangles that the first pass of the phase drew without the rasterizer into @p view, where a second
+    /// pass is tested against them.
+    void submit_filled(bgfx::ViewId view) const;
+    /// Whether submit_surfaces() is due for the batches of the phase that have a surface program.
+    auto has_surfaces() const -> bool;
+    /// The program that dispatch_phase() found for @p batch of the phase: some of its triangles are not among those of submit(). Null for
+    /// one that is rasterized.
+    auto get_surface_program(const batch_group& batch) const -> gpu_program*;
+    /// Submits the surfaces of @p batch with its program (cluster_draw_writer::submit_surfaces), with the state set: into
+    /// @p revealed_view after a second pass, else into @p view.
+    void submit_surfaces(bgfx::ViewId view, bgfx::ViewId revealed_view, const batch_group& batch) const;
 
     /// What this run lets the graphics card draw, after its last phase.
     auto count_run() -> const cluster_stats&;
@@ -148,10 +172,13 @@ private:
         cluster_draw_list list;
         /// What the graphics card writes, in the store of the run; null when the phase draws nothing.
         const cluster_draw_buffers* buffers = nullptr;
+        /// For each draw of the list what draws the surfaces of its small triangles, null where the rasterizer draws them. Empty while no
+        /// fills are wanted.
+        std::vector<gpu_program*> surface_programs;
     };
 
     /// Lists the draws of the phase's batches. False when there are none.
-    auto list_draws(phase_draws& phase) const -> bool;
+    auto list_draws(phase_draws& phase, const surface_program_finder& find_surface_program) const -> bool;
     /// Draws @p batch into @p view in the colors of @p shows.
     void draw_debug_batch(bgfx::ViewId view, const phase_draws& phase, const batch_group& batch, debug_view shows) const;
 
@@ -164,6 +191,8 @@ private:
     std::vector<std::unique_ptr<phase_draws>> phases_;
     size_t phase_count_ = 0;
     bool is_debug_view_wanted_ = false;
+    /// vs_cluster_tiles.eshader; empty while no fills are wanted.
+    asset_handle<gfx::shader> surface_shader_;
     cluster_stats stats_;
 };
 

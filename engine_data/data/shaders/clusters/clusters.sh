@@ -28,6 +28,20 @@
 /// An index of a draw is the place of a cluster among those drawn, above the bits of a place among its vertices.
 #define CLUSTER_CORNER_BITS 8
 
+/// A pixel that the compute shaders drew for a camera names its triangle by the place of its cluster among those drawn, above the
+/// bits of a place among its triangles (cluster_fill.sh).
+#define CLUSTER_TRIANGLE_BITS 7
+
+/// Those pixels get their surfaces in tiles of so many a side, for at most so many draws (cs_cluster_tiles.eshader). An index of such
+/// a draw is the tile, above the bits of its corner; CLUSTER_WHOLE_TILE stands for the whole target.
+#define CLUSTER_TILE_SIDE 8
+#define CLUSTER_TILE_DRAWS 4096
+#define CLUSTER_TILE_CORNER_BITS 2
+#define CLUSTER_WHOLE_TILE 536870911
+/// A tile listed for a draw is a word: the draw above the bits of the tile. So many threads of a group go through a list.
+#define CLUSTER_TILE_LIST_BITS 20
+#define CLUSTER_TILE_THREADS 64
+
 /// cluster_instance::flags: the winding that is culled, whether the compute shaders may draw its small triangles, the words of a vertex
 /// of its mesh, and the low bits of its model's slot.
 #define CLUSTER_FLAG_CULLS_COUNTER_CLOCKWISE 1
@@ -52,7 +66,8 @@
 /// What a program works for. [0]: x = the first draw of the pass, 0 for the first pass alone, y = whether a second one follows,
 /// z = the draws of a pass, w = the groups that test the ranges of chunks listed. [1]: x = the triangles the index buffer holds, y = the clusters the
 /// buffer of those drawn does, z = the share of both that the first pass may take, w = how many times larger than the view's the
-/// error allowance may get. [2]: x = the ranges listed that are of one chunk, which come first and share groups.
+/// error allowance may get. [2]: x = the ranges listed that are of one chunk, which come first and share groups, y = the first of the
+/// counters of the tiles (CLUSTER_TILES_*), z = how many tiles of all draws have room, w = the groups that empty the pixels drawn.
 uniform vec4 u_cluster_pass[3];
 
 /// How far off the positions of a cluster may be, in its steps, how much of what adds up to a place in clip space the shaders may
@@ -88,9 +103,17 @@ uniform vec4 u_cluster_pass[3];
 /// triangles: beyond its end for a draw without room. The draws of the first pass, then those of the second.
 #define CLUSTER_COUNTER_DRAWS 74
 
+/// Where the compute shaders draw small triangles of a camera, more words follow those of the draws, from u_cluster_pass[2].y on: the
+/// tiles listed, those that were given a place among the indices, then a word a draw: its tiles, until the variant "draws" of
+/// cs_cluster_tiles.eshader puts there the place of the first.
+#define CLUSTER_TILES_LISTED 0
+#define CLUSTER_TILES_PLACED 1
+#define CLUSTER_TILES_DRAWS 2
+
 /// The indirect dispatches: of a group for each cluster that a pass picked, of the cull of the second pass and for what that
-/// picked; to pick the first again of the test of the ranges, of what chooses the error allowance, and for what was picked. Last, of
-/// a group for each chunk listed.
+/// picked; to pick the first again of the test of the ranges, of what chooses the error allowance, and for what was picked; of a
+/// group for each chunk listed; to empty the pixels that the compute shaders drew before the first is picked again; and for the tiles
+/// of those pixels.
 #define CLUSTER_DISPATCH_PICKED 0
 #define CLUSTER_DISPATCH_REVEALED 1
 #define CLUSTER_DISPATCH_REVEALED_PICKED 2
@@ -98,6 +121,8 @@ uniform vec4 u_cluster_pass[3];
 #define CLUSTER_DISPATCH_COARSEN 4
 #define CLUSTER_DISPATCH_PICKED_AGAIN 5
 #define CLUSTER_DISPATCH_LISTED 6
+#define CLUSTER_DISPATCH_CLEAR_FILLED 7
+#define CLUSTER_DISPATCH_TILES 8
 
 /// The most groups a dispatch has in a row; dispatch_folded_groups puts what is more in further rows.
 #define CLUSTER_ROW_GROUPS 65535
@@ -110,6 +135,12 @@ uniform vec4 u_cluster_pass[3];
 uint ClusterGroupIndex(uvec3 _group)
 {
 	return _group.y * uint(CLUSTER_ROW_GROUPS) + _group.x;
+}
+
+/// How many tiles cover @p _pixels of them in a row.
+uint ClusterTileCount(uint _pixels)
+{
+	return (_pixels + uint(CLUSTER_TILE_SIDE) - 1u) / uint(CLUSTER_TILE_SIDE);
 }
 
 /// The low @p _width bits of @p _bits.

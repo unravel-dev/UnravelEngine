@@ -19,7 +19,8 @@ namespace unravel
  *        the same view (bgfx runs a view's dispatches in submission order) or in an earlier view.
  *
  * Users: the ray lists' entry counts (ray_list_kernels), shader_print's header (the symbol count), the foliage GPU
- * cull's run counters (foliage_gpu_culler), the GPU particles' counters, the GI surface cache feedback's hash, and the
+ * cull's run counters (foliage_gpu_culler), the GPU particles' counters, the GI surface cache feedback's hash, the clusters' counters
+ * and the pixels their compute shaders draw (cluster_draw_writer), and the
  * foliage far canopy's and GI canopy's sums (the far canopy's take more groups than one axis of a dispatch holds).
  */
 class buffer_clear
@@ -45,6 +46,19 @@ public:
      */
     void dispatch(uint16_t view_id, bgfx::DynamicIndexBufferHandle buffer, uint32_t first, uint32_t count) const;
 
+    /// The thread groups that clear @p count uints.
+    static auto get_group_count(uint32_t count) -> uint32_t;
+
+    /**
+     * @brief dispatch() of the first @p count uints by dispatch @p index of @p args, where a shader wrote get_group_count() groups
+     * in rows of 65535 when it wants them cleared, and none when it does not.
+     */
+    void dispatch_indirect(uint16_t view_id,
+                           bgfx::DynamicIndexBufferHandle buffer,
+                           uint32_t count,
+                           bgfx::IndirectBufferHandle args,
+                           uint32_t index) const;
+
 private:
     struct clear_program : uniforms_cache
     {
@@ -53,6 +67,9 @@ private:
         gfx::program::uniform_ptr u_clear_uints;
         std::unique_ptr<gpu_program> program;
     };
+
+    /// Binds @p buffer and tells the program to clear @p count uints of it from @p first.
+    void bind(bgfx::DynamicIndexBufferHandle buffer, uint32_t first, uint32_t count) const;
 
     clear_program program_;
 };

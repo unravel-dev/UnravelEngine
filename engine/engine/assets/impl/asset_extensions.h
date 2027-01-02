@@ -455,7 +455,9 @@ inline auto get_format_version<unravel::material>() -> uint64_t
     // 30: its foliage variants sway by the type's Wind Stiffness and Branch Sway.
     // 31: and lay over by the bend a plant's record carries (foliage_instance_bend).
     // 32: and turn over about the plant's base where bodies press it, its normal and tangents with it.
-    return 32;
+    // 33: an opaque surface's shader has the "cluster_surface" variant, and its binding keeps where its
+    //     parameters hold its Fade and its Camera Fade Distance.
+    return 33;
 }
 
 template<>

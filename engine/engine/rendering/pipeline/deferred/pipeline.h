@@ -1661,6 +1661,11 @@ private:
     void submit_batched_geometry(gfx::render_pass& pass, const camera& camera);
     /// Draws what the current phase of the G-buffer drew into cluster_pass_, the second pass of @p occlusion in its view.
     void submit_cluster_geometry(gfx::render_pass& pass, const camera& camera, const occlusion_test& occlusion);
+    /// The program that draws the surfaces of @p batch in submit_cluster_surfaces(), ready to run. Null while it is not, and for a batch
+    /// that leaves out pixels (graph_material::draws_cluster_surface).
+    auto begin_cluster_surface(const batch_group& batch) -> gpu_program*;
+    /// Draws the surfaces of the small triangles that the phase drew without the rasterizer (cluster_pass::submit_surfaces).
+    void submit_cluster_surfaces(gfx::render_pass& pass, const camera& camera, const occlusion_test& occlusion);
     /// Velocity for batched movers: draws the mover instances of this frame's prepared
     /// batches (instance stream doubled with the previous world matrix) into the velocity
     /// target, depth-tested EQUAL. Batches without movers cost nothing.

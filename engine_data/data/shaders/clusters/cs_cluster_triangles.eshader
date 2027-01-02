@@ -2,6 +2,8 @@
 default
 // fill: also draws the small triangles of the draws that allow it, in place of the rasterizer (cluster_fill.sh).
 fill                      CLUSTER_FILL
+// fill_surfaces: for a camera, whose pixels also keep which triangle they show.
+fill_surfaces             CLUSTER_FILL CLUSTER_FILL_SURFACES
 
 [code]
 /*
@@ -212,7 +214,7 @@ void main()
 			if(fills)
 			{
 				vec3 depths = vec3(g_points[corners[j].x].z, g_points[corners[j].y].z, g_points[corners[j].z].z);
-				if(ClusterFill(a, b, c, depths))
+				if(ClusterFill(a, b, c, depths, (slot << uint(CLUSTER_TRIANGLE_BITS)) | tested))
 				{
 					atomicAdd(g_filled_count, 1u);
 					continue;

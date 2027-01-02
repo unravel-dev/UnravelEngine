@@ -1083,6 +1083,17 @@ void draw_clusters_section(rtti::context& ctx, const rendering::pipeline_stats& 
     }
     else
     {
+        if(draw_switch_row("Small Triangles",
+                           "##cluster_small_triangles",
+                           graphics.cluster_small_triangles,
+                           "Draw triangles of only a few pixels with compute shaders in place of the rasterizer. Whether\n"
+                           "that is faster depends on the graphics card and the scene, and it can be slower. It takes\n"
+                           "about 10 bytes of GPU memory for each pixel of the view while it is on.\n"
+                           "A project setting, also under Project Settings > Graphics."))
+        {
+            graphics.cluster_small_triangles = !graphics.cluster_small_triangles;
+            ctx.get_cached<project_manager>().save_project_settings(ctx);
+        }
         draw_row({"Meshes",
                   fmt::format("{}", pstats.clusters.submeshes),
                   "Submeshes drawn from clusters. The others keep their levels of detail: skinned and morphed ones,\n"

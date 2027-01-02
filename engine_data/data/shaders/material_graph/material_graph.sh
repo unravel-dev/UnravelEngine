@@ -209,28 +209,73 @@ vec4 mg_vertex_color_srgb(vec4 _color)
 	_i.object_axis_y = vec3(0.0, 1.0, 0.0); \
 	_i.object_axis_z = vec3(0.0, 0.0, 1.0)
 
+// A global of a fragment that its code writes.
+#if BGFX_SHADER_LANGUAGE_GLSL
+#define MG_PRIVATE
+#else
+#define MG_PRIVATE static
+#endif
+
+// Screen derivatives of each pixel where the shading language has them: dFdx and dFdy may give one value to a whole
+// 2x2 quad (fxc's ddx, many phone GPUs), which turns a bump from a fine pattern into blocks of four pixels. GLSL
+// before 4.50 and GLSL ES have only those. Fragment stage only.
+#if BGFX_SHADER_LANGUAGE_HLSL || BGFX_SHADER_LANGUAGE_METAL || BGFX_SHADER_LANGUAGE_SPIRV || BGFX_SHADER_LANGUAGE_WGSL
+#define mg_own_dFdx(_x) dFdxFine(_x)
+#define mg_own_dFdy(_y) dFdyFine(_y)
+#else
+#define mg_own_dFdx(_x) dFdx(_x)
+#define mg_own_dFdy(_y) dFdy(_y)
+#endif
+
+// The screen derivatives the nodes take (DDX, DDY, FWidth, the shapes' edges, Parallax Occlusion's and Flipbook's
+// gradients, and Normal From Height's, which are each pixel's own).
+#if MATERIAL_PATH_HIT
+// The path tracer's hits have none: their neighbouring pixels are other paths, so every derivative there is 0, a hit's
+// edges are hard and its reads take the top mip, as its texture reads do (Normal From Height bends nothing).
+#define mg_dFdx(_x) ((_x) * 0.0)
+#define mg_dFdy(_y) ((_y) * 0.0)
+#define mg_fwidth(_x) ((_x) * 0.0)
+#define mg_ddx_fine(_x) ((_x) * 0.0)
+#define mg_ddy_fine(_y) ((_y) * 0.0)
+#elif CLUSTER_SURFACE
+// The pixels beside one another may show different triangles, or other materials, and then the values they differ by say
+// nothing about the surface. What to scale the differences along x and y of the screen by to get those of the pixel's own
+// triangle: 1 inside a surface that goes on, and less across its borders (clusters/cluster_surface.sh sets it).
+MG_PRIVATE vec2 mg_gradient_scale;
+#define mg_dFdx(_x) (dFdx(_x) * mg_gradient_scale.x)
+#define mg_dFdy(_y) (dFdy(_y) * mg_gradient_scale.y)
+#define mg_fwidth(_x) (abs(mg_dFdx(_x)) + abs(mg_dFdy(_x)))
+#define mg_ddx_fine(_x) (mg_own_dFdx(_x) * mg_gradient_scale.x)
+#define mg_ddy_fine(_y) (mg_own_dFdy(_y) * mg_gradient_scale.y)
+#else
+#define mg_dFdx(_x) dFdx(_x)
+#define mg_dFdy(_y) dFdy(_y)
+#define mg_fwidth(_x) fwidth(_x)
+#define mg_ddx_fine(_x) mg_own_dFdx(_x)
+#define mg_ddy_fine(_y) mg_own_dFdy(_y)
+#endif
+
 // A texture node's read. A vertex has no derivatives to pick a mip by, and GLSL rejects biased reads outside the
 // fragment stage even in a function nobody calls: the vertex stage reads the top mip. So do the path tracer's hits
 // (MATERIAL_PATH_HIT), whose neighbouring pixels are other paths: the samples of a pixel spread over its footprint, so
 // their mean is the texture filtered over it.
-#if BGFX_SHADER_TYPE_FRAGMENT && !MATERIAL_PATH_HIT
+#if CLUSTER_SURFACE
+vec4 mg_texture2D(sampler2D tex, vec2 uv, float bias)
+{
+	float texels = exp2(bias);
+	return texture2DGrad(tex, uv, mg_dFdx(uv) * texels, mg_dFdy(uv) * texels);
+}
+vec4 mg_textureCube(samplerCube tex, vec3 direction, float bias)
+{
+	float texels = exp2(bias);
+	return textureCubeGrad(tex, direction, mg_dFdx(direction) * texels, mg_dFdy(direction) * texels);
+}
+#elif BGFX_SHADER_TYPE_FRAGMENT && !MATERIAL_PATH_HIT
 #define mg_texture2D(_sampler, _coord, _bias) texture2DBias(_sampler, _coord, _bias)
 #define mg_textureCube(_sampler, _coord, _bias) textureCubeBias(_sampler, _coord, _bias)
 #else
 #define mg_texture2D(_sampler, _coord, _bias) texture2DLod(_sampler, _coord, 0.0)
 #define mg_textureCube(_sampler, _coord, _bias) textureCubeLod(_sampler, _coord, 0.0)
-#endif
-// The screen derivatives the nodes take (DDX, DDY, FWidth, the shapes' edges, Parallax Occlusion's and Flipbook's
-// gradients). The path tracer's hits have none: their neighbouring pixels are other paths, so every derivative there is
-// 0, a hit's edges are hard and its reads take the top mip, as its texture reads do (Normal From Height bends nothing).
-#if MATERIAL_PATH_HIT
-#define mg_dFdx(_x) ((_x) * 0.0)
-#define mg_dFdy(_y) ((_y) * 0.0)
-#define mg_fwidth(_x) ((_x) * 0.0)
-#else
-#define mg_dFdx(_x) dFdx(_x)
-#define mg_dFdy(_y) dFdy(_y)
-#define mg_fwidth(_x) fwidth(_x)
 #endif
 // A read of the mip a sample's Mip input gives (its Mip setting: Level), the same in every stage.
 #define mg_texture2D_level(_sampler, _coord, _level) texture2DLod(_sampler, _coord, _level)
@@ -1019,17 +1064,6 @@ vec3 mg_normal_reconstruct_z(vec2 xy)
 }
 
 #if BGFX_SHADER_TYPE_FRAGMENT
-// Screen derivatives of each pixel where the shading language has them: dFdx and dFdy may give one value to a whole
-// 2x2 quad (fxc's ddx, many phone GPUs), which turns a bump from a fine pattern into blocks of four pixels. GLSL
-// before 4.50 and GLSL ES have only those.
-#if BGFX_SHADER_LANGUAGE_HLSL || BGFX_SHADER_LANGUAGE_METAL || BGFX_SHADER_LANGUAGE_SPIRV || BGFX_SHADER_LANGUAGE_WGSL
-#define mg_ddx_fine(_x) dFdxFine(_x)
-#define mg_ddy_fine(_y) dFdyFine(_y)
-#else
-#define mg_ddx_fine(_x) dFdx(_x)
-#define mg_ddy_fine(_y) dFdy(_y)
-#endif
-
 // Normal From Height node: the tangent-space normal of a surface raised by height (world units times strength),
 // from the height's and the position's screen derivatives of each pixel (surface gradient). Fragment stage only.
 vec3 mg_normal_from_height(float height, float strength, vec3 world_position, vec3 normal, vec3 tangent, vec3 bitangent)

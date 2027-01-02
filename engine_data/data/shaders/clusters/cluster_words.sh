@@ -7,8 +7,11 @@
 
 #include "cluster_bits.sh"
 
+#ifndef CLUSTER_RECORDS_STAGE
+#define CLUSTER_RECORDS_STAGE 1
+#endif
 /// cluster_record, CLUSTER_RECORD_ROWS rows each.
-BUFFER_RO(s_cluster_records, uvec4, 1);
+BUFFER_RO(s_cluster_records, uvec4, CLUSTER_RECORDS_STAGE);
 
 /// The words of the first corner of a cluster.
 #define CLUSTER_CORNER_WORDS 3u

@@ -4,18 +4,56 @@
 /*
  * Draws small triangles of clusters without the rasterizer, into a word for each pixel of the target that holds the nearest
  * depth so far: fs_cluster_filled.eshader puts them into the target's depth. u_cluster_raster has to be declared before.
+ *
+ * With CLUSTER_FILL_SURFACES it draws for a camera: a second word for each pixel, after those of all depths, names the triangle
+ * (CLUSTER_TRIANGLE_BITS), which the pixels of its material look up (cluster_surface.sh).
  */
 
-/// A word a pixel, in rows from clip y -1 on: the bits of its depth turned over, so that the nearer one is the larger word, and 0
-/// where nothing is drawn.
+/// A word a pixel, in rows from clip y -1 on: the bits of its depth, so that the nearer one is the larger word, and 0 where nothing is
+/// drawn.
 BUFFER_RW(s_cluster_filled, uint, 5);
+
+#if CLUSTER_FILL_SURFACES
+/// The depth of a camera grows toward it, and both are above 0.
+#define CLUSTER_NEARNESS(_depth) floatBitsToUint(_depth)
+#else
+/// That of a shadow map falls, so its bits are turned over. Without the sign that a 0 may have.
+#define CLUSTER_NEARNESS(_depth) ~floatBitsToUint(abs(_depth))
+#endif
 
 /// A triangle is small while the pixels it may cover lie in a square of so many a side.
 #define CLUSTER_FILL_SIDE 8.0
 
-/// Draws the triangle with the corners @p _a, @p _b and @p _c, in pixels, at the depths @p _depths if it is small. It has to lie in
-/// front of the eye. A pixel whose center is on a side counts for both of its triangles.
-bool ClusterFill(vec2 _a, vec2 _b, vec2 _c, vec3 _depths)
+/// Puts the depth of nearness @p _nearness into pixel @p _pixel, and with CLUSTER_FILL_SURFACES the triangle @p _surface, where nothing
+/// nearer was drawn.
+void ClusterFillPixel(uint _pixel, uint _nearness, uint _surface)
+{
+#if CLUSTER_FILL_SURFACES
+	uint before;
+	atomicFetchAndMax(s_cluster_filled[_pixel], _nearness, before);
+	if(before < _nearness)
+	{
+		uint place = uint(u_cluster_raster[0].x) * uint(u_cluster_raster[0].y) + _pixel;
+		uint surface_before;
+		uint nearest;
+		uint found;
+		atomicFetchAndExchange(s_cluster_filled[place], _surface, surface_before);
+		atomicFetchAndMax(s_cluster_filled[_pixel], _nearness, nearest);
+		if(nearest != _nearness)
+		{
+			// A nearer one came in between: what was there may have been its triangle, so it goes back, unless that came after.
+			atomicFetchCompareExchange(s_cluster_filled[place], _surface, surface_before, found);
+		}
+	}
+#else
+	atomicMax(s_cluster_filled[_pixel], _nearness);
+#endif
+}
+
+/// Draws the triangle @p _surface with the corners @p _a, @p _b and @p _c, in pixels, at the depths @p _depths if it is small. It has
+/// to lie in front of the eye. A pixel whose center is on a side counts for both of its triangles. It counts for none beyond it: what
+/// grows loses its shape, and in a shadow map it would put the surface beside it into its own shadow.
+bool ClusterFill(vec2 _a, vec2 _b, vec2 _c, vec3 _depths, uint _surface)
 {
 	vec2 size = u_cluster_raster[0].xy;
 	vec2 first = max(ceil(min(_a, min(_b, _c)) - 0.5), vec2_splat(0.0));
@@ -52,8 +90,7 @@ bool ClusterFill(vec2 _a, vec2 _b, vec2 _c, vec3 _depths)
 				float depth = _depths.x + dot(shares, more_depth);
 				if(depth >= 0.0 && depth <= 1.0)
 				{
-					// Without the sign that a 0 may have.
-					atomicMax(s_cluster_filled[row_word + uint(x)], ~floatBitsToUint(abs(depth)));
+					ClusterFillPixel(row_word + uint(x), CLUSTER_NEARNESS(depth), _surface);
 				}
 			}
 			shares += along_x;

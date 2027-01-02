@@ -39,7 +39,8 @@ constexpr uint32_t cluster_counter_draws = cluster_counter_filled + 1;
 
 /// The dispatches in cluster_draw_buffers::dispatch_args, CLUSTER_DISPATCH_* of clusters/clusters.sh: of the clusters that a
 /// pass picked, of the cull of the second and what it picked, of what lists the chunks again for the first to pick again, what
-/// chooses how and what it picked, and of the culls of the chunks listed.
+/// chooses how and what it picked, of the culls of the chunks listed, of what empties @ref cluster_draw_buffers::filled before that,
+/// and of what gives the tiles of it their indices.
 constexpr uint32_t cluster_dispatch_picked = 0;
 constexpr uint32_t cluster_dispatch_revealed = 1;
 constexpr uint32_t cluster_dispatch_revealed_picked = 2;
@@ -47,7 +48,33 @@ constexpr uint32_t cluster_dispatch_ranges_again = 3;
 constexpr uint32_t cluster_dispatch_coarsen = 4;
 constexpr uint32_t cluster_dispatch_picked_again = 5;
 constexpr uint32_t cluster_dispatch_listed = 6;
-constexpr uint32_t cluster_dispatches = 7;
+constexpr uint32_t cluster_dispatch_clear_filled = 7;
+constexpr uint32_t cluster_dispatch_tiles = 8;
+constexpr uint32_t cluster_dispatches = 9;
+
+/// Of clusters/clusters.sh: how a pixel in cluster_draw_buffers::filled names its triangle, the tiles that the surfaces of those pixels
+/// are drawn in, for at most so many draws, and the words that cluster_draw_buffers::counters has for them (CLUSTER_TILES_*).
+constexpr uint32_t cluster_triangle_bits = 7;
+constexpr uint32_t cluster_tile_side = 8;
+constexpr uint32_t cluster_tile_draws = 4096;
+constexpr uint32_t cluster_tile_list_bits = 20;
+constexpr uint32_t cluster_tile_threads = 64;
+constexpr uint32_t cluster_tile_corner_bits = 2;
+constexpr uint32_t cluster_whole_tile = (1u << 29u) - 1u;
+constexpr uint32_t cluster_tiles_listed = 0;
+constexpr uint32_t cluster_tiles_placed = 1;
+constexpr uint32_t cluster_tiles_draws = 2;
+
+/// What the compute shaders draw themselves of the draws that allow it (cluster_draw_traits::may_fill), into
+/// cluster_draw_buffers::filled.
+enum class cluster_fill : uint8_t
+{
+    nothing,
+    /// The depths of small triangles, for a target that holds the depth of clip space, standard, and nothing else.
+    depths,
+    /// Their depths as a camera has them, and which triangle each pixel shows.
+    surfaces,
+};
 
 /// A buffer that only some runs need: the cluster_store lets go of it once none did for a while.
 struct occasional_buffer
@@ -78,19 +105,28 @@ struct cluster_draw_buffers
      */
     static auto get_room(const cluster_view& view) -> cluster_room;
 
-    /// Makes room for what @p list may draw with what @p occlusion hides left out.
-    void reserve(const cluster_draw_list& list, const occlusion_input& occlusion);
-    /// Makes room for the pixels of @p raster in @ref filled, which the run then writes, and returns how many they are.
-    auto reserve_filled(const cluster_raster& raster) -> uint32_t;
+    /// Makes room for what @p list may draw with what @p occlusion hides left out, and for what the compute shaders draw of it with
+    /// @p wanted_fill.
+    void reserve(const cluster_draw_list& list, const occlusion_input& occlusion, cluster_fill wanted_fill);
     /// How many draws there are: with a second pass, those of it follow the first's.
     auto get_draw_count() const -> uint32_t
     {
         return has_second_pass ? 2 * draw_count : draw_count;
     }
+    /// The draws of the surfaces in @ref filled, which follow those of the passes in @ref args.
+    auto get_surface_draw_count() const -> uint32_t
+    {
+        return fill == cluster_fill::surfaces ? draw_count : 0;
+    }
+    /// The first word of @ref counters for the tiles of those surfaces.
+    auto get_first_tile_counter() const -> uint32_t
+    {
+        return cluster_counter_draws + get_draw_count();
+    }
     /// The words of @ref counters in use.
     auto get_counter_count() const -> uint32_t
     {
-        return cluster_counter_draws + get_draw_count();
+        return get_first_tile_counter() + (fill == cluster_fill::surfaces ? cluster_tiles_draws + get_surface_draw_count() : 0);
     }
 
     /// The instances of the list and their extra rows, which the writer of the run holds.
@@ -105,8 +141,12 @@ struct cluster_draw_buffers
     bgfx::DynamicIndexBufferHandle hidden{bgfx::kInvalidHandle};
     /// Three for each triangle, CLUSTER_CORNER_BITS of clusters/clusters.sh.
     bgfx::DynamicIndexBufferHandle indices{bgfx::kInvalidHandle};
-    /// The depths of the small triangles that the compute shaders draw themselves, a word a pixel (clusters/cluster_fill.sh).
+    /// The small triangles that the compute shaders draw themselves: a word a pixel, or two with their surfaces
+    /// (clusters/cluster_fill.sh).
     occasional_buffer filled;
+    /// The indices of the tiles that those surfaces are drawn in, six for each of tile_capacity, then a word for each tile listed
+    /// (clusters/cs_cluster_tiles.eshader).
+    occasional_buffer tiles;
     bgfx::IndirectBufferHandle args{bgfx::kInvalidHandle};
     /// cluster_dispatch_*.
     bgfx::IndirectBufferHandle dispatch_args{bgfx::kInvalidHandle};
@@ -119,9 +159,15 @@ struct cluster_draw_buffers
     /// The draws of a pass, and whether a second one draws what the first hid wrongly.
     uint32_t draw_count = 0;
     bool has_second_pass = false;
-    /// Whether @ref filled holds some of what its draws leave out.
-    bool is_filled = false;
+    /// What @ref filled holds of what its draws leave out, for how many pixels, and how many tiles of them have room.
+    cluster_fill fill = cluster_fill::nothing;
+    uint32_t filled_pixels = 0;
+    uint32_t tile_capacity = 0;
     uint32_t last_used_frame = 0;
+
+private:
+    /// Makes room for the pixels of @p raster in @ref filled, and for their tiles.
+    void reserve_filled(const cluster_raster& raster);
 };
 
 } // namespace unravel

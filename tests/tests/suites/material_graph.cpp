@@ -458,6 +458,7 @@ void test_terrain_layers()
 }
 
 auto make_summed_graph(const std::string& type, const std::string& output, uint32_t count, const std::string& prefix) -> material_graph;
+auto make_wave_offset_graph() -> material_graph;
 
 void test_terrain_layer_nodes()
 {
@@ -569,6 +570,80 @@ void test_foliage_ground_variant()
     add_node(own, "layers", "terrain_layers");
     link(own, "output", MATERIAL_ATTRIBUTES_PIN, "layers");
     check(compile_material_graph(own).foliage_ground_stage == MATERIAL_NO_FOLIAGE_GROUND_STAGE, "a terrain's own material has no foliage variant");
+}
+
+void test_cluster_surface_variant()
+{
+    std::printf("test_cluster_surface_variant\n");
+    const auto has_variant = [](const material_graph& graph)
+    {
+        const auto result = compile_material_graph(graph);
+        check(result.has_cluster_surface == contains(result.shader, "cluster_surface     CLUSTER_SURFACE"),
+              "the result says whether the shader has the cluster surface variant");
+        check(make_material_graph_binding(result).has_cluster_surface == result.has_cluster_surface, "the binding keeps it");
+        return result.has_cluster_surface;
+    };
+    const auto set_blend_mode = [](material_graph graph, const char* mode)
+    {
+        set_material_graph_setting(graph.nodes[0], MATERIAL_BLEND_MODE_SETTING, mode);
+        return graph;
+    };
+    const auto plain = make_summed_graph("texture_sample", "rgb", 2, "tex_");
+    check(has_variant(plain), "an opaque surface draws the pixels of clusters that compute shaders drew");
+    check(!has_variant(set_blend_mode(plain, "translucent")), "a translucent one does not");
+    check(!has_variant(make_summed_graph("texture_sample", "rgb", MATERIAL_GRAPH_MAX_TEXTURES, "tex_")),
+          "nor one whose textures take the stages of the clusters");
+    check(!has_variant(make_wave_offset_graph()), "nor one that moves its vertices");
+
+    // A surface that fades near the camera leaves out pixels: only its distance at 0 draws whole.
+    auto fading = plain;
+    set_value(fading, "output", "camera_fade_distance", math::vec4(2.0f));
+    check(!has_variant(fading), "nor one that always fades near the camera");
+    const auto standard = make_standard_material_graph(standard_surface{});
+    const auto compiled = compile_material_graph(standard);
+    check(has_variant(standard), "the Standard graph has it");
+    const auto sits_at = [&](const material_graph_scalar_source& source, const std::string& name, uint32_t component)
+    {
+        const auto parameter = std::find_if(compiled.parameters.begin(),
+                                            compiled.parameters.end(),
+                                            [&](const material_graph_parameter& candidate)
+                                            {
+                                                return candidate.name == name;
+                                            });
+        return parameter != compiled.parameters.end() && source.register_index == parameter->register_index &&
+               source.component == parameter->component + component;
+    };
+    check(sits_at(compiled.camera_fade, "Dither Threshold", 0) && sits_at(compiled.fade, "Base Color", 3),
+          "and says where the parameters that fade it are");
+    graph_material mat;
+    mat.set_graph(standard);
+    check(mat.draws_cluster_surface(), "a Standard material that does not fade draws with it");
+    mat.set_parameter("Dither Threshold", math::vec4(1.0f));
+    check(!mat.draws_cluster_surface(), "one that fades near the camera does not");
+    mat.set_parameter("Dither Threshold", math::vec4(0.0f));
+    mat.set_parameter("Base Color", math::vec4(1.0f, 1.0f, 1.0f, 0.5f));
+    check(!mat.draws_cluster_surface(), "nor one that fades everywhere");
+
+    // The branch that a Static Switch leaves out fades nothing.
+    auto switched = plain;
+    add_node(switched, "whole", "scalar_parameter");
+    add_node(switched, "pick", "static_switch");
+    link(switched, "pick", "true", "whole");
+    link(switched, "output", "fade", "pick");
+    check(has_variant(switched) && compile_material_graph(switched).fade.register_index != material_graph_scalar_source::FIXED,
+          "a Fade is followed through a Static Switch");
+
+    // Code written by hand takes the pixels beside one for the same surface.
+    const auto set_code = [&](const char* text)
+    {
+        auto written = plain;
+        set_material_graph_setting(add_node(written, "code", "custom"), "code", text);
+        link(written, "output", "emissive", "code");
+        return written;
+    };
+    check(has_variant(set_code("return vec3_splat(mg_fwidth(i.uv0.x));")), "a Custom node may take the derivatives of the engine's shader code");
+    check(!has_variant(set_code("return vec3_splat(mg_dFdx(i.uv0.x) + dFdy(i.uv0.x));")), "one that takes its own leaves the surface without the variant");
+    check(!has_variant(set_code("if(i.uv0.x < 0.5) { discard; } return vec3_splat(0.0);")), "as one that leaves out pixels does");
 }
 
 void test_textures()
@@ -2914,6 +2989,8 @@ constexpr size_t MASKED_VARIANT_COUNT = 7;
 /// The variant plants draw a surface with, which takes on the ground far away: every surface whose textures leave it
 /// a stage (material_graph_compile_result::foliage_ground_stage).
 constexpr size_t FOLIAGE_GROUND_VARIANT_COUNT = 1;
+/// The variant that draws the pixels of clusters which compute shaders drew (material_graph_compile_result::has_cluster_surface).
+constexpr size_t CLUSTER_SURFACE_VARIANT_COUNT = 1;
 /// A surface of the translucency pass: the forward main alone.
 constexpr size_t FORWARD_VARIANT_COUNT = 1;
 constexpr size_t PREVIEW_VARIANT_COUNT = 1;
@@ -2939,7 +3016,9 @@ auto is_storage_buffer_variant(const std::string& name, bool is_vertex) -> bool
                                    !name.ends_with("_textures");
     // The GI variants of the translucency pass read the radiance cache's buffers: never drawn where the GI does not run.
     const bool is_gi = name == "gi" || name == "oit_gi" || name == "gi_reflect" || name == "oit_gi_reflect";
-    return is_skinned_buffer || is_gi;
+    // Compute shaders draw what it shows.
+    const bool is_cluster_surface = name == "cluster_surface";
+    return is_skinned_buffer || is_gi || is_cluster_surface;
 }
 
 /// One shader file's compile for one renderer.
@@ -2991,7 +3070,8 @@ public:
                                                                  (result.writes_velocity ? 1 : 0)
                                                            : 0)
                                 : (has_casters ? MASKED_VARIANT_COUNT : PLAIN_VARIANT_COUNT) +
-                                      (result.foliage_ground_stage != MATERIAL_NO_FOLIAGE_GROUND_STAGE ? FOLIAGE_GROUND_VARIANT_COUNT : 0);
+                                      (result.foliage_ground_stage != MATERIAL_NO_FOLIAGE_GROUND_STAGE ? FOLIAGE_GROUND_VARIANT_COUNT : 0) +
+                                      (result.has_cluster_surface ? CLUSTER_SURFACE_VARIANT_COUNT : 0);
         const size_t variant_count = is_preview    ? PREVIEW_VARIANT_COUNT
                                      : is_path_hit ? PATH_HIT_VARIANT_COUNT
                                                    : (result.domain == material_domain::surface ? surface_variant_count : domain_variant_count);
@@ -4539,14 +4619,15 @@ void test_graph_material_asset(asset_manager& am, bool can_compile)
         check(ac::compile_graph_material_shader(path, output), "its shader compiles for " + renderer);
         compiled_graph_material_shader shader;
         const bool is_read = load_from_file_bin(output.string(), shader);
+        const bool is_webgl2 = renderer == gfx::get_renderer_filename_extension(bgfx::RendererType::OpenGLES);
         const bool has_code = std::all_of(shader.variants.begin(),
                                           shader.variants.end(),
-                                          [](const compiled_shader_variant& variant)
+                                          [&](const compiled_shader_variant& variant)
                                           {
-                                              return !variant.bytes.empty();
+                                              return !variant.bytes.empty() || (is_webgl2 && is_storage_buffer_variant(variant.name, false));
                                           });
         check(is_read && recoded && shader.code_hash == recoded->get_shader_hash() &&
-                  shader.variants.size() == PLAIN_VARIANT_COUNT + FOLIAGE_GROUND_VARIANT_COUNT && has_code,
+                  shader.variants.size() == PLAIN_VARIANT_COUNT + FOLIAGE_GROUND_VARIANT_COUNT + CLUSTER_SURFACE_VARIANT_COUNT && has_code,
               "beside the compiled material, marked with its hash, every variant (" + renderer + ")");
         check(ac::is_graph_material_shader_compiled(path, output), "and reads as current (" + renderer + ")");
     }
@@ -4602,6 +4683,7 @@ void run_material_graph_suite(rtti::context& ctx)
     RUN_CASE(test_terrain_layer_nodes());
     RUN_CASE(test_terrain_blend());
     RUN_CASE(test_foliage_ground_variant());
+    RUN_CASE(test_cluster_surface_variant());
     RUN_CASE(test_textures());
     RUN_CASE(test_conversions());
     RUN_CASE(test_errors());

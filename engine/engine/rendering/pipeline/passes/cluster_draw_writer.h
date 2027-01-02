@@ -42,8 +42,10 @@ public:
     auto operator=(const cluster_draw_writer&) -> cluster_draw_writer& = delete;
 
     /// Loads the programs, those that test occlusion where the device runs them (render_feature::cluster_occlusion), and those of
-    /// a dispatch() with fills for a writer that @p may_fill.
-    void init(rtti::context& ctx, bool may_fill = false);
+    /// set_fill().
+    void init(rtti::context& ctx, cluster_fill fill = cluster_fill::nothing);
+    /// Loads the programs of a dispatch() with fills, which then draws @p fill itself, or lets go of them.
+    void set_fill(cluster_fill fill);
     /// Whether the programs can run this frame.
     auto begin() const -> bool;
     /// Whether those that test occlusion can too.
@@ -63,8 +65,8 @@ public:
      *        to be in an earlier view.
      * @param occlusion Hides nothing unless can_test_occlusion().
      * @param fills The small triangles of the draws that allow it (cluster_draw_traits::may_fill) are not among the draws, once the
-     *        programs are there (cluster_draw_buffers::is_filled): submit_filled() puts them into the target. Only for a target that
-     *        holds the depth of clip space, standard, and nothing else.
+     *        programs are there (cluster_draw_buffers::fill): submit_filled() puts their depths into the target, and
+     *        submit_surfaces() the surfaces of a camera's.
      */
     auto dispatch(bgfx::ViewId view,
                   const cluster_draw_list& list,
@@ -105,6 +107,18 @@ public:
                        uint32_t stencil,
                        const cluster_draw_buffers& buffers) const;
 
+    /// Submits the surfaces of draw @p draw, which is of @p shape, at the pixels that a dispatch with cluster_fill::surfaces drew
+    /// itself, after the last of its passes. With the state set, and a program of vs_cluster_tiles.eshader and a "cluster_surface" variant
+    /// of the material's shader, which writes the depth too, so one that is as near as the target's has to pass.
+    /// @param has_own_values The instances bring values of the material of their own (cluster_instance_extras::values).
+    void submit_surfaces(bgfx::ViewId view,
+                         bgfx::ProgramHandle program,
+                         const mesh& shape,
+                         const cluster_store& store,
+                         const cluster_draw_buffers& buffers,
+                         uint32_t draw,
+                         bool has_own_values) const;
+
 private:
     struct cluster_programs : uniforms_cache
     {
@@ -113,6 +127,7 @@ private:
         gfx::program::uniform_ptr u_cluster_view;
         gfx::program::uniform_ptr u_cluster_pass;
         gfx::program::uniform_ptr u_cluster_raster;
+        gfx::program::uniform_ptr u_cluster_surface;
         occlusion_uniforms occlusion;
         std::unique_ptr<gpu_program> chunks;
         std::unique_ptr<gpu_program> listed;
@@ -120,9 +135,6 @@ private:
         std::unique_ptr<gpu_program> count;
         std::unique_ptr<gpu_program> picked;
         std::unique_ptr<gpu_program> triangles;
-        /// Null for a writer that may not fill.
-        std::unique_ptr<gpu_program> triangles_fill;
-        std::unique_ptr<gpu_program> filled;
         std::unique_ptr<gpu_program> room;
         std::unique_ptr<gpu_program> coarsen;
         /// cs_cluster_occlusion.eshader, null where the device cannot run it.
@@ -132,6 +144,20 @@ private:
         std::unique_ptr<gpu_program> cull_revealed;
         std::unique_ptr<gpu_program> draw_args;
         std::unique_ptr<gpu_program> indices;
+    };
+
+    /// The programs that fill, null for a writer that does not.
+    struct fill_programs
+    {
+        /// Whether those for @p fill can run this frame.
+        auto begin(cluster_fill fill) const -> bool;
+
+        std::unique_ptr<gpu_program> triangles;
+        std::unique_ptr<gpu_program> filled;
+        /// cs_cluster_tiles.eshader, for cluster_fill::surfaces alone.
+        std::unique_ptr<gpu_program> tiles;
+        std::unique_ptr<gpu_program> tile_draws;
+        std::unique_ptr<gpu_program> tile_quads;
     };
 
     /// Buffers of rows the CPU writes anew each time: one for each time in a frame, as an update holds for the whole frame.
@@ -176,12 +202,17 @@ private:
         {
             return is_revealed || pyramid != nullptr;
         }
+        /// Whether no other pass of the phase follows.
+        auto is_last() const -> bool
+        {
+            return is_revealed || !buffers.has_second_pass;
+        }
     };
 
-    /// Whether the programs that fill can run this frame.
-    auto can_fill() const -> bool;
     /// Tells a program what it works for: u_cluster_pass of clusters/clusters.sh.
     void set_pass(const pass_context& pass) const;
+    /// Tells a program the target and the matrix to it: u_cluster_raster.
+    void set_raster(const pass_context& pass) const;
     /// Sets what every program that includes cluster_tests.sh reads.
     void bind_tests(const pass_context& pass) const;
     /// Dispatches what lists the chunks of the ranges that the view may draw something of, or with @p lists_again of all ranges and
@@ -192,6 +223,10 @@ private:
     /// Dispatches what picks the clusters of a pass, by dispatch @p listed, and finds their triangles that show, by @p picked, which
     /// it writes in between.
     void dispatch_pick(const pass_context& pass, uint32_t listed, uint32_t picked) const;
+    /// Dispatches what finds the tiles that submit_surfaces() draws in.
+    void dispatch_tiles(const pass_context& pass) const;
+    /// Binds what clusters/cluster_vertex.sh reads for a draw of @p shape.
+    void bind_vertices(const mesh& shape, const cluster_store& store, const cluster_draw_buffers& buffers) const;
     /// The program that picks the clusters of a pass.
     auto get_cull(const pass_context& pass) const -> const gpu_program&;
     /// The dispatch in cluster_draw_buffers::dispatch_args with a group for each cluster that a pass picked.
@@ -202,11 +237,15 @@ private:
     void dispatch_triangles(const pass_context& pass, uint32_t picked_dispatch) const;
     /// Dispatches what picks the clusters of the first pass again, with a larger error allowance, where they have no room.
     void dispatch_again(const pass_context& pass) const;
-    /// Dispatches what writes the draws and the indices of the clusters that a pass picked.
+    /// Dispatches what writes the draws and the indices of the clusters that a pass picked, and after the last pass the tiles of the
+    /// surfaces that it filled.
     void dispatch_draws(const pass_context& pass) const;
 
     cluster_programs programs_;
-    buffer_clear counter_clear_;
+    fill_programs fill_programs_;
+    /// What those fill.
+    cluster_fill fill_ = cluster_fill::nothing;
+    buffer_clear clear_;
     cpu_rows instance_rows_;
     cpu_rows range_rows_;
 };

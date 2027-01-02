@@ -27,6 +27,12 @@ namespace
 constexpr uint8_t cluster_debug_shown_stage = 0;
 constexpr uint8_t cluster_debug_records_stage = 1;
 
+/// Whether the compute shaders can draw small triangles of @p list: some of its draws let them, and the tiles know them all.
+auto can_fill(const cluster_draw_list& list) -> bool
+{
+    return list.get_fillable_triangle_count() > 0 && list.get_draw_count() <= cluster_tile_draws;
+}
+
 } // namespace
 
 void cluster_pass::cluster_programs::cache_uniforms()
@@ -58,6 +64,15 @@ void cluster_pass::set_debug_view_wanted(bool is_wanted)
         programs_.debug_draw = std::make_unique<gpu_program>(get_cluster_shader("vs_cluster"), get_cluster_shader("fs_cluster"));
         const auto quad = engine::context().get_cached<asset_manager>().get_asset<gfx::shader>("engine:/data/shaders/vs_clip_quad.eshader");
         programs_.debug = std::make_unique<gpu_program>(quad, get_cluster_shader("fs_cluster_debug"));
+    }
+}
+
+void cluster_pass::set_fills_wanted(bool is_wanted)
+{
+    writer_.set_fill(is_wanted ? cluster_fill::surfaces : cluster_fill::nothing);
+    if(is_wanted != bool(surface_shader_))
+    {
+        surface_shader_ = is_wanted ? get_cluster_shader("vs_cluster_tiles") : asset_handle<gfx::shader>();
     }
 }
 
@@ -107,8 +122,10 @@ auto cluster_pass::add(const drawn_model& drawn, const model_draw& draw, const b
     return batch != nullptr;
 }
 
-auto cluster_pass::list_draws(phase_draws& phase) const -> bool
+auto cluster_pass::list_draws(phase_draws& phase, const surface_program_finder& find_surface_program) const -> bool
 {
+    phase.surface_programs.clear();
+    const bool fills = bool(surface_shader_);
     for(auto& batches : phase.batches)
     {
         // Opaque geometry needs no distance sorting.
@@ -118,25 +135,31 @@ auto cluster_pass::list_draws(phase_draws& phase) const -> bool
                     cluster_draw_buffers::get_room(view_),
                     [&]()
                     {
-                        for(const auto& batches : phase.batches)
+                        for(const bool moves : {false, true})
                         {
-                            for(auto* batch : batches.get_prepared_batches())
+                            for(auto* batch : phase.batches[moves].get_prepared_batches())
                             {
                                 const cull_type cull = get_drawn_cull(batch->key.material_ptr->get_cull_type(), batch->key.is_mirrored);
-                                phase.list.add_batch(*store_, *batch, cull);
+                                // The velocity pass finds what moves by the depth that the rasterizer gave it.
+                                gpu_program* surface_program = fills && !moves ? find_surface_program(*batch) : nullptr;
+                                phase.list.add_batch(*store_, *batch, cull, surface_program != nullptr);
+                                if(fills)
+                                {
+                                    phase.surface_programs.resize(phase.list.get_draw_count(), surface_program);
+                                }
                             }
                         }
                     });
     return phase.list.get_draw_count() > 0;
 }
 
-void cluster_pass::dispatch_phase(const occlusion_input& occlusion)
+void cluster_pass::dispatch_phase(const occlusion_input& occlusion, const surface_program_finder& find_surface_program)
 {
     APP_SCOPE_PERF("Rendering/Clusters");
     phase_draws& phase = *phases_[phase_count_ - 1];
-    if(list_draws(phase))
+    if(list_draws(phase, find_surface_program))
     {
-        phase.buffers = &writer_.dispatch(phase.view, phase.list, *store_, phase_count_ - 1, occlusion);
+        phase.buffers = &writer_.dispatch(phase.view, phase.list, *store_, phase_count_ - 1, occlusion, can_fill(phase.list));
     }
 }
 
@@ -182,6 +205,38 @@ void cluster_pass::end_run()
 void cluster_pass::submit(bgfx::ViewId view, bgfx::ViewId revealed_view, bgfx::ProgramHandle program, size_t phase, const batch_group& batch) const
 {
     writer_.submit(view, revealed_view, program, *batch.key.mesh_ptr, *store_, *phases_[phase]->buffers, batch.draw);
+}
+
+void cluster_pass::submit_filled(bgfx::ViewId view) const
+{
+    const phase_draws& phase = *phases_[phase_count_ - 1];
+    if(phase.buffers != nullptr && phase.buffers->has_second_pass)
+    {
+        writer_.submit_filled(view, UINT16_MAX, BGFX_STATE_WRITE_Z | gfx::depth_test_nearer, BGFX_STENCIL_NONE, *phase.buffers);
+    }
+}
+
+auto cluster_pass::has_surfaces() const -> bool
+{
+    const phase_draws& phase = *phases_[phase_count_ - 1];
+    return phase.buffers != nullptr && phase.buffers->fill == cluster_fill::surfaces;
+}
+
+auto cluster_pass::get_surface_program(const batch_group& batch) const -> gpu_program*
+{
+    return phases_[phase_count_ - 1]->surface_programs[batch.draw];
+}
+
+void cluster_pass::submit_surfaces(bgfx::ViewId view, bgfx::ViewId revealed_view, const batch_group& batch) const
+{
+    const cluster_draw_buffers& buffers = *phases_[phase_count_ - 1]->buffers;
+    writer_.submit_surfaces(buffers.has_second_pass ? revealed_view : view,
+                            get_surface_program(batch)->native_handle(),
+                            *batch.key.mesh_ptr,
+                            *store_,
+                            buffers,
+                            batch.draw,
+                            batch.has_material_overrides);
 }
 
 auto cluster_pass::count_run() -> const cluster_stats&

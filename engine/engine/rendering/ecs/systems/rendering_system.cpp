@@ -66,6 +66,7 @@ void apply_view_params(rtti::context& ctx,
         params.render_scale = graphics.render_scale;
         params.draws_clusters = graphics.draws_clusters();
         params.cluster_pixel_error = graphics.get_cluster_pixel_error();
+        params.fills_cluster_triangles = graphics.cluster_small_triangles;
     }
     // A camera's own Allowed Features only lower what the project and the device allow.
     if(camera_comp.get_limits_features())

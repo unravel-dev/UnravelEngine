@@ -583,6 +583,17 @@ auto graph_material::get_foliage_ground_stage() const -> uint8_t
     return binding_.foliage_ground_stage;
 }
 
+auto graph_material::draws_cluster_surface() const -> bool
+{
+    const auto keeps_pixels = [&](const material_graph_scalar_source& source, auto&& test)
+    {
+        return source.register_index == material_graph_scalar_source::FIXED ||
+               (source.register_index < parameter_registers_.size() && test(parameter_registers_[source.register_index][int(source.component)]));
+    };
+    return binding_.has_cluster_surface && keeps_pixels(binding_.fade, &material_keeps_pixels_at_fade) &&
+           keeps_pixels(binding_.camera_fade, &material_keeps_pixels_at_camera_fade);
+}
+
 auto graph_material::has_vertex_stage() const -> bool
 {
     return binding_.uses_world_position_offset || binding_.reads_vertex_outputs;

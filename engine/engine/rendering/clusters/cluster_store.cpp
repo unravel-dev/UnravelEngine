@@ -164,9 +164,12 @@ void cluster_store::release_unused()
     }
     for(auto& buffers : draw_buffers_)
     {
-        if(bgfx::isValid(buffers->filled.handle) && is_unused(buffers->filled.last_used_frame))
+        for(occasional_buffer* held : {&buffers->filled, &buffers->tiles})
         {
-            buffers->filled.release();
+            if(bgfx::isValid(held->handle) && is_unused(held->last_used_frame))
+            {
+                held->release();
+            }
         }
     }
 }

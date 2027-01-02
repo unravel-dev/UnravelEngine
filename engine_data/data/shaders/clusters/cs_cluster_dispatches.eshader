@@ -32,6 +32,7 @@ void main()
 	uint one = has_room ? 0u : 1u;
 	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_RANGES_AGAIN), ranges);
 	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_COARSEN), one);
+	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_CLEAR_FILLED), has_room ? 0u : uint(u_cluster_pass[2].w));
 	s_cluster_counters[CLUSTER_COUNTER_PICKED_AGAIN] = one;
 	// What has room is not culled again, but what was put aside of it waits for the second pass.
 	s_cluster_counters[CLUSTER_COUNTER_LISTED] = 0u;

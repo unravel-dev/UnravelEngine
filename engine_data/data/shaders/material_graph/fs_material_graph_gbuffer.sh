@@ -13,7 +13,9 @@
  *   MATERIAL_FADE               an Opaque surface is dithered out by its Fade where the camera sees it
  * Opacity Mask Clip, Fade and Camera Fade Distance are the surface's. A plant darkens toward its base as its type's
  * Base Shade says (v_lod_params.z), and the middle of its canopy loses ambient light as its type's Canopy Occlusion
- * says (v_lod_params.w), in every variant. The "foliage" variant (FOLIAGE_GROUND) draws plants: a far one takes on the
+ * says (v_lod_params.w), in every variant. The "cluster_surface" variant (CLUSTER_SURFACE) draws the pixels of small triangles that
+ * compute shaders drew (clusters/cluster_surface.sh), which work out themselves what a vertex shader hands on elsewhere; the compiler
+ * gives it to surfaces that leave out no pixel alone. The "foliage" variant (FOLIAGE_GROUND) draws plants: a far one takes on the
  * ground under it (foliage/foliage_ground.sh).
  */
 
@@ -21,15 +23,29 @@
 #if FOLIAGE_GROUND
 #include "../foliage/foliage_ground.sh"
 #endif
+#if CLUSTER_SURFACE
+#include "../clusters/cluster_surface.sh"
+#endif
 
 // per frame
 uniform vec4 u_camera_clip_planes; //.x = near, .y = far, .z = material texture mip bias
 
 void main()
 {
+#if CLUSTER_SURFACE
+	ClusterSurface surface = ClusterReadSurface(gl_FragCoord.xy);
+	// The pixels beside one of the draw go on, as it reads its textures by how they differ.
+	if(!ClusterIsInQuad(surface.is_own))
+	{
+		discard;
+	}
+	vec3 face_normal = surface.face_normal;
+#else
+	vec3 face_normal = cross(dFdx(v_wpos), dFdy(v_wpos));
+#endif
 	// v_wpos is an offset from the view origin (view_origin.sh); the graph's nodes read absolute positions.
 	vec3 view_direction = mg_camera_offset() - v_wpos;
-	vec3 vertex_normal = mg_facing_vertex_normal(v_wpos, v_wnormal, view_direction);
+	vec3 vertex_normal = mg_facing_vertex_normal_of_face(face_normal, v_wnormal, view_direction);
 
 	MaterialInputs i;
 	i.uv0 = v_texcoord0;
@@ -38,7 +54,7 @@ void main()
 	i.vertex_normal = normalize(vertex_normal);
 	i.tangent = normalize(v_wtangent);
 	i.bitangent = normalize(v_wbitangent);
-	i.two_sided_sign = mg_two_sided_sign(v_wpos, v_wnormal, view_direction);
+	i.two_sided_sign = mg_two_sided_sign_of_face(face_normal, v_wnormal, view_direction);
 	i.view_direction = normalize(view_direction);
 	i.camera_position = u_camera_wpos.xyz;
 	i.camera_direction = mg_camera_direction();
@@ -79,6 +95,13 @@ void main()
 	MaterialSurface s = mg_default_surface();
 	evaluate_material(i, s);
 
+#if CLUSTER_SURFACE
+	if(!surface.is_own)
+	{
+		discard;
+	}
+	gl_FragDepth = surface.depth;
+#else
 	// Within Camera Fade Distance the surface dithers out as the camera comes closer, gone at twice the near plane, so
 	// the near plane never cuts it, at the view's corners either. A distance of 0 leaves the surface to the near plane.
 	float distance = length(view_direction) - u_camera_clip_planes.x * 2.0;
@@ -112,6 +135,7 @@ void main()
 	{
 		discard;
 	}
+#endif
 
 	GBufferData gbuffer = mg_surface_gbuffer(s, normalize(v_wtangent), normalize(v_wbitangent), normalize(vertex_normal));
 	// v_lod_params.w: the share of the ambient light a plant's canopy lets reach this point of it (1 on every other
