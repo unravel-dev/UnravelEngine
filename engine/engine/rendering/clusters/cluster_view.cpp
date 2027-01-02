@@ -5,6 +5,7 @@
 #include <engine/rendering/material.h>
 
 #include <graphics/device_caps.h>
+#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 #include <cmath>

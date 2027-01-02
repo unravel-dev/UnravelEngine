@@ -7,6 +7,7 @@
 #include <hpp/optional.hpp>
 #include <vector>
 
+struct ImRect;
 struct ImVec2;
 
 namespace unravel::visualization_menu
