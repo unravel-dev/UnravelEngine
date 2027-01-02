@@ -17,6 +17,7 @@
 #include <engine/rendering/clusters/cluster_store.h>
 #include <engine/rendering/ecs/systems/camera_system.h>
 #include <engine/rendering/ecs/systems/particle_system.h>
+#include <engine/rendering/ecs/systems/rendering_system.h>
 #include <engine/rendering/render_feature_support.h>
 #include <engine/settings/settings.h>
 #include <graphics/eviction.h>
@@ -1093,6 +1094,13 @@ void draw_clusters_section(rtti::context& ctx, const rendering::pipeline_stats& 
         {
             graphics.cluster_small_triangles = !graphics.cluster_small_triangles;
             ctx.get_cached<project_manager>().save_project_settings(ctx);
+        }
+        if(graphics.has_cluster_frame_budget())
+        {
+            draw_row({"Pixel Error",
+                      fmt::format("{:.2f}", ctx.get_cached<rendering_system>().get_cluster_pixel_error(ctx)),
+                      "How far a cluster may lie from the full detail now, in pixels of a view 1080 pixels high. It grows while\n"
+                      "the graphics card takes longer for a frame than the Cluster Frame Budget of the project."});
         }
         draw_row({"Meshes",
                   fmt::format("{}", pstats.clusters.submeshes),

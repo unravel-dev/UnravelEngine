@@ -721,6 +721,19 @@ REFLECT_INLINE(settings::graphics_settings)
             entt::attribute{"max", settings::graphics_settings::max_cluster_pixel_error},
             entt::attribute{"step", 0.01f},
         })
+        .data<&settings::graphics_settings::cluster_frame_budget_ms>("cluster_frame_budget_ms"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "cluster_frame_budget_ms"},
+            entt::attribute{"pretty_name", "Cluster Frame Budget"},
+            entt::attribute{"tooltip",
+                            "The time in milliseconds that the graphics card has for a whole frame. While frames take longer, "
+                            "the Cluster Pixel Error grows step by step, up to one pixel, and it goes back once there is time "
+                            "again. Use 17 for 60 frames per second and 34 for 30. In the editor the frame includes the editor's own "
+                            "windows. At 0 the error never grows. Needs Clusters, and a graphics card that measures its frames."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 100.0f},
+            entt::attribute{"step", 0.5f},
+        })
         .data<&settings::graphics_settings::cluster_small_triangles>("cluster_small_triangles"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "cluster_small_triangles"},
@@ -823,6 +836,7 @@ SAVE_INLINE(settings::graphics_settings)
     try_save(ar, ser20::make_nvp("skinned_mesh_batching", obj.skinned_mesh_batching));
     try_save(ar, ser20::make_nvp("cluster_rendering", obj.cluster_rendering));
     try_save(ar, ser20::make_nvp("cluster_pixel_error", obj.cluster_pixel_error));
+    try_save(ar, ser20::make_nvp("cluster_frame_budget_ms", obj.cluster_frame_budget_ms));
     try_save(ar, ser20::make_nvp("cluster_small_triangles", obj.cluster_small_triangles));
     try_save(ar, ser20::make_nvp("shadow_map_caching", obj.shadow_map_caching));
     try_save(ar, ser20::make_nvp("reflection_probe_faces_per_frame", obj.reflection_probe_faces_per_frame));
@@ -842,6 +856,7 @@ LOAD_INLINE(settings::graphics_settings)
     try_load(ar, ser20::make_nvp("skinned_mesh_batching", obj.skinned_mesh_batching));
     try_load(ar, ser20::make_nvp("cluster_rendering", obj.cluster_rendering));
     try_load(ar, ser20::make_nvp("cluster_pixel_error", obj.cluster_pixel_error));
+    try_load(ar, ser20::make_nvp("cluster_frame_budget_ms", obj.cluster_frame_budget_ms));
     try_load(ar, ser20::make_nvp("cluster_small_triangles", obj.cluster_small_triangles));
     try_load(ar, ser20::make_nvp("shadow_map_caching", obj.shadow_map_caching));
     try_load(ar, ser20::make_nvp("reflection_probe_faces_per_frame", obj.reflection_probe_faces_per_frame));

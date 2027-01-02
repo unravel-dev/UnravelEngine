@@ -65,7 +65,7 @@ void apply_view_params(rtti::context& ctx,
         limits = intersect_feature_limits(graphics.limits, limits);
         params.render_scale = graphics.render_scale;
         params.draws_clusters = graphics.draws_clusters();
-        params.cluster_pixel_error = graphics.get_cluster_pixel_error();
+        params.cluster_pixel_error = ctx.get_cached<rendering_system>().get_cluster_pixel_error(ctx);
         params.fills_cluster_triangles = graphics.cluster_small_triangles;
     }
     // A camera's own Allowed Features only lower what the project and the device allow.
@@ -182,6 +182,7 @@ void rendering_system::on_frame_end(rtti::context& ctx, const frame_times& times
     APP_SCOPE_PERF("Rendering/On Frame End");
     instanced_draws_.end_frame();
     update_cluster_store(ctx);
+    update_cluster_frame_budget(ctx);
 }
 
 auto rendering_system::get_instanced_draws() -> instanced_draw_list&
@@ -230,6 +231,23 @@ void rendering_system::update_cluster_store(rtti::context& ctx)
         cluster_store_.reset();
         shadow_resources_->release_cluster_draws();
     }
+}
+
+auto rendering_system::get_cluster_pixel_error(rtti::context& ctx) const -> float
+{
+    const auto& graphics = ctx.get<settings>().graphics;
+    return cluster_frame_budget_.get_pixel_error(graphics.get_cluster_pixel_error(), settings::graphics_settings::max_cluster_pixel_error);
+}
+
+void rendering_system::update_cluster_frame_budget(rtti::context& ctx)
+{
+    // Without a store nothing draws from clusters, and the settings may be gone (update_cluster_store).
+    if(!cluster_store_ || !ctx.get<settings>().graphics.has_cluster_frame_budget())
+    {
+        cluster_frame_budget_.reset();
+        return;
+    }
+    cluster_frame_budget_.update(float(gfx::get_frame_gpu_ms(*bgfx::getStats())), ctx.get<settings>().graphics.cluster_frame_budget_ms);
 }
 
 auto rendering_system::create_material_instance(const asset_handle<material>& shared) -> uint32_t

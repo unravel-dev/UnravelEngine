@@ -18,6 +18,8 @@
  *   - max_shadow_filtering: hard renders every light hard, PCF 3x3 narrows wider PCF (point light faces too) and soft
  *     shadows to the 3x3 tent, PCF keeps every width, and two limits keep the narrower;
  *   - the graphics settings' render scale and limits round trip through a settings document;
+ *   - cluster_frame_budget raises the error of clusters while frames run late, no further than they need, holds it still
+ *     then and takes it back once there is time;
  *   - get_render_size scales a view's size from MIN_RENDER_SCALE, keeps it at 1, for a scale that is not a
  *     number and for an empty view, and never goes below a texel;
  *   - get_view_render_size renders a view's own resolution, larger or smaller than its viewport, at the scale,
@@ -27,6 +29,7 @@
 #include "../tests.h"
 
 #include <engine/meta/settings/settings.hpp>
+#include <engine/rendering/clusters/cluster_frame_budget.h>
 #include <engine/rendering/feature_limits.h>
 #include <engine/rendering/render_feature_support.h>
 #include <engine/rendering/pipeline/pipeline.h>
@@ -34,7 +37,9 @@
 #include <engine/settings/settings.h>
 #include <serialization/sparse_document.h>
 
+#include <cmath>
 #include <cstdio>
+#include <deque>
 #include <functional>
 #include <limits>
 #include <string>
@@ -246,6 +251,7 @@ void test_settings_round_trip()
     settings saved;
     saved.graphics.render_scale = 0.75f;
     saved.graphics.cluster_pixel_error = 0.75f;
+    saved.graphics.cluster_frame_budget_ms = 16.0f;
     saved.graphics.cluster_small_triangles = true;
     saved.graphics.limits.bloom = false;
     saved.graphics.limits.volumetric_fog = false;
@@ -265,6 +271,8 @@ void test_settings_round_trip()
     check(loaded.graphics.render_scale == 0.75f && loaded.graphics.limits == saved.graphics.limits,
                  "the render scale and the limits round trip");
     check(loaded.graphics.cluster_pixel_error == 0.75f, "the error clusters may have round trips");
+    check(loaded.graphics.cluster_frame_budget_ms == 16.0f && !settings().graphics.has_cluster_frame_budget(),
+          "the frame budget of the clusters round trips, and a new project has none");
     check(loaded.graphics.cluster_small_triangles && !settings().graphics.cluster_small_triangles,
           "the switch of the clusters' small triangles round trips, and is off in a new project");
 }
@@ -284,6 +292,67 @@ void test_cluster_pixel_error()
     check(limit(0.0f) == UNSEEN_CLUSTER_PIXEL_ERROR && limit(-1.0f) == UNSEEN_CLUSTER_PIXEL_ERROR, "no smaller one than nobody sees");
     check(limit(50.0f) == graphics_settings::max_cluster_pixel_error, "a large one stops at the most");
     check(limit(std::numeric_limits<float>::quiet_NaN()) == UNSEEN_CLUSTER_PIXEL_ERROR, "one that is not a number gives the unseen one");
+}
+
+constexpr float LEAST_ERROR = settings::graphics_settings::min_cluster_pixel_error;
+constexpr float MOST_ERROR = settings::graphics_settings::max_cluster_pixel_error;
+
+auto get_error(const cluster_frame_budget& budget) -> float
+{
+    return budget.get_pixel_error(LEAST_ERROR, MOST_ERROR);
+}
+
+/// Runs @p budget for @p frames whose time is @p fixed_ms and a part that a larger error makes shorter, as a graphics card tells
+/// it a few frames late. @return How far the error moved up and down together in the last quarter of them.
+auto run_frame_budget(cluster_frame_budget& budget, int frames, float budget_ms, float fixed_ms, float cluster_ms) -> float
+{
+    std::deque<float> times(4, fixed_ms + cluster_ms * LEAST_ERROR / get_error(budget));
+    float moved = 0.0f;
+    for(int frame = 0; frame < frames; ++frame)
+    {
+        const float before = get_error(budget);
+        budget.update(times.front(), budget_ms);
+        times.pop_front();
+        const float error = get_error(budget);
+        times.push_back(fixed_ms + cluster_ms * LEAST_ERROR / error);
+        moved += frame >= frames - frames / 4 ? std::abs(error - before) : 0.0f;
+    }
+    return moved;
+}
+
+void test_cluster_frame_budget()
+{
+    std::printf("test_cluster_frame_budget\n");
+    cluster_frame_budget budget;
+    check(get_error(budget) == LEAST_ERROR, "it starts with the project's error");
+    run_frame_budget(budget, 600, 16.0f, 4.0f, 8.0f);
+    check(get_error(budget) == LEAST_ERROR, "a frame within the budget raises nothing");
+
+    run_frame_budget(budget, 600, 17.0f, 1000.0f / 60.0f, 0.0f);
+    check(get_error(budget) == LEAST_ERROR, "nor does one that fills the time between two pictures of a display with 60 a second");
+
+    const float moved = run_frame_budget(budget, 2400, 16.0f, 8.0f, 12.0f);
+    const float settled_ms = 8.0f + 12.0f * LEAST_ERROR / get_error(budget);
+    check(get_error(budget) > LEAST_ERROR && get_error(budget) < MOST_ERROR,
+          "a frame that runs late raises the error no further than it has to");
+    check(settled_ms <= 16.0f * 1.02f && settled_ms >= 16.0f * 0.88f, "until the frame is within the budget");
+    check(moved < 0.01f, "then the error holds still");
+
+    run_frame_budget(budget, 2400, 16.0f, 4.0f, 4.0f);
+    check(get_error(budget) == LEAST_ERROR, "it goes back once there is time");
+    const float moved_by_clusters = run_frame_budget(budget, 2400, 16.0f, 0.0f, 40.0f);
+    check(moved_by_clusters < 0.01f, "it holds still too where clusters take all of the frame");
+    run_frame_budget(budget, 2400, 16.0f, 40.0f, 4.0f);
+    check(get_error(budget) == MOST_ERROR, "it stops at the most where that is not enough");
+
+    budget.update(0.0f, 16.0f);
+    check(get_error(budget) == LEAST_ERROR, "a device that does not measure its frames raises nothing");
+    budget.update(1000.0f, 16.0f);
+    check(get_error(budget) - LEAST_ERROR <= (MOST_ERROR - LEAST_ERROR) / cluster_frame_budget::least_frames_to_raise * 1.01f,
+          "one long frame moves it by a step");
+    settings::graphics_settings graphics;
+    graphics.cluster_frame_budget_ms = std::numeric_limits<float>::quiet_NaN();
+    check(!graphics.has_cluster_frame_budget(), "a budget that is not a number is none");
 }
 
 void test_render_size()
@@ -321,6 +390,7 @@ void run_feature_limits_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_shadow_filtering_limit());
     RUN_CASE(test_settings_round_trip());
     RUN_CASE(test_cluster_pixel_error());
+    RUN_CASE(test_cluster_frame_budget());
     RUN_CASE(test_render_size());
     RUN_CASE(test_view_render_size());
 }

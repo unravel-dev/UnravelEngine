@@ -1,6 +1,7 @@
 #pragma once
 
 #include <engine/ecs/ecs.h>
+#include <engine/rendering/clusters/cluster_frame_budget.h>
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/ecs/systems/camera_system.h>
 #include <engine/rendering/ecs/systems/particle_system.h>
@@ -284,6 +285,9 @@ public:
     /// The clusters of the meshes, which every view shares: made for the first run that draws from clusters, and gone at the
     /// end of a frame in which the project does not (graphics.cluster_rendering).
     auto get_cluster_store() -> cluster_store&;
+    /// The error that the clusters of a camera may show in this frame: the project's (graphics.cluster_pixel_error), or more while
+    /// frames run late (graphics.cluster_frame_budget_ms).
+    auto get_cluster_pixel_error(rtti::context& ctx) const -> float;
 
     /**
      * @brief Creates a material instance of @p shared that belongs to no renderer (new MaterialInstance(material) in
@@ -402,6 +406,8 @@ private:
 
     /// Brings the cluster store up to date for the next frame, or lets go of it (get_cluster_store).
     void update_cluster_store(rtti::context& ctx);
+    /// Lets clusters show more error while the graphics card takes longer for a frame than the project gives it.
+    void update_cluster_frame_budget(rtti::context& ctx);
 
     debug_draw_list debug_draws_;
     debug_draw_renderer debug_draw_renderer_;
@@ -409,6 +415,7 @@ private:
     baked_animation_store baked_animations_;
     std::shared_ptr<shadow::shadow_resources> shadow_resources_;
     std::shared_ptr<cluster_store> cluster_store_;
+    cluster_frame_budget cluster_frame_budget_;
     /// Writes the morphed vertices of the models whose morph weights move their meshes, once a frame per scene.
     std::unique_ptr<morph_deformer> morph_deformer_;
     /// The material instances of create_material_instance(), by id.

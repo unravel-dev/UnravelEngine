@@ -116,6 +116,10 @@ struct settings
         /// The error a cluster may have on a camera's screen, in pixels of a view UNSEEN_ERROR_VIEW_HEIGHT high
         /// (min_cluster_pixel_error to max_cluster_pixel_error). A larger one draws fewer triangles.
         float cluster_pixel_error{min_cluster_pixel_error};
+        /// The time in milliseconds that the graphics card has for a whole frame before clusters may show more error than
+        /// cluster_pixel_error, up to max_cluster_pixel_error (cluster_frame_budget). 0 never lets them. Not below the time between two
+        /// pictures of the display: a graphics card that waits for it may lower its clock until a frame takes that long.
+        float cluster_frame_budget_ms{0.0f};
         /// Compute shaders draw the small triangles of clusters in a camera's view in place of the rasterizer. It takes GPU memory and
         /// time for each pixel of the view, and pays only on a graphics card that rasterizes triangles of a few pixels slowly.
         bool cluster_small_triangles{false};
@@ -130,6 +134,11 @@ struct settings
         {
             return std::isfinite(cluster_pixel_error) ? std::clamp(cluster_pixel_error, min_cluster_pixel_error, max_cluster_pixel_error)
                                                       : min_cluster_pixel_error;
+        }
+        /// Whether clusters may show more error in frames that run late; not for a budget that is not a number.
+        auto has_cluster_frame_budget() const -> bool
+        {
+            return std::isfinite(cluster_frame_budget_ms) && cluster_frame_budget_ms > 0.0f;
         }
         /// Keeps a light's shadow map, or a cascade of the sun, across frames while nothing it shows changed,
         /// instead of rendering it again every frame. The renderer applies it every frame.

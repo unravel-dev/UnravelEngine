@@ -10,7 +10,8 @@ the buffers.
 - The G-buffer and the velocity pass of a camera run, and the shadow maps of every run. What `draws_from_clusters` refuses, and
   the mask pass, the G-buffer of probe captures and thumbnails, draw LODs. Both paths keep their error under a third of a pixel
   of a view 1080 high (`lod_screen_sizes.h`); a project may allow clusters more, up to a pixel
-  (`graphics.cluster_pixel_error`).
+  (`graphics.cluster_pixel_error`), always or only while frames run late (`graphics.cluster_frame_budget_ms`,
+  `cluster_frame_budget`; the time is that of the whole frame on the graphics card, which the editor's windows share).
 - Every rigid submesh does, however few triangles it has, unless its material cannot, its model morphs or has a level of detail
   override, bias or screen sizes of its own, or its levels are meshes of their own. The walk that writes the model records answers
   that once a frame for each material of a model (`model_draw_material::takes_clusters`), so no view opens a component for it.
