@@ -63,6 +63,9 @@ the buffers.
   Its slack is everything that may put a corner elsewhere than the rasterizer does: the rounded positions, the arithmetic of the
   shaders and the rasterizer's own grid (`gfx::device_caps::max_corner_move`). A looser part costs triangles; a missing one makes holes.
   One slack counts for all corners of a cluster, and one that reaches behind the eye keeps all its triangles.
+- `cs_cluster_showing.eshader` lists the clusters that have triangles left, so the step that writes the index buffer starts no group
+  for the others, a fifth to nearly half of them. It is a step of its own: listing them where the triangles are tested costs more
+  than it saves.
 - The test takes the projection the draws use, jitter included. A view that draws with another matrix than its
   `cluster_view::raster` loses triangles at random.
 - A shadow map that holds nothing but the depth of clip space (`shadowmap_generator::holds_clip_depth`) and lists many triangles has
@@ -75,9 +78,13 @@ the buffers.
   Each pixel keeps the depth and which triangle it shows (`cluster_fill::surfaces`). `cs_cluster_tiles.eshader` lists the tiles that
   each draw shows in, and the material's `cluster_surface` variant shades them: a pixel reads its three corners and works out what a
   vertex shader hands on elsewhere (`cluster_surface.sh`). A new input of the G-buffer main has to be worked out there too.
+  A depth target of its own holds which draw each pixel shows (`cluster_pass::draw_surface_owners`), and the tiles of a draw lie at
+  its number (`ClusterDrawDepth`): an equal depth test keeps a material from the pixels of others before its shader runs, so that
+  variant neither leaves out a pixel nor writes a depth. A phase that lists too few triangles fills none (`pays_to_fill`, the rule of
+  the shadow maps).
   Differences to the pixel beside cross from one triangle to another, so that variant reads textures with gradients held to those
-  of its own triangle (`mg_gradient_scale`). The surfaces draw after the second pass; the first puts the depths alone into
-  the target, for the pyramid.
+  of its own triangle (`mg_gradient_scale`). The first pass puts the depths into the G-buffer, for the pyramid, and the surfaces
+  draw once the whole phase is there. The second pass fills nothing: it brings back few clusters.
 - Compute shaders cannot leave out a pixel, so a graph has that variant only where nothing but its Fade and its Camera Fade
   Distance can (`find_cluster_surface`), and a batch takes it while neither does on any of its instances. A Custom node whose code
   compares pixels on its own (`NEIGHBOUR_CODES`) leaves the graph without it: such code calls the `mg_` versions instead. What moves

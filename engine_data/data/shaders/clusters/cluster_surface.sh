@@ -44,15 +44,6 @@ MG_PRIVATE vec4 v_color0;
 /// How much smaller the difference to the pixel beside has to be on the pixel's own triangle to be taken for a border between two.
 #define CLUSTER_BORDER_GRADIENT 0.5
 
-struct ClusterSurface
-{
-	/// Across the triangle's plane, to either side.
-	vec3 face_normal;
-	float depth;
-	/// Whether the pixel shows the draw.
-	bool is_own;
-};
-
 /// What the corners weigh where the shares of the second and the third on the target are @p _shares: @p _over_depth holds the
 /// inverse depths of the three.
 vec3 ClusterCornerWeights(vec2 _shares, vec3 _over_depth)
@@ -70,8 +61,10 @@ float ClusterGradientShare(float _own, float _between)
 	return _own < _between * CLUSTER_BORDER_GRADIENT ? _own / _between : 1.0;
 }
 
-/// Reads the surface at @p _pixel, the place of a pixel's center from the target's top left. Every pixel of a quad has to call it.
-ClusterSurface ClusterReadSurface(vec2 _pixel)
+/// Reads the surface at @p _pixel, the place of a pixel's center from the target's top left, and returns the normal of its triangle,
+/// of any length and to either side. Every pixel of a quad has to call it, those that help with the differences of one beside them too:
+/// these may show another draw, or none.
+vec3 ClusterReadSurface(vec2 _pixel)
 {
 	uvec2 size = uvec2(u_viewRect.zw);
 	// A quad may reach over the edge of a target with an odd size.
@@ -81,10 +74,8 @@ ClusterSurface ClusterReadSurface(vec2 _pixel)
 	uint triangle_word = depth_word != 0u ? s_cluster_filled[size.x * size.y + pixel_word] : 0u;
 	ClusterCorner corner = ClusterFindInstance(triangle_word >> uint(CLUSTER_TRIANGLE_BITS));
 
-	ClusterSurface surface;
-	surface.face_normal = vec3(0.0, 0.0, 1.0);
-	surface.depth = uintBitsToFloat(depth_word);
-	surface.is_own = depth_word != 0u && corner.about.y == uint(u_cluster_surface.x);
+	vec3 face_normal = vec3(0.0, 0.0, 1.0);
+	bool is_own = depth_word != 0u && corner.about.y == uint(u_cluster_surface.x);
 	v_wpos = vec3(0.0, 0.0, 0.0);
 	v_wnormal = vec3(0.0, 0.0, 1.0);
 	v_wtangent = vec3(1.0, 0.0, 0.0);
@@ -111,7 +102,7 @@ ClusterSurface ClusterReadSurface(vec2 _pixel)
 	vec2 position_change = vec2(0.0, 0.0);
 	vec2 texcoord_change = vec2(0.0, 0.0);
 	// The vertices are those of the draw's mesh: only its own pixels may read them.
-	if(surface.is_own)
+	if(is_own)
 	{
 		ClusterPacked opened = ClusterOpen(s_cluster_drawn[corner.drawn * uint(CLUSTER_DRAWN_WORDS)]);
 		uvec3 corners = ClusterTriangle(opened, ClusterLowBits(triangle_word, uint(CLUSTER_TRIANGLE_BITS)));
@@ -150,7 +141,7 @@ ClusterSurface ClusterReadSurface(vec2 _pixel)
 		v_wpos = ClusterBlend(position_a, position_b, position_c, weights);
 		position_change = vec2(length(ClusterBlend(position_a, position_b, position_c, change_x)),
 		                       length(ClusterBlend(position_a, position_b, position_c, change_y)));
-		surface.face_normal = cross(position_b - position_a, position_c - position_a);
+		face_normal = cross(position_b - position_a, position_c - position_a);
 
 		vec2 texcoord_a = ClusterReadTexcoord(corner_a, 0u);
 		vec2 texcoord_b = ClusterReadTexcoord(corner_b, 0u);
@@ -207,15 +198,7 @@ ClusterSurface ClusterReadSurface(vec2 _pixel)
 	                             ClusterGradientShare(texcoord_change.x, length(dFdx(v_texcoord0)))),
 	                         min(ClusterGradientShare(position_change.y, length(dFdy(v_wpos))),
 	                             ClusterGradientShare(texcoord_change.y, length(dFdy(v_texcoord0)))));
-	return surface;
-}
-
-/// Whether any pixel of the quad of this one shows the draw, when @p _is_own says whether this one does.
-bool ClusterIsInQuad(bool _is_own)
-{
-	float own = _is_own ? 1.0 : 0.0;
-	float beside = max(own, max(abs(mg_own_dFdx(own)), abs(mg_own_dFdy(own))));
-	return max(beside, max(abs(mg_own_dFdx(beside)), abs(mg_own_dFdy(beside)))) > 0.5;
+	return face_normal;
 }
 
 #endif // CLUSTER_SURFACE_SH_HEADER_GUARD

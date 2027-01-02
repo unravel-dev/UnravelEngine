@@ -12,8 +12,8 @@ fill_surfaces             CLUSTER_FILL CLUSTER_FILL_SURFACES
  * The positions in the words of a cluster are rounded, so a triangle stays when it shows with any corners that may have been
  * rounded to its own. MIRROR of cluster_triangle_test in engine/engine/rendering/clusters/cluster_view.h.
  *
- * With CLUSTER_FILL a small triangle that shows is drawn here and left out of the draws: for the rasterizer a triangle of a few
- * pixels costs as much as a large one.
+ * With CLUSTER_FILL a small triangle is drawn here and left out of the draws: for the rasterizer a triangle of a few pixels costs as
+ * much as a large one. It finds its own pixels, so only the others are tested.
  */
 
 #include "../bgfx_compute.sh"
@@ -131,11 +131,7 @@ NUM_THREADS(CLUSTER_THREADS, 1, 1)
 void main()
 {
 	uint local_index = gl_LocalInvocationID.x;
-	uint slot = ClusterGroupIndex(gl_WorkGroupID);
-	if(ClusterIsRevealedPass())
-	{
-		slot += s_cluster_counters[CLUSTER_COUNTER_FIRST_REVEALED];
-	}
+	uint slot = ClusterFirstPlace(s_cluster_counters) + ClusterGroupIndex(gl_WorkGroupID);
 	bool is_there = slot < s_cluster_counters[CLUSTER_COUNTER_CLUSTERS];
 	uint drawn = is_there ? slot * uint(CLUSTER_DRAWN_WORDS) : 0u;
 	uint instance_row = (is_there ? s_cluster_drawn[drawn + 1u] : 0u) * uint(CLUSTER_INSTANCE_ROWS);
@@ -207,20 +203,23 @@ void main()
 		vec2 a = g_points[corners[j].x].xy;
 		vec2 b = g_points[corners[j].y].xy;
 		vec2 c = g_points[corners[j].z].xy;
+#if CLUSTER_FILL
+		if(fills)
+		{
+			vec3 depths = vec3(g_points[corners[j].x].z, g_points[corners[j].y].z, g_points[corners[j].z].z);
+			uint filled = ClusterFill(a, b, c, depths, (slot << uint(CLUSTER_TRIANGLE_BITS)) | tested, culled_winding);
+			if(filled == uint(CLUSTER_FILL_DRAWN))
+			{
+				atomicAdd(g_filled_count, 1u);
+			}
+			if(filled != uint(CLUSTER_FILL_LEFT))
+			{
+				continue;
+			}
+		}
+#endif
 		if(!is_before_eye || shows_triangle(a, b, c, culled_winding, slack))
 		{
-#if CLUSTER_FILL
-			// Not one condition with what follows: some shader languages call the function whatever comes before it.
-			if(fills)
-			{
-				vec3 depths = vec3(g_points[corners[j].x].z, g_points[corners[j].y].z, g_points[corners[j].z].z);
-				if(ClusterFill(a, b, c, depths, (slot << uint(CLUSTER_TRIANGLE_BITS)) | tested))
-				{
-					atomicAdd(g_filled_count, 1u);
-					continue;
-				}
-			}
-#endif
 			atomicOr(g_shown[tested / 32u], 1u << (tested % 32u));
 			atomicAdd(g_shown_count, 1u);
 		}

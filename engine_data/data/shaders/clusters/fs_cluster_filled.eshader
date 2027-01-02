@@ -2,6 +2,8 @@
 default
 // camera: where the nearer depth is the larger one.
 camera                    CLUSTER_FILL_SURFACES
+// owners: writes which draw each of those pixels that shows is of (cluster_draw_writer::submit_surface_owners).
+owners                    CLUSTER_FILL_OWNERS
 
 [inputs]
 vec2 v_texcoord0
@@ -9,25 +11,44 @@ vec2 v_texcoord0
 [code]
 /*
  * Puts the triangles that cs_cluster_triangles.eshader drew itself into the depth of their target (cluster_draw_writer::submit_filled):
- * a quad over the rectangle of the view.
+ * a quad over the rectangle of the view. Or, for the materials that draw those triangles' surfaces, which draw each pixel is of into a
+ * depth target of their own.
  */
 
 #include "../common.sh"
 #include "../bgfx_compute.sh"
+#include "clusters.sh"
 
 /// That of cluster_fill.sh.
 BUFFER_RO(s_cluster_filled, uint, 0);
+#if CLUSTER_FILL_OWNERS
+/// CLUSTER_DRAWN_WORDS words for each.
+BUFFER_RO(s_cluster_drawn, uint, 1);
+/// cluster_instance, CLUSTER_INSTANCE_ROWS rows each.
+BUFFER_RO(s_cluster_instances, uvec4, 2);
+/// The depth of the target, which holds those of the triangles too.
+SAMPLER2D(s_cluster_target_depth, 3);
+#endif
 
 void main()
 {
 	uvec2 size = uvec2(u_viewRect.zw);
 	uvec2 pixel = min(uvec2(v_texcoord0 * u_viewRect.zw), size - uvec2(1u, 1u));
-	uint word = s_cluster_filled[(size.y - 1u - pixel.y) * size.x + pixel.x];
-	if(word == 0u)
+	uint pixel_word = (size.y - 1u - pixel.y) * size.x + pixel.x;
+	uint word = s_cluster_filled[pixel_word];
+#if CLUSTER_FILL_OWNERS
+	bool shows = word != 0u && isDepthNearerOrEqual(uintBitsToFloat(word), texelFetch(s_cluster_target_depth, ivec2(pixel), 0).x);
+#else
+	bool shows = word != 0u;
+#endif
+	if(!shows)
 	{
 		discard;
 	}
-#if CLUSTER_FILL_SURFACES
+#if CLUSTER_FILL_OWNERS
+	uint place = s_cluster_filled[size.x * size.y + pixel_word] >> uint(CLUSTER_TRIANGLE_BITS);
+	gl_FragDepth = ClusterDrawDepth(ClusterDrawOf(s_cluster_drawn, s_cluster_instances, place));
+#elif CLUSTER_FILL_SURFACES
 	gl_FragDepth = uintBitsToFloat(word);
 #else
 	gl_FragDepth = uintBitsToFloat(~word);

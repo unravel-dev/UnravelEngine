@@ -99,9 +99,11 @@ uniform vec4 u_cluster_pass[3];
 #define CLUSTER_COUNTER_LISTED 72
 /// The triangles that cs_cluster_triangles.eshader drew itself: no draw has them.
 #define CLUSTER_COUNTER_FILLED 73
+/// The clusters of the pass whose triangles are drawn, or some of them.
+#define CLUSTER_COUNTER_SHOWING 74
 /// A word a draw: its triangles, until cs_cluster_draw_args.eshader puts there where they start in the index buffer, counted in
 /// triangles: beyond its end for a draw without room. The draws of the first pass, then those of the second.
-#define CLUSTER_COUNTER_DRAWS 74
+#define CLUSTER_COUNTER_DRAWS 75
 
 /// Where the compute shaders draw small triangles of a camera, more words follow those of the draws, from u_cluster_pass[2].y on: the
 /// tiles listed, those that were given a place among the indices, then a word a draw: its tiles, until the variant "draws" of
@@ -112,8 +114,9 @@ uniform vec4 u_cluster_pass[3];
 
 /// The indirect dispatches: of a group for each cluster that a pass picked, of the cull of the second pass and for what that
 /// picked; to pick the first again of the test of the ranges, of what chooses the error allowance, and for what was picked; of a
-/// group for each chunk listed; to empty the pixels that the compute shaders drew before the first is picked again; and for the tiles
-/// of those pixels.
+/// group for each chunk listed; to empty the pixels that the compute shaders drew before the first is picked again; for the tiles of
+/// those pixels; of a group for each cluster of a pass whose triangles are drawn; and of what lists these, CLUSTER_SHOWING_THREADS of
+/// those picked a group.
 #define CLUSTER_DISPATCH_PICKED 0
 #define CLUSTER_DISPATCH_REVEALED 1
 #define CLUSTER_DISPATCH_REVEALED_PICKED 2
@@ -123,6 +126,9 @@ uniform vec4 u_cluster_pass[3];
 #define CLUSTER_DISPATCH_LISTED 6
 #define CLUSTER_DISPATCH_CLEAR_FILLED 7
 #define CLUSTER_DISPATCH_TILES 8
+#define CLUSTER_DISPATCH_SHOWING 9
+#define CLUSTER_DISPATCH_LIST_SHOWING 10
+#define CLUSTER_SHOWING_THREADS 64
 
 /// The most groups a dispatch has in a row; dispatch_folded_groups puts what is more in further rows.
 #define CLUSTER_ROW_GROUPS 65535
@@ -142,6 +148,23 @@ uint ClusterTileCount(uint _pixels)
 {
 	return (_pixels + uint(CLUSTER_TILE_SIDE) - 1u) / uint(CLUSTER_TILE_SIDE);
 }
+
+/// What stands for draw @p _draw, below CLUSTER_TILE_DRAWS, in a target of 16-bit depths, which holds it exactly. None is 0.
+float ClusterDrawDepth(uint _draw)
+{
+	return float(_draw + 1u) / 65535.0;
+}
+
+/// The word in the buffer of the clusters drawn, after all of them, that holds entry @p _entry of a list: the places of the clusters that
+/// the draws have triangles of, those of each pass from ClusterFirstPlace on (CLUSTER_COUNTER_SHOWING).
+uint ClusterListWord(uint _entry)
+{
+	return uint(u_cluster_pass[1].y) * uint(CLUSTER_DRAWN_WORDS) + _entry;
+}
+
+/// The draw of the cluster at place @p _place among those drawn, counted from the first of its pass.
+#define ClusterDrawOf(_drawn, _instances, _place) \
+	_instances[_drawn[(_place) * uint(CLUSTER_DRAWN_WORDS) + 1u] * uint(CLUSTER_INSTANCE_ROWS) + 3u].y
 
 /// The low @p _width bits of @p _bits.
 uint ClusterLowBits(uint _bits, uint _width)
@@ -171,6 +194,9 @@ bool ClusterIsRevealedPass()
 {
 	return u_cluster_pass[0].x > 0.5;
 }
+
+/// The place among those drawn of the first cluster that the pass picked.
+#define ClusterFirstPlace(_counters) (ClusterIsRevealedPass() ? _counters[CLUSTER_COUNTER_FIRST_REVEALED] : 0u)
 
 /// The winding on the target that the instance with the flags @p _flags culls: 1 for triangles whose corners go counter-clockwise
 /// there, -1 for those whose corners go clockwise, 0 for none.

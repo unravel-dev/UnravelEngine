@@ -1667,8 +1667,9 @@ private:
     /// The program that draws the surfaces of @p batch in submit_cluster_surfaces(), ready to run. Null while it is not, and for a batch
     /// that leaves out pixels (graph_material::draws_cluster_surface).
     auto begin_cluster_surface(const batch_group& batch) -> gpu_program*;
-    /// Draws the surfaces of the small triangles that the phase drew without the rasterizer (cluster_pass::submit_surfaces).
-    void submit_cluster_surfaces(gfx::render_pass& pass, const camera& camera, const occlusion_test& occlusion);
+    /// Draws the surfaces of the small triangles that the phase drew without the rasterizer (cluster_pass::submit_surfaces),
+    /// in views of their own after all others of the phase, when it has any.
+    void submit_cluster_surfaces(const run_context& run);
     /// Velocity for batched movers: draws the mover instances of this frame's prepared
     /// batches (instance stream doubled with the previous world matrix) into the velocity
     /// target, depth-tested EQUAL. Batches without movers cost nothing.

@@ -27,10 +27,10 @@ namespace
 constexpr uint8_t cluster_debug_shown_stage = 0;
 constexpr uint8_t cluster_debug_records_stage = 1;
 
-/// Whether the compute shaders can draw small triangles of @p list: some of its draws let them, and the tiles know them all.
-auto can_fill(const cluster_draw_list& list) -> bool
+/// Whether the compute shaders are to draw small triangles of @p list: there are enough of them, and the tiles know all draws.
+auto should_fill(const cluster_draw_list& list) -> bool
 {
-    return list.get_fillable_triangle_count() > 0 && list.get_draw_count() <= cluster_tile_draws;
+    return pays_to_fill(list) && list.get_draw_count() <= cluster_tile_draws;
 }
 
 } // namespace
@@ -159,7 +159,7 @@ void cluster_pass::dispatch_phase(const occlusion_input& occlusion, const surfac
     phase_draws& phase = *phases_[phase_count_ - 1];
     if(list_draws(phase, find_surface_program))
     {
-        phase.buffers = &writer_.dispatch(phase.view, phase.list, *store_, phase_count_ - 1, occlusion, can_fill(phase.list));
+        phase.buffers = &writer_.dispatch(phase.view, phase.list, *store_, phase_count_ - 1, occlusion, should_fill(phase.list));
     }
 }
 
@@ -207,13 +207,26 @@ void cluster_pass::submit(bgfx::ViewId view, bgfx::ViewId revealed_view, bgfx::P
     writer_.submit(view, revealed_view, program, *batch.key.mesh_ptr, *store_, *phases_[phase]->buffers, batch.draw);
 }
 
-void cluster_pass::submit_filled(bgfx::ViewId view) const
+void cluster_pass::submit_filled(bgfx::ViewId view, bgfx::ViewId revealed_view, uint32_t stencil) const
 {
     const phase_draws& phase = *phases_[phase_count_ - 1];
-    if(phase.buffers != nullptr && phase.buffers->has_second_pass)
+    if(phase.buffers != nullptr)
     {
-        writer_.submit_filled(view, UINT16_MAX, BGFX_STATE_WRITE_Z | gfx::depth_test_nearer, BGFX_STENCIL_NONE, *phase.buffers);
+        writer_.submit_filled(view, revealed_view, BGFX_STATE_WRITE_Z | gfx::depth_test_nearer, stencil, *phase.buffers);
     }
+}
+
+auto cluster_pass::draw_surface_owners(gfx::render_view& rview, const gfx::texture::ptr& depth) const -> gfx::texture::ptr
+{
+    constexpr const char* TARGET = "CLUSTER_SURFACE_OWNERS";
+    // ClusterDrawDepth of clusters/clusters.sh is made for 16 bits.
+    const auto owners =
+        rview.tex_acquire_transient(TARGET, {.size = depth->get_size(), .format = bgfx::TextureFormat::D16, .flags = BGFX_TEXTURE_RT});
+    gfx::render_pass pass("G-Buffer/Surface Owners");
+    pass.bind(rview.fbo_acquire_transient(TARGET, {owners}).get());
+    pass.clear(BGFX_CLEAR_DEPTH, 0, 0.0f, 0);
+    writer_.submit_surface_owners(pass.id, *phases_[phase_count_ - 1]->buffers, depth);
+    return owners;
 }
 
 auto cluster_pass::has_surfaces() const -> bool
@@ -227,10 +240,12 @@ auto cluster_pass::get_surface_program(const batch_group& batch) const -> gpu_pr
     return phases_[phase_count_ - 1]->surface_programs[batch.draw];
 }
 
-void cluster_pass::submit_surfaces(bgfx::ViewId view, bgfx::ViewId revealed_view, const batch_group& batch) const
+void cluster_pass::submit_surfaces(bgfx::ViewId view, const batch_group& batch, uint64_t state) const
 {
+    constexpr uint64_t REPLACED_STATES = BGFX_STATE_DEPTH_TEST_MASK | BGFX_STATE_WRITE_Z | BGFX_STATE_CULL_MASK;
+    bgfx::setState((state & ~REPLACED_STATES) | BGFX_STATE_DEPTH_TEST_EQUAL);
     const cluster_draw_buffers& buffers = *phases_[phase_count_ - 1]->buffers;
-    writer_.submit_surfaces(buffers.has_second_pass ? revealed_view : view,
+    writer_.submit_surfaces(view,
                             get_surface_program(batch)->native_handle(),
                             *batch.key.mesh_ptr,
                             *store_,

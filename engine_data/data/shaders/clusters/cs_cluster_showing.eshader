@@ -1,0 +1,30 @@
+[code]
+/*
+ * Lists the clusters a pass picked whose triangles are drawn, or some of them (cluster_draw_writer): many have none that a pixel shows,
+ * or only those that cs_cluster_triangles.eshader drew itself, and cs_cluster_indices.eshader skips these. A thread a cluster.
+ */
+
+#include "../bgfx_compute.sh"
+#include "clusters.sh"
+
+BUFFER_RW(s_cluster_drawn, uint, 0);
+BUFFER_RW(s_cluster_counters, uint, 1);
+
+NUM_THREADS(CLUSTER_SHOWING_THREADS, 1, 1)
+void main()
+{
+	uint first_place = ClusterFirstPlace(s_cluster_counters);
+	uint place = first_place + ClusterGroupIndex(gl_WorkGroupID) * uint(CLUSTER_SHOWING_THREADS) + gl_LocalInvocationID.x;
+	if(place >= s_cluster_counters[CLUSTER_COUNTER_CLUSTERS])
+	{
+		return;
+	}
+	uint first_mask = place * uint(CLUSTER_DRAWN_WORDS) + uint(CLUSTER_DRAWN_MASK);
+	if((s_cluster_drawn[first_mask] | s_cluster_drawn[first_mask + 1u] | s_cluster_drawn[first_mask + 2u] | s_cluster_drawn[first_mask + 3u]) == 0u)
+	{
+		return;
+	}
+	uint entry;
+	atomicFetchAndAdd(s_cluster_counters[CLUSTER_COUNTER_SHOWING], 1u, entry);
+	s_cluster_drawn[ClusterListWord(first_place + entry)] = place;
+}

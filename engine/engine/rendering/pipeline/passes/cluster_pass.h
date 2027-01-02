@@ -127,17 +127,21 @@ public:
     /// @p revealed_view.
     void submit(bgfx::ViewId view, bgfx::ViewId revealed_view, bgfx::ProgramHandle program, size_t phase, const batch_group& batch) const;
 
-    /// Puts the depths of the small triangles that the first pass of the phase drew without the rasterizer into @p view, where a second
-    /// pass is tested against them.
-    void submit_filled(bgfx::ViewId view) const;
-    /// Whether submit_surfaces() is due for the batches of the phase that have a surface program.
+    /// Puts the depths of the small triangles that the phase drew without the rasterizer into the views of submit():
+    /// cluster_draw_writer::submit_filled.
+    void submit_filled(bgfx::ViewId view, bgfx::ViewId revealed_view, uint32_t stencil) const;
+    /// Whether they have surfaces: draw_surface_owners() is due, then submit_surfaces() for the batches of the phase that have a
+    /// surface program.
     auto has_surfaces() const -> bool;
     /// The program that dispatch_phase() found for @p batch of the phase: some of its triangles are not among those of submit(). Null for
     /// one that is rasterized.
     auto get_surface_program(const batch_group& batch) const -> gpu_program*;
-    /// Submits the surfaces of @p batch with its program (cluster_draw_writer::submit_surfaces), with the state set: into
-    /// @p revealed_view after a second pass, else into @p view.
-    void submit_surfaces(bgfx::ViewId view, bgfx::ViewId revealed_view, const batch_group& batch) const;
+    /// Draws which draw of the phase each of those pixels shows, where @p depth, the depth of the scene once all of it is drawn, still is
+    /// that of the pixel. The target of submit_surfaces() has what this returns as its depth, borrowed from @p rview for the run.
+    auto draw_surface_owners(gfx::render_view& rview, const gfx::texture::ptr& depth) const -> gfx::texture::ptr;
+    /// Submits the surfaces of @p batch with its program (cluster_draw_writer::submit_surfaces) and @p state, of whose depth and cull
+    /// states nothing counts: the triangles are culled, and the depth test keeps a batch from the pixels of all others.
+    void submit_surfaces(bgfx::ViewId view, const batch_group& batch, uint64_t state) const;
 
     /// What this run lets the graphics card draw, after its last phase.
     auto count_run() -> const cluster_stats&;

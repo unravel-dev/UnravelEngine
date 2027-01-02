@@ -50,10 +50,16 @@ void ClusterFillPixel(uint _pixel, uint _nearness, uint _surface)
 #endif
 }
 
-/// Draws the triangle @p _surface with the corners @p _a, @p _b and @p _c, in pixels, at the depths @p _depths if it is small. It has
-/// to lie in front of the eye. A pixel whose center is on a side counts for both of its triangles. It counts for none beyond it: what
-/// grows loses its shape, and in a shadow map it would put the surface beside it into its own shadow.
-bool ClusterFill(vec2 _a, vec2 _b, vec2 _c, vec3 _depths, uint _surface)
+/// What ClusterFill did: it left a large triangle to the rasterizer, or drew a small one or had none of its pixels to draw.
+#define CLUSTER_FILL_LEFT 0
+#define CLUSTER_FILL_EMPTY 1
+#define CLUSTER_FILL_DRAWN 2
+
+/// Draws the triangle @p _surface with the corners @p _a, @p _b and @p _c, in pixels, at the depths @p _depths if it is small and not
+/// of the winding @p _culled_winding (ClusterCulledWinding). It has to lie in front of the eye. A pixel whose center is on a side
+/// counts for both of its triangles. It counts for none beyond it: what grows loses its shape, and in a shadow map it would put the
+/// surface beside it into its own shadow.
+uint ClusterFill(vec2 _a, vec2 _b, vec2 _c, vec3 _depths, uint _surface, float _culled_winding)
 {
 	vec2 size = u_cluster_raster[0].xy;
 	vec2 first = max(ceil(min(_a, min(_b, _c)) - 0.5), vec2_splat(0.0));
@@ -61,14 +67,18 @@ bool ClusterFill(vec2 _a, vec2 _b, vec2 _c, vec3 _depths, uint _surface)
 	vec2 steps = last - first;
 	if(max(steps.x, steps.y) >= CLUSTER_FILL_SIDE)
 	{
-		return false;
+		return uint(CLUSTER_FILL_LEFT);
+	}
+	if(min(steps.x, steps.y) < 0.0)
+	{
+		return uint(CLUSTER_FILL_EMPTY);
 	}
 	vec2 to_b = _b - _a;
 	vec2 to_c = _c - _a;
 	float area = to_b.x * to_c.y - to_b.y * to_c.x;
-	if(area == 0.0)
+	if(area == 0.0 || area * _culled_winding > 0.0)
 	{
-		return true;
+		return uint(CLUSTER_FILL_EMPTY);
 	}
 	// The shares of b and c in a pixel, and how they change from one to the next.
 	float over_area = 1.0 / area;
@@ -98,7 +108,7 @@ bool ClusterFill(vec2 _a, vec2 _b, vec2 _c, vec3 _depths, uint _surface)
 		row_shares += along_y;
 		row_word += uint(size.x);
 	}
-	return true;
+	return uint(CLUSTER_FILL_DRAWN);
 }
 
 #endif // CLUSTER_FILL_SH_HEADER_GUARD

@@ -1,11 +1,15 @@
 [code]
 /*
  * A corner of a tile of the target that shows small triangles of a draw which the compute shaders drew (cs_cluster_tiles.eshader).
- * The pixels work out the rest (cluster_surface.sh), their depth too.
+ * It lies at the depth of the draw, which its pixels alone have (fs_cluster_filled.eshader), and they work out the rest
+ * (cluster_surface.sh).
  */
 
 #include "../common.sh"
 #include "clusters.sh"
+
+/// That of cluster_surface.sh.
+uniform vec4 u_cluster_surface;
 
 void main()
 {
@@ -18,5 +22,5 @@ void main()
 	vec2 low = is_whole ? vec2_splat(0.0) : vec2(float(tile % tiles_x), float(tile / tiles_x)) * float(CLUSTER_TILE_SIDE);
 	vec2 high = is_whole ? size : min(low + float(CLUSTER_TILE_SIDE), size);
 	vec2 pixel = mix(low, high, vec2(float(corner & 1u), float(corner >> 1u)));
-	gl_Position = vec4(pixel / size * 2.0 - 1.0, 0.5, 1.0);
+	gl_Position = vec4(pixel / size * 2.0 - 1.0, ClusterDrawDepth(uint(u_cluster_surface.x)), 1.0);
 }

@@ -112,9 +112,8 @@ void main()
 	{
 		return;
 	}
-	uint slot = s_cluster_filled[size.x * size.y + pixel_word] >> uint(CLUSTER_TRIANGLE_BITS);
-	uint instance = s_cluster_drawn[slot * uint(CLUSTER_DRAWN_WORDS) + 1u];
-	uint draw = s_cluster_instances[instance * uint(CLUSTER_INSTANCE_ROWS) + 3u].y;
+	uint drawn_place = s_cluster_filled[size.x * size.y + pixel_word] >> uint(CLUSTER_TRIANGLE_BITS);
+	uint draw = ClusterDrawOf(s_cluster_drawn, s_cluster_instances, drawn_place);
 	uint bit = 1u << (draw % 32u);
 	uint listed_before;
 	atomicFetchAndOr(g_listed[draw / 32u], bit, listed_before);

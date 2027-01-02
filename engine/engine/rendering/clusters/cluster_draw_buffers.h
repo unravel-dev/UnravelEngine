@@ -22,7 +22,8 @@ constexpr uint32_t cluster_hidden_words = 4;
 /// those of them whose draws found no room, how many times larger than the view's the error allowance is (a float, 0 where all
 /// found room with the view's), two words for each allowance the graphics card tries, the chunks that the first of two passes put
 /// clusters of aside, the clusters it drew, the triangles that show of what was picked, whether the first pass picks again,
-/// the chunks listed, the triangles that the compute shaders drew themselves, then a word a draw of each pass.
+/// the chunks listed, the triangles that the compute shaders drew themselves, the clusters of a pass whose triangles are drawn, then a
+/// word a draw of each pass.
 constexpr uint32_t cluster_coarsening_steps = 32;
 constexpr uint32_t cluster_counter_clusters = 0;
 constexpr uint32_t cluster_counter_triangles = 1;
@@ -35,12 +36,13 @@ constexpr uint32_t cluster_counter_shown = cluster_counter_first_revealed + 1;
 constexpr uint32_t cluster_counter_picked_again = cluster_counter_shown + 1;
 constexpr uint32_t cluster_counter_listed = cluster_counter_picked_again + 1;
 constexpr uint32_t cluster_counter_filled = cluster_counter_listed + 1;
-constexpr uint32_t cluster_counter_draws = cluster_counter_filled + 1;
+constexpr uint32_t cluster_counter_showing = cluster_counter_filled + 1;
+constexpr uint32_t cluster_counter_draws = cluster_counter_showing + 1;
 
 /// The dispatches in cluster_draw_buffers::dispatch_args, CLUSTER_DISPATCH_* of clusters/clusters.sh: of the clusters that a
 /// pass picked, of the cull of the second and what it picked, of what lists the chunks again for the first to pick again, what
 /// chooses how and what it picked, of the culls of the chunks listed, of what empties @ref cluster_draw_buffers::filled before that,
-/// and of what gives the tiles of it their indices.
+/// of what gives the tiles of it their indices, of the clusters of a pass whose triangles are drawn, and of what lists these.
 constexpr uint32_t cluster_dispatch_picked = 0;
 constexpr uint32_t cluster_dispatch_revealed = 1;
 constexpr uint32_t cluster_dispatch_revealed_picked = 2;
@@ -50,7 +52,11 @@ constexpr uint32_t cluster_dispatch_picked_again = 5;
 constexpr uint32_t cluster_dispatch_listed = 6;
 constexpr uint32_t cluster_dispatch_clear_filled = 7;
 constexpr uint32_t cluster_dispatch_tiles = 8;
-constexpr uint32_t cluster_dispatches = 9;
+constexpr uint32_t cluster_dispatch_showing = 9;
+constexpr uint32_t cluster_dispatch_list_showing = 10;
+constexpr uint32_t cluster_dispatches = 11;
+/// The clusters that a group of cs_cluster_showing.eshader takes.
+constexpr uint32_t cluster_showing_threads = 64;
 
 /// Of clusters/clusters.sh: how a pixel in cluster_draw_buffers::filled names its triangle, the tiles that the surfaces of those pixels
 /// are drawn in, for at most so many draws, and the words that cluster_draw_buffers::counters has for them (CLUSTER_TILES_*).
@@ -113,6 +119,12 @@ struct cluster_draw_buffers
     {
         return has_second_pass ? 2 * draw_count : draw_count;
     }
+    /// Whether the compute shaders draw small triangles of the second pass too. Of a camera's the rasterizer draws them: it brings back few
+    /// clusters, and what shows the filled pixels goes through the whole target.
+    auto fills_second_pass() const -> bool
+    {
+        return fill == cluster_fill::depths;
+    }
     /// The draws of the surfaces in @ref filled, which follow those of the passes in @ref args.
     auto get_surface_draw_count() const -> uint32_t
     {
@@ -133,7 +145,8 @@ struct cluster_draw_buffers
     bgfx::DynamicVertexBufferHandle instances{bgfx::kInvalidHandle};
     /// CLUSTER_COUNTER_* of clusters/clusters.sh.
     bgfx::DynamicIndexBufferHandle counters{bgfx::kInvalidHandle};
-    /// cluster_drawn_words words for each cluster picked.
+    /// cluster_drawn_words words for each cluster picked, then a word for each: the list of those whose triangles are drawn
+    /// (ClusterListWord).
     bgfx::DynamicIndexBufferHandle drawn{bgfx::kInvalidHandle};
     /// cluster_listed_words words for each chunk that the view may draw something of.
     bgfx::DynamicIndexBufferHandle listed{bgfx::kInvalidHandle};

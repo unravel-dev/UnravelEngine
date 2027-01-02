@@ -30,6 +30,10 @@ void add_cluster_counts(gpu_frame_counts& counts,
                         const cluster_draw_buffers& buffers,
                         const cluster_draw_list& list);
 
+/// Whether the rasterizer takes longer for the small triangles of the view of @p list than drawing them without it does, which writes and
+/// reads a word for each pixel however few they are.
+auto pays_to_fill(const cluster_draw_list& list) -> bool;
+
 /**
  * @brief Lets the graphics card pick the clusters that a view draws of a cluster_draw_list, and write the index buffer and
  *        the indirect draws that draw them.
@@ -100,8 +104,8 @@ public:
 
     /// Submits what puts the triangles that a dispatch drew itself into the target, if it drew any: a quad over the whole rectangle
     /// of @p view, or with the vertices @p part those of make_tile_quads over the part that is drawn, at the far depth 1, with the
-    /// state and the stencil of the draws. @p revealed_view is that of submit(): what a second pass drew lies among the first's, so
-    /// it takes them all.
+    /// state and the stencil of the draws. @p revealed_view is that of submit(): what a second pass drew, if it does
+    /// (cluster_draw_buffers::fills_second_pass), lies among the first's, so it takes them all.
     void submit_filled(bgfx::ViewId view,
                        bgfx::ViewId revealed_view,
                        uint64_t state,
@@ -109,9 +113,14 @@ public:
                        const cluster_draw_buffers& buffers,
                        const bgfx::TransientVertexBuffer* part = nullptr) const;
 
-    /// Submits the surfaces of draw @p draw, which is of @p shape, at the pixels that a dispatch with cluster_fill::surfaces drew
-    /// itself, after the last of its passes. With the state set, and a program of vs_cluster_tiles.eshader and a "cluster_surface" variant
-    /// of the material's shader, which writes the depth too, so one that is as near as the target's has to pass.
+    /// Submits what writes which draw each pixel shows that a dispatch with cluster_fill::surfaces drew itself, for submit_surfaces():
+    /// into @p view, whose target has 16-bit depths alone, cleared to 0. @p depth is that of the scene once all of it is drawn,
+    /// submit_filled() included.
+    void submit_surface_owners(bgfx::ViewId view, const cluster_draw_buffers& buffers, const gfx::texture::ptr& depth) const;
+
+    /// Submits the surfaces of draw @p draw, which is of @p shape, at the pixels that submit_surface_owners() found to show it, into
+    /// @p view, whose target has those depths. With the state set, whose depth test is for equal ones, and a program of
+    /// vs_cluster_tiles.eshader and a "cluster_surface" variant of the material's shader.
     /// @param has_own_values The instances bring values of the material of their own (cluster_instance_extras::values).
     void submit_surfaces(bgfx::ViewId view,
                          bgfx::ProgramHandle program,
@@ -131,6 +140,7 @@ private:
         gfx::program::uniform_ptr u_cluster_pass;
         gfx::program::uniform_ptr u_cluster_raster;
         gfx::program::uniform_ptr u_cluster_surface;
+        gfx::program::uniform_ptr s_cluster_target_depth;
         occlusion_uniforms occlusion;
         std::unique_ptr<gpu_program> chunks;
         std::unique_ptr<gpu_program> listed;
@@ -145,6 +155,7 @@ private:
         std::unique_ptr<gpu_program> cull_occlusion;
         std::unique_ptr<gpu_program> count_occlusion;
         std::unique_ptr<gpu_program> cull_revealed;
+        std::unique_ptr<gpu_program> showing;
         std::unique_ptr<gpu_program> draw_args;
         std::unique_ptr<gpu_program> indices;
     };
@@ -157,7 +168,8 @@ private:
 
         std::unique_ptr<gpu_program> triangles;
         std::unique_ptr<gpu_program> filled;
-        /// cs_cluster_tiles.eshader, for cluster_fill::surfaces alone.
+        /// For cluster_fill::surfaces alone, as are those of cs_cluster_tiles.eshader that follow.
+        std::unique_ptr<gpu_program> surface_owners;
         std::unique_ptr<gpu_program> tiles;
         std::unique_ptr<gpu_program> tile_draws;
         std::unique_ptr<gpu_program> tile_quads;
@@ -205,10 +217,10 @@ private:
         {
             return is_revealed || pyramid != nullptr;
         }
-        /// Whether no other pass of the phase follows.
-        auto is_last() const -> bool
+        /// Whether the compute shaders draw small triangles of it.
+        auto fills() const -> bool
         {
-            return is_revealed || !buffers.has_second_pass;
+            return buffers.fill != cluster_fill::nothing && (!is_revealed || buffers.fills_second_pass());
         }
     };
 
@@ -242,8 +254,8 @@ private:
     void dispatch_triangles(const pass_context& pass, uint32_t picked_dispatch) const;
     /// Dispatches what picks the clusters of the first pass again, with a larger error allowance, where they have no room.
     void dispatch_again(const pass_context& pass) const;
-    /// Dispatches what writes the draws and the indices of the clusters that a pass picked, and after the last pass the tiles of the
-    /// surfaces that it filled.
+    /// Dispatches what writes the draws and the indices of the clusters that a pass picked, and the tiles of the surfaces that it
+    /// filled.
     void dispatch_draws(const pass_context& pass) const;
 
     cluster_programs programs_;

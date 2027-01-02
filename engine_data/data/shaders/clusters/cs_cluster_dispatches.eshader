@@ -46,10 +46,12 @@ void main()
 	// Those past the room there is were not written.
 	clusters = min(clusters, uint(u_cluster_pass[1].y));
 	s_cluster_counters[CLUSTER_COUNTER_CLUSTERS] = clusters;
+	uint picked = clusters - ClusterFirstPlace(s_cluster_counters);
+	s_cluster_counters[CLUSTER_COUNTER_SHOWING] = 0u;
+	ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_LIST_SHOWING), (picked + uint(CLUSTER_SHOWING_THREADS) - 1u) / uint(CLUSTER_SHOWING_THREADS));
 	if(ClusterIsRevealedPass())
 	{
-		uint revealed = clusters - s_cluster_counters[CLUSTER_COUNTER_FIRST_REVEALED];
-		ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_REVEALED_PICKED), revealed);
+		ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_REVEALED_PICKED), picked);
 		return;
 	}
 	uint picked_again = s_cluster_counters[CLUSTER_COUNTER_PICKED_AGAIN] > 0u ? clusters : 0u;

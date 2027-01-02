@@ -55,6 +55,12 @@ auto create_or_resize_v_buffer(gfx::render_view& rview, const usize32_t& render_
     rview.fbo_acquire_transient("VELOCITY_FBO_CAMERA", {tex});
     return rview.fbo_acquire_transient("VELOCITY_FBO", {tex, depth});
 }
+
+/// The name of the G-buffer that a run with @p params draws into.
+auto get_g_buffer_name(const pipeline::run_params& params) -> const char*
+{
+    return params.limits.subsurface ? "GBUFFER" : "GBUFFER_NO_SUBSURFACE";
+}
 } // namespace
 
 auto deferred::get_g_buffer_graph(const material& mat) -> const graph_material*
@@ -381,7 +387,7 @@ void deferred::bind_g_buffer_view(const run_context& run, gfx::render_pass& pass
 {
     // Offsets from the camera (camera::set_pass_view_proj); the velocity pass draws these meshes again from the same.
     run.render_cam.set_pass_view_proj(pass, run.render_cam.get_projection());
-    pass.bind(run.rview.fbo_get(run.params.limits.subsurface ? "GBUFFER" : "GBUFFER_NO_SUBSURFACE").get());
+    pass.bind(run.rview.fbo_get(get_g_buffer_name(run.params)).get());
 }
 
 void deferred::run_g_buffer_pass(const run_context& run,
@@ -501,7 +507,7 @@ void deferred::run_g_buffer_pass(const run_context& run,
     {
         clusters->dispatch_phase(occlusion.input, [&](const batch_group& batch) { return begin_cluster_surface(batch); });
         submit_cluster_geometry(pass, camera, occlusion);
-        submit_cluster_surfaces(pass, camera, occlusion);
+        clusters->submit_filled(pass.id, occlusion.draws, g_buffer_stencil_);
     }
     if(skinned_batching_run_)
     {
@@ -523,6 +529,10 @@ void deferred::run_g_buffer_pass(const run_context& run,
     }
     g_buffer_stencil_ = BGFX_STENCIL_NONE;
     finish_occlusion_test(run, occlusion, clusters, keeps_pyramid);
+    if(clusters != nullptr)
+    {
+        submit_cluster_surfaces(run);
+    }
     bgfx::discard();
 }
 
@@ -776,13 +786,25 @@ auto deferred::begin_cluster_surface(const batch_group& batch) -> gpu_program*
     return is_whole ? graph_material_programs_.begin_cluster_surface(*graph, cluster_pass_->get_surface_shader()) : nullptr;
 }
 
-void deferred::submit_cluster_surfaces(gfx::render_pass& pass, const camera& camera, const occlusion_test& occlusion)
+void deferred::submit_cluster_surfaces(const run_context& run)
 {
     if(!cluster_pass_->has_surfaces())
     {
         return;
     }
-    cluster_pass_->submit_filled(pass.id);
+    APP_SCOPE_PERF("Rendering/Submit Cluster Surfaces");
+    // The targets of the G-buffer, but for its depth.
+    const auto owners = cluster_pass_->draw_surface_owners(run.rview, run.rview.tex_get("DEPTH"));
+    const auto& g_buffer = run.rview.fbo_get(get_g_buffer_name(run.params));
+    std::vector<gfx::texture::ptr> targets;
+    for(size_t i = 0; i + 1 < g_buffer->get_attachment_count(); ++i)
+    {
+        targets.push_back(g_buffer->get_texture(uint32_t(i)));
+    }
+    targets.push_back(owners);
+    gfx::render_pass pass("G-Buffer/Surfaces");
+    run.render_cam.set_pass_view_proj(pass, run.render_cam.get_projection());
+    pass.bind(run.rview.fbo_acquire_transient("GBUFFER_SURFACES", targets).get());
     // What moves is rasterized.
     for(const auto* batch : cluster_pass_->get_batches(cluster_pass_->get_phase_count() - 1, false).get_prepared_batches())
     {
@@ -792,11 +814,8 @@ void deferred::submit_cluster_surfaces(gfx::render_pass& pass, const camera& cam
         }
         const auto* graph = get_g_buffer_graph(*batch->key.material_ptr);
         graph_material_programs_.submit_values(*graph);
-        graph_material_programs_.submit_camera_position(camera.get_position());
-        // The triangles are culled, and the depth of the first pass is there already.
-        constexpr uint64_t TESTS = BGFX_STATE_DEPTH_TEST_MASK | BGFX_STATE_CULL_MASK;
-        set_g_buffer_state((graph->get_render_states(batch->key.is_mirrored) & ~TESTS) | gfx::depth_test_nearer_or_equal);
-        cluster_pass_->submit_surfaces(pass.id, occlusion.draws, *batch);
+        graph_material_programs_.submit_camera_position(run.render_cam.get_position());
+        cluster_pass_->submit_surfaces(pass.id, *batch, graph->get_render_states(batch->key.is_mirrored));
     }
 }
 

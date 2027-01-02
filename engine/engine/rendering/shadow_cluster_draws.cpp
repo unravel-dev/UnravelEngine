@@ -13,15 +13,6 @@ namespace
 /// The transient texture every map's pyramid is built in, one after another.
 constexpr const char* SHADOW_PYRAMID_TEXTURE = "SHADOW_OCCLUSION_PYRAMID";
 
-/// Whether the rasterizer takes longer for the small triangles of the map of @p list than drawing them without it does, which writes
-/// and reads a word for each texel however few they are.
-auto pays_to_fill(const cluster_draw_list& list) -> bool
-{
-    constexpr float LEAST_LISTED_TRIANGLES_PER_TEXEL = 2.0f;
-    const math::vec2& size = list.get_view().raster.size;
-    return float(list.get_fillable_triangle_count()) >= LEAST_LISTED_TRIANGLES_PER_TEXEL * size.x * size.y;
-}
-
 } // namespace
 
 shadow_cluster_draws::shadow_cluster_draws(rtti::context& ctx)

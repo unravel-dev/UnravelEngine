@@ -117,7 +117,7 @@ void cluster_draw_buffers::reserve(const cluster_draw_list& list, const occlusio
                    {wanted_clusters, cluster_least_entries, room.clusters},
                    [](uint32_t count)
                    {
-                       return gpu_resource::make_uint_buffer(count * cluster_drawn_words);
+                       return gpu_resource::make_uint_buffer(count * (cluster_drawn_words + 1));
                    });
     reserve_buffer(listed,
                    listed_capacity,

@@ -33,13 +33,7 @@ uniform vec4 u_camera_clip_planes; //.x = near, .y = far, .z = material texture 
 void main()
 {
 #if CLUSTER_SURFACE
-	ClusterSurface surface = ClusterReadSurface(gl_FragCoord.xy);
-	// The pixels beside one of the draw go on, as it reads its textures by how they differ.
-	if(!ClusterIsInQuad(surface.is_own))
-	{
-		discard;
-	}
-	vec3 face_normal = surface.face_normal;
+	vec3 face_normal = ClusterReadSurface(gl_FragCoord.xy);
 #else
 	vec3 face_normal = cross(dFdx(v_wpos), dFdy(v_wpos));
 #endif
@@ -95,13 +89,7 @@ void main()
 	MaterialSurface s = mg_default_surface();
 	evaluate_material(i, s);
 
-#if CLUSTER_SURFACE
-	if(!surface.is_own)
-	{
-		discard;
-	}
-	gl_FragDepth = surface.depth;
-#else
+#if !CLUSTER_SURFACE
 	// Within Camera Fade Distance the surface dithers out as the camera comes closer, gone at twice the near plane, so
 	// the near plane never cuts it, at the view's corners either. A distance of 0 leaves the surface to the near plane.
 	float distance = length(view_direction) - u_camera_clip_planes.x * 2.0;

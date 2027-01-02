@@ -1,7 +1,8 @@
 [code]
 /*
  * The indirect draws of what a pass picked (cluster_draw_writer), a thread each: every draw gets a range of the index buffer for
- * its triangles, which cs_cluster_indices.eshader fills. The second pass has draws of its own, after the first's.
+ * its triangles, which cs_cluster_indices.eshader fills, by the dispatch that is written here too. The second pass has draws of its
+ * own, after the first's.
  */
 
 #include "../bgfx_compute.sh"
@@ -9,6 +10,7 @@
 
 BUFFER_RW(s_cluster_counters, uint, 0);
 BUFFER_WO(s_cluster_draw_args, uvec4, 1);
+BUFFER_WO(s_cluster_dispatch_args, uvec4, 2);
 
 NUM_THREADS(64, 1, 1)
 void main()
@@ -17,6 +19,10 @@ void main()
 	if(draw >= uint(u_cluster_pass[0].z))
 	{
 		return;
+	}
+	if(draw == 0u)
+	{
+		ClusterWriteDispatch(s_cluster_dispatch_args, uint(CLUSTER_DISPATCH_SHOWING), s_cluster_counters[CLUSTER_COUNTER_SHOWING]);
 	}
 	uint place = uint(u_cluster_pass[0].x) + draw;
 	uint counter = uint(CLUSTER_COUNTER_DRAWS) + place;
