@@ -115,6 +115,11 @@ auto graph_material::has_animated_shadows() -> bool
     return live_material_counts[size_t(live_count_kind::animated_shadow)].load(std::memory_order_relaxed) > 0;
 }
 
+auto graph_material::has_unbounded_shadows() -> bool
+{
+    return live_material_counts[size_t(live_count_kind::unbounded_shadow)].load(std::memory_order_relaxed) > 0;
+}
+
 graph_material::graph_material()
 {
     // A graph of the Surface Output alone binds nothing: there is nothing to compile.
@@ -785,6 +790,11 @@ auto graph_material::is_shadow_animated() const -> bool
     return is_animated && casts_shadow();
 }
 
+auto graph_material::has_unbounded_shadow() const -> bool
+{
+    return binding_.uses_world_position_offset && binding_.max_world_position_offset <= 0.0f && casts_shadow();
+}
+
 auto graph_material::write_instance_constants(math::vec4* out) const -> uint32_t
 {
     const auto count = std::min<size_t>(parameter_registers_.size(), MAX_INSTANCE_CONSTANTS);
@@ -824,6 +834,7 @@ void graph_material::apply_binding(material_graph_binding binding)
     vertex_offset_registration_.set_counted(binding_.uses_world_position_offset);
     offset_bounds_registration_.set_counted(binding_.uses_world_position_offset && binding_.max_world_position_offset > 0.0f);
     animated_shadow_registration_.set_counted(is_shadow_animated());
+    unbounded_shadow_registration_.set_counted(has_unbounded_shadow());
     cull_type_ = get_graph_cull_type(graph_);
     apply_values();
 }

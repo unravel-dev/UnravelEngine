@@ -21,18 +21,17 @@ namespace
 /// Fewest models whose records are written across the frame pool: for fewer, waking the pool costs more than writing.
 constexpr uint32_t MIN_PARALLEL_RECORD_WRITES = 1536;
 
-/// Whether a material @p drawn draws with changes its shadow every frame: a mask or a World Position Offset that
-/// animates (graph_material::is_shadow_animated).
-auto has_animated_shadow_material(const model& drawn) -> bool
+/// Whether @p test, a question of graph_material, holds for a material @p drawn draws with.
+auto has_graph_material(const model& drawn, auto (graph_material::*test)() const->bool) -> bool
 {
-    bool is_animated = false;
+    bool holds = false;
     drawn.for_each_loaded_render_material(
-        [&is_animated](const material& mat)
+        [&holds, test](const material& mat)
         {
             const auto* graph = mat.safe_cast<graph_material>();
-            is_animated = is_animated || (graph != nullptr && graph->is_shadow_animated());
+            holds = holds || (graph != nullptr && (graph->*test)());
         });
-    return is_animated;
+    return holds;
 }
 
 /// Whether testing @p bounds against a view may tell more than testing @p model_bounds, which hold them: a turned model's
@@ -268,7 +267,9 @@ void model_render_records::write(entt::entity entity,
     // levels are not known: nothing here waits for it.
     record.lods = record.casts_shadow && record.world_bounds.is_populated() ? drawn.get_lod_switches() : lod_switches{};
     record.is_shadow_animated =
-        record.casts_shadow && graph_material::has_animated_shadows() && has_animated_shadow_material(drawn);
+        record.casts_shadow && graph_material::has_animated_shadows() && has_graph_material(drawn, &graph_material::is_shadow_animated);
+    record.has_unbounded_shadow =
+        record.casts_shadow && graph_material::has_unbounded_shadows() && has_graph_material(drawn, &graph_material::has_unbounded_shadow);
     record.pass = pass_;
     // A model not measured yet is nowhere: no view and no light finds it.
     if(record.world_bounds.is_populated())

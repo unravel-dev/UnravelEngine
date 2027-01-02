@@ -3991,6 +3991,12 @@ void test_world_position_offset()
     check(graph_material::has_offset_bounds() && graph_material::has_animated_shadows(),
           "it counts among the materials growing bounds, and those whose shadow animates");
     auto copy = std::make_unique<graph_material>(mat);
+    check(!mat.has_unbounded_shadow() && !graph_material::has_unbounded_shadows(), "its shadow stays within the grown bounds");
+    auto unbounded = graph;
+    set_material_graph_setting(unbounded.nodes[size_t(find_material_graph_output(unbounded))], "max_world_position_offset", "0");
+    mat.set_graph(unbounded);
+    check(mat.has_unbounded_shadow() && graph_material::has_unbounded_shadows() && !copy->has_unbounded_shadow(),
+          "without a Max Offset its shadow may lie anywhere");
     mat.set_graph(make_binding_graph());
     check(graph_material::has_offset_bounds() && copy->uses_world_position_offset(), "and so does a copy, once the original moves nothing");
 }

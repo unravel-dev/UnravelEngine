@@ -426,6 +426,8 @@ private:
         uint64_t content_hash = 0;
         /// Its shadow changed within the last frames, or it is a particle emitter: it stays out of the static copy.
         bool is_mover = false;
+        /// Its shadow may lie outside of its bounds (graph_material::has_unbounded_shadow).
+        bool is_unbounded = false;
     };
 
     /// Which casters collect_shadow_casters takes.
@@ -575,6 +577,9 @@ private:
     /// have to be drawn where a caster changed, came or went, parts_. Writes the keys to @p keys and notes the casters in
     /// held_casters_, so what it finds has to be drawn.
     auto find_stale_cascades(const shadow_map_models_t& models, uint64_t keys[ShadowMapRenderTargets::Count]) -> uint8_t;
+
+    /// The maps that the casters of caster_facts_ whose shadow may lie outside of their bounds are in, a bit each.
+    auto find_unbounded_views() const -> uint8_t;
 
     /// Gives held_casters_ what the cascades are to hold, and asks it what changed in those of @p kept_views, a bit each.
     void note_held_casters(const shadow_map_models_t& models, uint8_t kept_views);
@@ -833,6 +838,8 @@ private:
     std::vector<caster_facts> caster_facts_;
     /// What a directional light's maps hold of its casters, while maps are kept.
     held_casters held_casters_;
+    /// The maps that hold casters whose shadow may lie outside of their bounds, a bit each.
+    uint8_t unbounded_views_ = 0;
     /// What the maps and the static copy have of a mesh that they are to be drawn from the clusters of.
     struct asked_clusters
     {

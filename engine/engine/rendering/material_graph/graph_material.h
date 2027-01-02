@@ -303,6 +303,11 @@ public:
     /// Whether a graph material alive now has a shadow that changes every frame (is_shadow_animated): while none does,
     /// the shadow casters skip looking for one.
     static auto has_animated_shadows() -> bool;
+    /// Whether the shadow may lie anywhere: World Position Offset moves the vertices, and no Max Offset says how far, so the bounds
+    /// of what the material draws do not hold them.
+    auto has_unbounded_shadow() const -> bool;
+    /// Whether a graph material alive now has such a shadow.
+    static auto has_unbounded_shadows() -> bool;
 
     /// The first MAX_INSTANCE_CONSTANTS u_mg_params registers: what the shader's instance_material variant reads per
     /// instance (material_graph_compiler.h).
@@ -341,12 +346,14 @@ private:
     auto resolve_function(const std::string& key) const -> std::shared_ptr<const material_graph>;
 
     /// The counts of live graph materials: those moving vertices (has_vertex_offsets), those growing bounds
-    /// (has_offset_bounds), and those whose shadow animates (has_animated_shadows).
+    /// (has_offset_bounds), those whose shadow animates (has_animated_shadows) and those whose shadow may leave its caster's bounds
+    /// (has_unbounded_shadows).
     enum class live_count_kind : uint8_t
     {
         vertex_offset,
         offset_bounds,
         animated_shadow,
+        unbounded_shadow,
     };
 
     /// Counts its material in the live count of its kind while set, copies and all.
@@ -381,6 +388,7 @@ private:
     live_count_registration vertex_offset_registration_{live_count_kind::vertex_offset};
     live_count_registration offset_bounds_registration_{live_count_kind::offset_bounds};
     live_count_registration animated_shadow_registration_{live_count_kind::animated_shadow};
+    live_count_registration unbounded_shadow_registration_{live_count_kind::unbounded_shadow};
 };
 
 /// The domain @p mat draws in: its graph's (surface, decal or post process); Surface for any other material.

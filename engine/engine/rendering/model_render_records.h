@@ -42,6 +42,8 @@ struct model_cull_record
     bool casts_shadow{false};
     /// A material changes the model's shadow every frame (graph_material::is_shadow_animated).
     bool is_shadow_animated{false};
+    /// A material may cast the model's shadow from outside its bounds (graph_material::has_unbounded_shadow).
+    bool has_unbounded_shadow{false};
 
     /// Whether the model is too small to be drawn, or to cast a shadow, where its bounds have the squared screen radius
     /// @p screen_radius_squared (compute_bounds_screen_radius_squared). Bounds not measured yet are never too small.

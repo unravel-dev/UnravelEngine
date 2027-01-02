@@ -389,7 +389,8 @@ auto make_output_node() -> material_node_def
     max_offset.kind = material_setting_kind::number;
     max_offset.default_value = "0";
     max_offset.tooltip = "How far World Position Offset moves a vertex at most, in world units: the bounds of the meshes "
-                         "drawn with the material grow by it, so they are not culled while moved out of them.";
+                         "drawn with the material grow by it, so they are not culled while moved out of them. At 0 the sun's "
+                         "shadow maps are redrawn whole when a shadow in them changes.";
     material_setting_def workflow;
     workflow.name = MATERIAL_WORKFLOW_SETTING;
     workflow.label = "Workflow";
