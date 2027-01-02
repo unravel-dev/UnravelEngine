@@ -189,6 +189,8 @@ void held_cascades::update(const cascade_settings& settings,
     now.placement = place_cascades(now.input);
     const held_fits fits = get_fits(now, cam, keeps_maps);
     const std::uint32_t due = find_due(fits, now.placement.count);
+    const math::mat4 view_proj = cam.get_view_projection_unjittered().get_matrix();
+    const bool is_camera_moved = std::exchange(camera_view_proj_, view_proj) != view_proj;
     for(std::uint32_t index = 0; index < now.placement.count; ++index)
     {
         auto& cascade = cascades_[index];
@@ -200,6 +202,10 @@ void held_cascades::update(const cascade_settings& settings,
         else if(!keeps_maps && cascade.seen.find() != nullptr)
         {
             cascade.seen.reset();
+            cascade.serial = ++serial_;
+        }
+        else if(is_camera_moved && cascade.seen.find() == nullptr)
+        {
             cascade.serial = ++serial_;
         }
     }

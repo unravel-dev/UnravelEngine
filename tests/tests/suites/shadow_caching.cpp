@@ -18,6 +18,8 @@
  *   - a spot or point light the frame has no render passes left for goes unshadowed instead of splitting the frame, and
  *     renders its maps once there are some;
  *   - the index of the models' boxes finds for a light the casters of each of its views that testing every box does;
+ *   - the tiles of a map that a box touches are those it covers some of, and a light's casters tell where one changed, came or went;
+ *   - a caster that moves has only the part of a cascade drawn again that it was in and is in, with what else lies there;
  *   - the statistics count a caster as drawn only in the frame that draws it, and a map that is reused still holds it.
  */
 
@@ -35,6 +37,7 @@
 #include <engine/rendering/ecs/components/light_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/ecs/systems/model_system.h>
+#include <engine/rendering/held_casters.h>
 #include <engine/rendering/held_view.h>
 #include <engine/rendering/light.h>
 #include <engine/rendering/material.h>
@@ -42,6 +45,7 @@
 #include <engine/rendering/material_graph/standard_material.h>
 #include <engine/rendering/model.h>
 #include <engine/rendering/shadow.h>
+#include <engine/rendering/raster_tiles.h>
 #include <graphics/graphics.h>
 #include <graphics/render_pass.h>
 #include <spatial/box_index.h>
@@ -494,6 +498,216 @@ void test_a_light_finds_the_casters_of_its_views()
     }
 }
 
+void test_raster_tiles()
+{
+    std::printf("the tiles of a map that a rectangle touches\n");
+    constexpr float tile = 1.0f / float(raster_tiles::side);
+    const auto make_rect = [](float left, float top, float right, float bottom)
+    {
+        return raster_rect{math::vec2(left, top), math::vec2(right, bottom)};
+    };
+    raster_tiles tiles;
+    check(tiles.is_empty() && !tiles.touches(make_rect(0.0f, 0.0f, 1.0f, 1.0f)), "none at first");
+    tiles.add(make_rect(-0.5f, 0.2f, -0.1f, 0.4f));
+    tiles.add(make_rect(0.2f, 1.1f, 0.4f, 1.5f));
+    check(tiles.is_empty(), "what lies beside the map touches none");
+
+    tiles.add(make_rect(2.2f * tile, 3.5f * tile, 4.1f * tile, 3.6f * tile));
+    const auto extent = tiles.get_extent();
+    check(extent.first_column == 2u && extent.end_column == 5u && extent.first_row == 3u && extent.end_row == 4u,
+          "a rectangle takes the tiles it covers some of");
+    check(tiles.touches(make_rect(4.9f * tile, 0.0f, 1.0f, 1.0f)) && !tiles.touches(make_rect(5.1f * tile, 0.0f, 1.0f, 1.0f)),
+          "and another touches them while it covers some of one");
+
+    tiles.add(make_rect(7.5f * tile, 3.5f * tile, 20.0f, 3.6f * tile));
+    std::vector<std::array<uint32_t, 3>> runs;
+    tiles.for_each_run([&](uint32_t column, uint32_t row, uint32_t count) { runs.push_back({column, row, count}); });
+    check(runs == std::vector<std::array<uint32_t, 3>>{{2u, 3u, 3u}, {7u, 3u, 9u}}, "a row is split where it has a gap");
+
+    check(!tiles.is_full(), "a part is not the whole map");
+    tiles.add(make_rect(-1.0f, -1.0f, 2.0f, 2.0f));
+    runs.clear();
+    tiles.for_each_run([&](uint32_t column, uint32_t row, uint32_t count) { runs.push_back({column, row, count}); });
+    check(tiles.is_full() && runs.size() == raster_tiles::side && runs.back()[2] == raster_tiles::side, "all of it is");
+
+    std::vector<std::array<uint32_t, 2>> bands;
+    raster_tiles apart;
+    apart.add(make_rect(0.0f, 0.1f * tile, 0.5f * tile, 1.5f * tile));
+    apart.add(make_rect(0.9f, 15.5f * tile, 1.0f, 1.0f));
+    apart.for_each_band([&](uint32_t row, uint32_t count) { bands.push_back({row, count}); });
+    check(bands == std::vector<std::array<uint32_t, 2>>{{0u, 2u}, {15u, 1u}}, "blocks of rows with tiles are found one by one");
+
+    // Half the size, a quarter to the right, and the y turned over.
+    const float uv_from_offset[16] = {0.5f, 0.0f, 0.0f, 0.0f, 0.0f, -0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.25f, 0.5f, 0.0f, 1.0f};
+    const auto placement = raster_placement::make(uv_from_offset, math::vec3(10.0f, 0.0f, 0.0f), 0.01f);
+    const auto is_near = [](const raster_rect& rect, const math::vec2& min, const math::vec2& max)
+    {
+        return math::distance(rect.min, min) < 1.0e-5f && math::distance(rect.max, max) < 1.0e-5f;
+    };
+    check(is_near(placement.get_rect(math::bbox(10.0f, 0.0f, -5.0f, 10.5f, 1.0f, 5.0f)), math::vec2(0.24f, -0.01f), math::vec2(0.51f, 0.51f)),
+          "the rectangle of a box holds its corners and the margin");
+    check(is_near(placement.get_rect(math::bsphere(math::vec3(10.5f, 0.0f, 3.0f), 0.5f)), math::vec2(0.24f, 0.24f), math::vec2(0.76f, 0.76f)),
+          "and that of a sphere its sides");
+}
+
+void test_held_casters()
+{
+    std::printf("the casters a light's maps hold tell where one changed\n");
+    const auto make_caster = [](uint64_t content, float x, uint8_t view_mask, uint32_t lod_index = 0u)
+    {
+        return shadow::held_caster{content, math::bbox(x, 0.0f, 0.0f, x + 1.0f, 1.0f, 1.0f), view_mask, lod_index};
+    };
+    constexpr uint8_t ALL = 0b1111;
+    shadow::held_casters held;
+    /// The views where something changed, and where: 0 at the first place, 10 at the second and so on.
+    const auto pass = [&](const std::vector<shadow::held_caster>& models, bool has_source = true, uint8_t kept = ALL)
+    {
+        held.begin(kept);
+        for(uint32_t slot = 0; slot < uint32_t(models.size()); ++slot)
+        {
+            if(models[slot].view_mask != 0u)
+            {
+                held.note(slot, models[slot]);
+            }
+        }
+        if(has_source)
+        {
+            held.note_source(make_caster(7u, 90.0f, 0b1000));
+        }
+        held.finish();
+        std::vector<std::pair<float, uint8_t>> touched;
+        for(const auto& box : held.get_touched())
+        {
+            touched.emplace_back(box.bounds.min.x, box.view_mask);
+        }
+        return touched;
+    };
+    using places = std::vector<std::pair<float, uint8_t>>;
+    check(!held.is_known(), "nothing is known at first");
+    const auto still = make_caster(1u, 0.0f, 0b0011);
+    check(pass({still, make_caster(2u, 10.0f, 0b0001)}).size() == 3u && held.is_known(), "then every caster is new");
+    check(pass({still, make_caster(2u, 10.0f, 0b0001)}).empty(), "the same ones change nothing");
+    check(pass({still, make_caster(3u, 20.0f, 0b0100)}) == places{{10.0f, 0b0001}, {20.0f, 0b0100}},
+          "one that moved changes where it was and where it is");
+    check(pass({still, make_caster(3u, 20.0f, 0b0110)}) == places{{20.0f, 0b0010}}, "a map that now takes one too changes alone");
+    check(pass({still, make_caster(3u, 20.0f, 0b1001)}, true, 0b0001) == places{{20.0f, 0b0001}}, "maps that are not kept are not asked of");
+    check(pass({still, make_caster(3u, 20.0f, 0b1001, 2u)}).empty(), "a level of detail that no map shows changes nothing");
+    held.note_drawn(1u, {nullptr, true, false});
+    check(pass({still, make_caster(3u, 20.0f, 0b1001, 3u)}) == places{{20.0f, 0b1001}, {20.0f, 0b1001}}, "one that they show does");
+    const mesh awaited;
+    const mesh other;
+    held.note_drawn(0u, {&awaited, true, false});
+    held.note_arrival(&other);
+    check(pass({still, make_caster(3u, 20.0f, 0b1001, 3u)}).empty(), "clusters that none waited for change nothing");
+    held.note_arrival(&awaited);
+    check(pass({still, make_caster(3u, 20.0f, 0b1001, 3u)}) == places{{0.0f, 0b0011}, {0.0f, 0b0011}},
+          "those that arrive change what waited for them");
+    held.note_drawn(1u, {nullptr, false, true});
+    check(pass({still, make_caster(3u, 20.0f, 0b1001, 3u)}) == places{{20.0f, 0b1001}, {20.0f, 0b1001}}, "what found no room is drawn again");
+    check(pass({still}, false) == places{{20.0f, 0b1001}, {90.0f, 0b1000}}, "what is not there any more changes where it was");
+    check(pass({make_caster(1u, 0.0f, 0u)}, true) == places{{90.0f, 0b1000}, {0.0f, 0b0011}}, "and what comes back where it is");
+    held.clear();
+    check(!held.is_known(), "and all are forgotten when asked to");
+
+    // Sources have no slot: what one is tells it from the others, whatever the order they come in.
+    const auto pass_sources = [&](const std::vector<shadow::held_caster>& sources)
+    {
+        held.begin(ALL);
+        for(const auto& source : sources)
+        {
+            held.note_source(source);
+        }
+        held.finish();
+        return held.get_touched().size();
+    };
+    const auto near_one = make_caster(7u, 0.0f, 0b0001);
+    const auto far_one = make_caster(7u, 50.0f, 0b0010);
+    check(pass_sources({near_one, far_one, far_one}) == 2u, "two sources that are the same show as one");
+    check(pass_sources({far_one, near_one}) == 0u, "their order means nothing");
+    check(pass_sources({far_one}) == 1u && held.get_touched()[0].view_mask == 0b0001, "and one that ends changes nothing but where it was");
+}
+
+void test_a_moving_caster_redraws_a_part()
+{
+    std::printf("a caster that moves has a part of a cascade drawn again\n");
+    gfx::render_pass::reset();
+    scene scn("moving shadow caster");
+    model cube;
+    cube.set_lod(publish_mesh("engine:/embedded/shadow_caching_test/mover", make_shape_data(mesh_shape_kind::cube)), 0);
+    cube.set_shared_material(make_shared_material("mover"), 0);
+    // A field of cubes under a sun from above: the last one moves.
+    std::vector<entt::handle> cubes;
+    for(int row = 0; row < 20; ++row)
+    {
+        for(int column = 0; column < 20; ++column)
+        {
+            cubes.push_back(add_model_entity(scn, "Caster", math::vec3(float(column) * 4.0f - 38.0f, 0.0f, float(row) * 4.0f + 2.0f), cube));
+        }
+    }
+    model_system system;
+    const auto resources = std::make_shared<shadow::shadow_resources>();
+    shadow::shadowmap_generator sun(resources);
+    auto settings = make_shadow_light(light_type::directional);
+    settings.shadow_params.type = sm_impl::pcf;
+    settings.directional_shadow_params.num_splits = 1;
+    math::transform above;
+    above.set_rotation_euler_degrees(80.0f, 20.0f, 0.0f);
+    camera cam;
+    cam.set_viewport_size({640, 360});
+    cam.look_at(math::vec3(0.0f, 30.0f, -30.0f), math::vec3(0.0f, 0.0f, 40.0f));
+    struct result
+    {
+        uint32_t rendered = 0;
+        uint32_t casters = 0;
+        uint32_t passes = 0;
+    };
+    const auto render = [&]()
+    {
+        gfx::frame();
+        gfx::render_pass::reset();
+        system.on_frame_before_render(scn, frame_times{});
+        rendering::pipeline_stats stats;
+        sun.update(cam, settings, above);
+        auto& records = model_render_records::get_current(*scn.registry);
+        spatial::slot_hits hits;
+        records.get_index().query(sun.make_caster_test(cam), hits);
+        shadow::shadow_map_models_t casters;
+        hits.for_each(
+            [&](uint32_t slot, uint8_t view_mask)
+            {
+                casters.push_back({scn.create_handle(records.get_entity(slot)), records.find(slot)->world_bounds, nullptr, nullptr, slot, view_mask});
+            });
+        const uint32_t first = gfx::render_pass::get_pass_count();
+        sun.generate_shadowmaps(casters, records, cam, &stats);
+        return result{stats.shadow_maps_rendered, stats.drawn_shadow_casters, gfx::render_pass::get_pass_count() - first};
+    };
+    // The first frames measure the cubes' boxes and place the cascade.
+    result whole = render();
+    result kept;
+    for(int frame = 0; frame < 8; ++frame)
+    {
+        kept = render();
+    }
+    check(whole.rendered == 1u && whole.casters > 300u && whole.passes == 1u, "the first draws the whole map");
+    check(kept.rendered == 0u && kept.passes == 0u, "a scene that stands still draws nothing");
+    const auto move = [&](const math::vec3& position)
+    {
+        cubes[210].get<transform_component>().set_position_global(position);
+        return render();
+    };
+    const result moved = move(math::vec3(3.0f, 0.0f, 42.5f));
+    std::printf("  %u casters in the whole map, %u where one moved a little\n", whole.casters, moved.casters);
+    check(moved.rendered == 1u && moved.passes == 2u, "one that moved takes a pass that clears a part and one that draws it");
+    check(moved.casters >= 1u && moved.casters < whole.casters / 4u, "with the casters that lie there");
+    check(move(math::vec3(3.0f, 0.0f, 42.5f)).rendered == 0u, "once it stands the map is kept");
+    scn.registry->destroy(cubes[0].entity());
+    const result gone = render();
+    check(gone.rendered == 1u && gone.casters < whole.casters / 4u, "one that is gone has the part drawn that it was in");
+    shadow::invalidate_cached_maps();
+    check(render().casters > 300u, "a map that may hold something else is drawn whole");
+    gfx::render_pass::reset();
+}
+
 void test_statistics_count_the_casters_a_map_draws()
 {
     std::printf("the statistics count the casters a light's map draws, not the ones a reused map shows\n");
@@ -562,6 +776,7 @@ void run_shadow_pass_cases()
     RUN_CASE(test_maps_take_the_passes_they_need());
     RUN_CASE(test_lights_past_the_last_passes_go_unshadowed());
     RUN_CASE(test_a_light_finds_the_casters_of_its_views());
+    RUN_CASE(test_a_moving_caster_redraws_a_part());
     RUN_CASE(test_statistics_count_the_casters_a_map_draws());
     gfx::shutdown();
 }
@@ -596,6 +811,8 @@ void run_shadow_caching_suite(rtti::context& ctx)
 {
     RUN_CASE(test_materials_revisions());
     RUN_CASE(test_held_view());
+    RUN_CASE(test_raster_tiles());
+    RUN_CASE(test_held_casters());
     RUN_CASE(test_change_stamps());
     RUN_CASE(test_model_swap_stamps());
     RUN_CASE(test_material_reload_stamps());

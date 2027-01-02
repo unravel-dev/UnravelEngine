@@ -147,6 +147,20 @@ struct individual_caster
     model_draw_ways ways;
 };
 
+/// A mesh whose clusters some of the maps were to be drawn from, a bit each.
+struct asked_mesh
+{
+    const mesh* shape = nullptr;
+    uint8_t view_mask = 0;
+};
+
+/// A caster that the maps take, by its place in the light's list, and the views that draw it, a bit each.
+struct taken_caster
+{
+    uint32_t index = 0;
+    uint8_t view_mask = 0;
+};
+
 /// What the maps of one light are about to draw. The lights take turns with the same lists, which keep their room.
 struct gathered_casters
 {
@@ -159,13 +173,12 @@ struct gathered_casters
     std::vector<shadow_batch_collector> batches;
     std::vector<shadow_batch_collector> cluster_batches;
     /// The meshes whose clusters the maps were to be drawn from. One may be there more than once.
-    std::vector<const mesh*> asked;
+    std::vector<asked_mesh> asked;
     std::vector<shadow_batch_collector> skinned_batches;
     std::vector<instanced_run_list> runs;
     std::vector<individual_caster> individuals;
     std::vector<geometry_caster> geometry;
-    /// The casters the maps take that some view sees, by their places in the light's list.
-    std::vector<uint32_t> taken;
+    std::vector<taken_caster> taken;
 };
 
 /// Which lights of a run cast shadows, in view or not.

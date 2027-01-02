@@ -37,6 +37,26 @@ Sun shadow edges never move while the camera moves or turns (`shadow::place_casc
   once the nearer one no longer holds it. Models and plants alike ask `shadow_caster_view::takes`; the GPU cull of plants
   tests the same volumes, as the planes after those of the faces (`u_foliage_cull_planes`).
 
+## A cascade drawn in part
+
+Under a light that stands still a caster that moves has only its part of each cascade drawn anew (suite "shadow caching").
+
+- `shadowmap_generator::note_held_casters` compares every caster with what the cascades hold of it (`held_casters`) and marks the
+  tiles of the box it had and of the one it has, a texel wider. Anything a cascade draws of a caster (its parts, pose, level of
+  detail, materials) has to be in `held_caster::content`: what is missing there stays in the map as it was.
+- Quads clear the tiles in a view ahead of the map's; the casters that touch the tiles' extent are drawn again inside its scissor.
+  One that also covers tiles that were not cleared writes the depth they hold again, so a part has to be drawn as the whole was:
+  the same level of detail, and the small triangles of clusters by the same means (`shadow_map_fill`). A choice that depends on how
+  much is drawn belongs to the whole map and is kept in `drawn_cascade`.
+- The tiles are part of the one test of casters (`shadow_caster_view::part`), so models, submeshes and plants picked on the CPU are
+  turned down beside them; clusters are on the graphics card (`cluster_raster::part`, `u_cluster_part`). Casters that move far
+  apart have a wide extent and few tiles: what tests only the frustum, which goes around the extent, draws far more.
+- A caster that is no model (a patch of terrain, plants, a trail) is known by its shadow key and its box, as nothing names it from
+  frame to frame: a key has to tell all that its shadow shows.
+- Only maps that hold the depth of clip space are drawn in part (`holds_clip_depth`); others are drawn whole.
+- To check a change: move casters for a while, then compare with the same maps drawn whole at the same placement (turn Cluster
+  Rendering off and on). They match within capture noise.
+
 ## Dithered casters
 
 - A caster's pixel shader that dithers (coverage, a LOD fade) reads `viewIgn16x16` (`shaderlib.sh`), never its pixel:

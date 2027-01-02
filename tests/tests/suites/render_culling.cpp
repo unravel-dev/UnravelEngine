@@ -361,6 +361,27 @@ void test_shadow_reach_rejects_casters_that_cannot_shadow_the_view()
     check(shadow_caster_view{}.is_shadow_seen(ground_caster), "a view that names no seen one keeps every caster");
 }
 
+/// A map that is drawn in part takes only what lies there, and every submesh of a model is asked for itself.
+void test_a_part_of_a_map_takes_what_lies_there()
+{
+    const math::frustum around(math::bbox(-10.0f, -10.0f, -10.0f, 10.0f, 10.0f, 10.0f));
+    shadow_caster_view view;
+    view.frustum = &around;
+    const math::bbox left = make_box(math::vec3(-6.0f, 0.0f, 0.0f), 1.0f);
+    const math::bbox right = make_box(math::vec3(6.0f, 0.0f, 0.0f), 1.0f);
+    check_eq(int(compute_shadow_view_mask(&view, 1, left)), 1, "a map takes what lies in it");
+    check(holds_shadow_view_mask(&view, 1, left, nullptr), "with all its submeshes");
+
+    const float uv_from_offset[16] = {0.05f, 0.0f, 0.0f, 0.0f, 0.0f, -0.05f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.5f, 0.5f, 0.0f, 1.0f};
+    raster_part part{raster_placement::make(uv_from_offset, math::vec3(0.0f), 0.0f), {}};
+    part.tiles.add(part.placement.get_rect(left));
+    view.part = &part;
+    check_eq(int(compute_shadow_view_mask(&view, 1, left)), 1, "a part of it takes what lies there");
+    check_eq(int(compute_shadow_view_mask(&view, 1, right)), 0, "and not what lies beside it");
+    check(view.takes(math::bsphere(-6.0f, 0.0f, 0.0f, 1.0f)) && !view.takes(math::bsphere(6.0f, 0.0f, 0.0f, 1.0f)), "nor plants there");
+    check(!holds_shadow_view_mask(&view, 1, left, nullptr), "and tells nothing of the submeshes");
+}
+
 /// What holds_shadow_view_mask says of a model must be so for every box inside the model's, with and without a view the
 /// shadows have to reach or a sphere the light does.
 void test_held_view_mask_is_every_submeshes()
@@ -991,6 +1012,7 @@ void run_render_culling_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_view_mask_matches_old_cascade_loop());
     RUN_CASE(test_light_projection_culling_frustum());
     RUN_CASE(test_shadow_reach_rejects_casters_that_cannot_shadow_the_view());
+    RUN_CASE(test_a_part_of_a_map_takes_what_lies_there());
     RUN_CASE(test_held_view_mask_is_every_submeshes());
     RUN_CASE(test_shadow_reach_clears_the_whole_view_mask());
     RUN_CASE(test_collector_groups_by_key());

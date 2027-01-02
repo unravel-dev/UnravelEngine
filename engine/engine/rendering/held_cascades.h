@@ -38,7 +38,7 @@ struct held_cascade
     math::bbox left_out;
     /// The view that its casters are to reach; none while the camera's own is used.
     held_view seen;
-    /// Another number whenever one of these changed.
+    /// Another number whenever one of these changed, or the camera's view while none is held.
     std::uint64_t serial = 0;
 };
 
@@ -117,6 +117,7 @@ private:
     cascade_settings settings_;
     math::vec3 origin_{0.0f};
     math::vec3 light_direction_{0.0f};
+    math::mat4 camera_view_proj_{1.0f};
     /// How far the light turns an update, in radians: 0 once it stands still.
     double turn_ = 0.0;
     /// The updates between its last two turns, and those since the last one.

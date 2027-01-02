@@ -128,6 +128,7 @@ void add_cluster_counts(gpu_frame_counts& counts,
 void cluster_draw_writer::cluster_programs::cache_uniforms()
 {
     cache_uniform(cull.get(), u_cluster_view, "u_cluster_view", bgfx::UniformType::Vec4, 8);
+    cache_uniform(cull.get(), u_cluster_part, "u_cluster_part", bgfx::UniformType::Vec4, uint16_t(2 + raster_tiles::side / 4));
     cache_uniform(draw_args.get(), u_cluster_pass, "u_cluster_pass", bgfx::UniformType::Vec4, 3);
     cache_uniform(triangles.get(), u_cluster_raster, "u_cluster_raster", bgfx::UniformType::Vec4, 5);
     cache_uniform(nullptr, u_cluster_surface, "u_cluster_surface", bgfx::UniformType::Vec4);
@@ -259,14 +260,31 @@ void cluster_draw_writer::set_pass(const pass_context& pass) const
     gfx::set_uniform(programs_.u_cluster_pass, uniform.data(), uint16_t(uniform.size()));
 }
 
+void cluster_draw_writer::set_part(const raster_part& part) const
+{
+    constexpr uint32_t side = raster_tiles::side;
+    std::array<math::vec4, 2 + side / 4> uniform{part.placement.uv_rows[0] * float(side), part.placement.uv_rows[1] * float(side)};
+    const auto& rows = part.tiles.get_rows();
+    for(uint32_t row = 0; row < side; ++row)
+    {
+        uniform[2 + row / 4][int(row % 4)] = float(rows[row]);
+    }
+    gfx::set_uniform(programs_.u_cluster_part, uniform.data(), uint16_t(uniform.size()));
+}
+
 void cluster_draw_writer::bind_tests(const pass_context& pass) const
 {
     const cluster_view& seen = pass.list.get_view();
     std::array<math::vec4, 8> uniform{};
     std::copy(seen.planes.begin(), seen.planes.end(), uniform.begin());
     uniform[6] = seen.viewpoint;
-    uniform[7] = math::vec4(seen.error_scale, seen.near_distance, 0.0f, 0.0f);
+    const float margin_in_tiles = seen.raster.part ? seen.raster.part->placement.margin * float(raster_tiles::side) : 0.0f;
+    uniform[7] = math::vec4(seen.error_scale, seen.near_distance, seen.raster.part ? 1.0f : 0.0f, margin_in_tiles);
     gfx::set_uniform(programs_.u_cluster_view, uniform.data(), uint16_t(uniform.size()));
+    if(seen.raster.part)
+    {
+        set_part(*seen.raster.part);
+    }
     set_pass(pass);
     bgfx::setBuffer(cluster_tests_instances_stage, pass.buffers.instances, bgfx::Access::Read);
     bgfx::setBuffer(cluster_tests_counters_stage, pass.buffers.counters, bgfx::Access::ReadWrite);
@@ -473,7 +491,11 @@ auto cluster_draw_writer::dispatch(bgfx::ViewId view,
     if(buffers.fill != cluster_fill::nothing)
     {
         // The triangle of a pixel without a depth counts for nothing.
-        clear_.dispatch(view, buffers.filled.handle, 0, buffers.filled_pixels);
+        list.get_view().raster.for_each_drawn_range(
+            [&](uint32_t first, uint32_t count)
+            {
+                clear_.dispatch(view, buffers.filled.handle, first, count);
+            });
     }
     dispatch_chunks(pass, false);
     dispatch_pick(pass, cluster_dispatch_listed, get_picked_dispatch(pass));
@@ -554,7 +576,8 @@ void cluster_draw_writer::submit_filled(bgfx::ViewId view,
                                         bgfx::ViewId revealed_view,
                                         uint64_t state,
                                         uint32_t stencil,
-                                        const cluster_draw_buffers& buffers) const
+                                        const cluster_draw_buffers& buffers,
+                                        const bgfx::TransientVertexBuffer* part) const
 {
     if(buffers.fill == cluster_fill::nothing)
     {
@@ -562,7 +585,15 @@ void cluster_draw_writer::submit_filled(bgfx::ViewId view,
     }
     bgfx::setBuffer(cluster_filled_words_stage, buffers.filled.handle, bgfx::Access::Read);
     bgfx::setStencil(stencil);
-    bgfx::setState(gfx::clip_quad(1.0f) | state);
+    if(part != nullptr)
+    {
+        bgfx::setVertexBuffer(0, part);
+        bgfx::setState(state);
+    }
+    else
+    {
+        bgfx::setState(gfx::clip_quad(1.0f) | state);
+    }
     const bgfx::ProgramHandle program = fill_programs_.filled->native_handle();
     if(revealed_view != UINT16_MAX && buffers.has_second_pass)
     {

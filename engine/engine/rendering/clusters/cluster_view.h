@@ -1,5 +1,8 @@
 #pragma once
 #include <engine/engine_export.h>
+#include <engine/rendering/raster_tiles.h>
+
+#include <hpp/optional.hpp>
 
 #include <math/math.h>
 
@@ -88,7 +91,7 @@ private:
 };
 
 /// The target a view draws its clusters into, which decides the triangles that show in it.
-struct cluster_raster
+struct ENGINE_EXPORT cluster_raster
 {
     /// From offsets from the view origin to clip space, as the draws take it, jitter and all.
     math::mat4 view_proj{1.0f};
@@ -96,6 +99,28 @@ struct cluster_raster
     math::vec2 size{0.0f};
     /// How far the rasterizer may move the corner of a triangle (gfx::device_caps::max_corner_move).
     float slack = 0.0f;
+    /// The part of it that is drawn, for a view without perspective. None for all of it.
+    hpp::optional<raster_part> part;
+
+    /// Calls @p visit with the first and the number of pixels of each block of rows that something is drawn in: (first, count). They
+    /// count in rows from the least y of clip space on.
+    template<typename Visitor>
+    void for_each_drawn_range(Visitor&& visit) const
+    {
+        const auto width = uint32_t(size.x);
+        const auto height = uint32_t(size.y);
+        if(!part)
+        {
+            visit(0u, width * height);
+            return;
+        }
+        const uint32_t tile_row = height / raster_tiles::side * width;
+        part->tiles.for_each_band(
+            [&](uint32_t row, uint32_t count)
+            {
+                visit((raster_tiles::side - row - count) * tile_row, count * tile_row);
+            });
+    }
 
     /// The one of this device.
     static auto make(const math::mat4& view_proj, const math::vec2& size) -> cluster_raster;
@@ -198,7 +223,7 @@ struct cluster_view
     {
         return get_times_allowed(get_distance(center) - radius, error) > 1.0f;
     }
-    /// Whether the view may see any of @p box: no plane has all of it outside.
+    /// Whether the view may see any of @p box: no plane has all of it outside, and it lies in the part of the target that is drawn.
     ENGINE_EXPORT auto sees(const cluster_placed_box& box) const -> bool;
 };
 

@@ -77,7 +77,7 @@ auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
                                     const cluster_view& seen,
                                     const shadow_batch_collector& casters,
                                     const shadow_map_occlusion* occlusion,
-                                    bool may_fill) -> const cluster_draw_buffers*
+                                    shadow_map_fill fill) -> const cluster_draw_buffers*
 {
     APP_SCOPE_PERF("Rendering/Shadow Clusters");
     list_.fill(seen,
@@ -102,7 +102,7 @@ auto shadow_cluster_draws::dispatch(bgfx::ViewId view,
         last = build_pyramid(occlusion->map, occlusion->last, occlusion->last_depth);
     }
     const bool hides = last.texture != nullptr;
-    const bool fills = may_fill && pays_to_fill(list_);
+    const bool fills = fill == shadow_map_fill::always || (fill == shadow_map_fill::where_it_pays && pays_to_fill(list_));
     // The maps draw one after another, so all of them share the buffers of the first phase, which the G-buffer writes later, and
     // the one pyramid.
     const auto& buffers = writer_.dispatch(view,

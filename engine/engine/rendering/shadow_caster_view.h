@@ -1,6 +1,7 @@
 #pragma once
 
 #include <engine/engine_export.h>
+#include <engine/rendering/raster_tiles.h>
 
 #include <math/math.h>
 
@@ -25,13 +26,16 @@ struct ENGINE_EXPORT shadow_caster_view
     /// The unit direction that the shadow falls in, and how far along it: the Shadow Distance.
     math::vec3 light_direction{};
     float shadow_distance{};
+    /// The part of the map that is drawn, for a cascade: a caster beside it is left out. Null draws all of it.
+    const raster_part* part{nullptr};
 
     /// Whether the map takes a caster with @p bounds, a world box or sphere, wherever its shadow falls.
     template<typename Bounds>
     auto takes(const Bounds& bounds) const -> bool
     {
         return classify(*frustum, bounds) != math::volume_query::outside &&
-               (left_out == nullptr || classify(*left_out, bounds) != math::volume_query::inside);
+               (left_out == nullptr || classify(*left_out, bounds) != math::volume_query::inside) &&
+               (part == nullptr || part->touches(bounds));
     }
 
     /**
@@ -83,8 +87,8 @@ ENGINE_EXPORT auto compute_shadow_view_mask(const shadow_caster_view* views,
 
 /**
  * @brief Whether compute_shadow_view_mask gives every box inside @p world_bounds the mask @p view_mask it gave those: they
- *        are in one view, whole in it, in the one seen and in @p light_bounds, and clear of what it leaves out. The submeshes of
- *        such a caster need no test of their own.
+ *        are in one view, whole in it, in the one seen and in @p light_bounds, and clear of what it leaves out, and its map is
+ *        drawn whole. The submeshes of such a caster need no test of their own.
  */
 ENGINE_EXPORT auto holds_shadow_view_mask(const shadow_caster_view* views,
                             uint8_t view_mask,

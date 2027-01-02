@@ -49,7 +49,7 @@ auto holds_shadow_view_mask(const shadow_caster_view* views,
         return false;
     }
     const auto& view = views[bx::countTrailingZeros(uint32_t(view_mask))];
-    return view.frustum->classify_aabb(world_bounds) == math::volume_query::inside &&
+    return view.part == nullptr && view.frustum->classify_aabb(world_bounds) == math::volume_query::inside &&
            (view.seen == nullptr || view.seen->classify_aabb(world_bounds) == math::volume_query::inside) &&
            (view.left_out == nullptr || view.left_out->classify_aabb(world_bounds) == math::volume_query::outside) &&
            (light_bounds == nullptr || world_bounds.is_inside(*light_bounds));

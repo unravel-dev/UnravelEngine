@@ -604,6 +604,30 @@ void test_a_flat_map_keeps_one_detail()
     {
         return {center, {math::vec3(1.0f, 0.0f, 0.0f), math::vec3(0.0f, 1.0f, 0.0f), math::vec3(0.0f, 0.0f, 1.0f)}};
     };
+    cluster_view in_part = make_map_view(origin, 0.001f);
+    math::mat4 to_clip = math::scale(math::mat4(1.0f), math::vec3(0.05f, 0.05f, 0.05f));
+    to_clip[3].x = 2.5f;
+    constexpr uint32_t side = 1024;
+    in_part.raster.view_proj = to_clip;
+    in_part.raster.size = math::vec2(float(side));
+    const auto high = make_cube_at({-50.0f, 6.0f, 0.0f});
+    const auto low = make_cube_at({-50.0f, -6.0f, 0.0f});
+    check(in_part.sees(high) && in_part.sees(low), "a map sees all in its frustum");
+    // The cube covers clip y 0.25 to 0.35.
+    const float uv_from_offset[16] = {0.025f, 0.0f, 0.0f, 0.0f, 0.0f, -0.025f, 0.0f, 0.0f, 0.0f, 0.0f, 0.05f, 0.0f, 1.75f, 0.5f, 0.0f, 1.0f};
+    auto& part = in_part.raster.part.emplace();
+    part.placement = raster_placement::make(uv_from_offset, origin, 1.0f / float(side));
+    part.tiles.add(part.placement.get_rect(high.center, high.half_edges));
+    check(in_part.sees(high) && !in_part.sees(low), "and drawn in part only what lies there");
+    uint32_t range_count = 0;
+    in_part.raster.for_each_drawn_range(
+        [&](uint32_t first, uint32_t count)
+        {
+            ++range_count;
+            check(first <= 640u * side && first + count >= 692u * side && count <= side * side / 4u,
+                  "whose rows count from the least y of clip space on");
+        });
+    check_eq(range_count, 1u, "a part without a gap is one block of rows");
     check(fine.sees(make_cube_at({-50.0f, 0.0f, 0.0f})) && !fine.sees(make_cube_at({0.0f, 0.0f, 0.0f})),
           "a map sees what is in its frustum, whose planes are moved to the origin");
 

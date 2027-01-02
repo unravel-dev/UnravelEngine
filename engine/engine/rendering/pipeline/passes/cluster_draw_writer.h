@@ -99,13 +99,15 @@ public:
                 uint32_t draw) const;
 
     /// Submits what puts the triangles that a dispatch drew itself into the target, if it drew any: a quad over the whole rectangle
-    /// of @p view, with the state and the stencil of the draws. @p revealed_view is that of submit(): what a second pass drew lies
-    /// among the first's, so it takes them all.
+    /// of @p view, or with the vertices @p part those of make_tile_quads over the part that is drawn, at the far depth 1, with the
+    /// state and the stencil of the draws. @p revealed_view is that of submit(): what a second pass drew lies among the first's, so
+    /// it takes them all.
     void submit_filled(bgfx::ViewId view,
                        bgfx::ViewId revealed_view,
                        uint64_t state,
                        uint32_t stencil,
-                       const cluster_draw_buffers& buffers) const;
+                       const cluster_draw_buffers& buffers,
+                       const bgfx::TransientVertexBuffer* part = nullptr) const;
 
     /// Submits the surfaces of draw @p draw, which is of @p shape, at the pixels that a dispatch with cluster_fill::surfaces drew
     /// itself, after the last of its passes. With the state set, and a program of vs_cluster_tiles.eshader and a "cluster_surface" variant
@@ -125,6 +127,7 @@ private:
         void cache_uniforms();
 
         gfx::program::uniform_ptr u_cluster_view;
+        gfx::program::uniform_ptr u_cluster_part;
         gfx::program::uniform_ptr u_cluster_pass;
         gfx::program::uniform_ptr u_cluster_raster;
         gfx::program::uniform_ptr u_cluster_surface;
@@ -213,6 +216,8 @@ private:
     void set_pass(const pass_context& pass) const;
     /// Tells a program the target and the matrix to it: u_cluster_raster.
     void set_raster(const pass_context& pass) const;
+    /// Tells a program which part of the target is drawn: u_cluster_part.
+    void set_part(const raster_part& part) const;
     /// Sets what every program that includes cluster_tests.sh reads.
     void bind_tests(const pass_context& pass) const;
     /// Dispatches what lists the chunks of the ranges that the view may draw something of, or with @p lists_again of all ranges and

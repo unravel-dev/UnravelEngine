@@ -11,8 +11,14 @@
 /// cluster_instance, CLUSTER_INSTANCE_ROWS rows each.
 BUFFER_RO(s_cluster_instances, uvec4, 1);
 
-/// 0 - 5 = the planes, 6 = cluster_view::viewpoint, 7 = the error scale and the near distance.
+/// 0 - 5 = the planes, 6 = cluster_view::viewpoint, 7 = the error scale, the near distance, and where only a part of the target is
+/// drawn 1 and raster_placement::margin in tiles of its grid.
 uniform vec4 u_cluster_view[8];
+/// That part, cluster_raster::part: 0 and 1 = the column and the row of its grid that an offset from the view origin lies in, 2 - 5 =
+/// the tiles of each row, a bit a column.
+uniform vec4 u_cluster_part[6];
+/// raster_tiles::side.
+#define CLUSTER_PART_SIDE 16.0
 
 BUFFER_RW(s_cluster_counters, uint, 3);
 
@@ -90,6 +96,32 @@ float get_times_allowed(float _distance, float _error)
 	return ClusterTimesAllowed(u_cluster_view[7].x, u_cluster_view[7].y, _distance, _error);
 }
 
+/// How far the box reaches from its center along @p _axis.
+float get_reach(ClusterPlacedBox _box, vec3 _axis)
+{
+	return abs(dot(_axis, _box.half_x)) + abs(dot(_axis, _box.half_y)) + abs(dot(_axis, _box.half_z));
+}
+
+/// raster_part::touches.
+bool is_in_part(ClusterPlacedBox _box)
+{
+	vec2 center = vec2(dot(u_cluster_part[0].xyz, _box.center), dot(u_cluster_part[1].xyz, _box.center));
+	center += vec2(u_cluster_part[0].w, u_cluster_part[1].w);
+	vec2 reach = vec2(get_reach(_box, u_cluster_part[0].xyz), get_reach(_box, u_cluster_part[1].xyz));
+	reach += vec2_splat(u_cluster_view[7].w);
+	vec2 first = clamp(floor(center - reach), vec2_splat(0.0), vec2_splat(CLUSTER_PART_SIDE - 1.0));
+	vec2 last = clamp(floor(center + reach), vec2_splat(0.0), vec2_splat(CLUSTER_PART_SIDE - 1.0));
+	uint columns = (2u << uint(last.x)) - (1u << uint(first.x));
+	uint touched = 0u;
+	for(int i = 0; i < 4; ++i)
+	{
+		vec4 rows = vec4(0.0, 1.0, 2.0, 3.0) + vec4_splat(float(i) * 4.0);
+		uvec4 tiles = uvec4(u_cluster_part[i + 2] * step(vec4_splat(first.y), rows) * step(rows, vec4_splat(last.y)));
+		touched |= tiles.x | tiles.y | tiles.z | tiles.w;
+	}
+	return (touched & columns) != 0u;
+}
+
 /// cluster_view::sees.
 bool is_seen(ClusterPlacedBox _box)
 {
@@ -97,8 +129,11 @@ bool is_seen(ClusterPlacedBox _box)
 	for(int i = 0; i < 6; ++i)
 	{
 		vec3 normal = u_cluster_view[i].xyz;
-		float reach = abs(dot(normal, _box.half_x)) + abs(dot(normal, _box.half_y)) + abs(dot(normal, _box.half_z));
-		seen = seen && dot(normal, _box.center) + u_cluster_view[i].w <= reach;
+		seen = seen && dot(normal, _box.center) + u_cluster_view[i].w <= get_reach(_box, normal);
+	}
+	if(seen && u_cluster_view[7].z > 0.0)
+	{
+		seen = is_in_part(_box);
 	}
 	return seen;
 }

@@ -74,7 +74,7 @@ auto get_culled_winding(cull_type cull) -> float
 
 auto cluster_raster::make(const math::mat4& view_proj, const math::vec2& size) -> cluster_raster
 {
-    return {view_proj, size, gfx::get_device_caps().max_corner_move};
+    return {view_proj, size, gfx::get_device_caps().max_corner_move, {}};
 }
 
 cluster_triangle_test::cluster_triangle_test(const cluster_raster& raster,
@@ -216,6 +216,10 @@ auto cluster_view::make(const math::frustum& frustum,
 
 auto cluster_view::sees(const cluster_placed_box& box) const -> bool
 {
+    if(raster.part && !raster.part->touches(box.center, box.half_edges))
+    {
+        return false;
+    }
     return std::none_of(planes.begin(),
                         planes.end(),
                         [&](const math::vec4& plane)

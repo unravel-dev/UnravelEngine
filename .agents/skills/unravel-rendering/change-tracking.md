@@ -94,12 +94,13 @@ key changes.
   input goes through render change tracking; a global one calls `shadow::invalidate_cached_maps()` (the renderer does at
   play start, play end and return to foreground). Whether casters draw from clusters is in the settings key. When clusters that a
   light waited for are ready (`shadowmap_generator::update_asked_clusters`, which also keeps the clusters of kept maps in the
-  store), its casters are collected again: a cascade is drawn anew only when what it holds moved to clusters, a local light's
-  maps are.
+  store), its casters are collected again: of a cascade only the part that what waited covers is drawn anew, a local light's maps
+  are drawn whole.
 - An atlas tile placed again, even on the same square, has a new placement serial: another light may have drawn
   there in between.
-- A cascade's key takes the number of what it is held for (`held_cascade::serial`) and the collected batches' content hash; local
-  lights key on caster facts alone. Nothing in a cascade's caster test may follow the camera frame by frame, or a turning camera
+- A cascade's key takes the number of what it is held for (`held_cascade::serial`), never its casters: `held_casters` remembers what
+  the kept cascades hold of each caster, and one that changed, came or went has only the tiles it covered and covers
+  (`raster_tiles`) drawn anew ([sun-shadows.md](sun-shadows.md)). Local lights key on caster facts alone. Nothing in a cascade's caster test may follow the camera frame by frame, or a turning camera
   draws every cascade anew: it tests a view wider than the camera's (`held_view.h`) and what the cascade leaves to the one before
   it, both held with its crop ([sun-shadows.md](sun-shadows.md)).
 - A model whose box reaches a view of a light is marked rendered even when none of its parts do. Unmarked, its parts' boxes go out of
