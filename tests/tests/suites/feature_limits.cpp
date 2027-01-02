@@ -43,6 +43,7 @@
 #include <functional>
 #include <limits>
 #include <string>
+#include <utility>
 
 using namespace unravel::test;
 
@@ -328,8 +329,16 @@ void test_cluster_frame_budget()
     run_frame_budget(budget, 600, 16.0f, 4.0f, 8.0f);
     check(get_error(budget) == LEAST_ERROR, "a frame within the budget raises nothing");
 
-    run_frame_budget(budget, 600, 17.0f, 1000.0f / 60.0f, 0.0f);
-    check(get_error(budget) == LEAST_ERROR, "nor does one that fills the time between two pictures of a display with 60 a second");
+    // The budgets that the setting's tooltip names.
+    for(const auto& [frames_a_second, budget_ms] : {std::pair{30.0f, 34.0f}, {60.0f, 17.0f}, {120.0f, 8.5f}, {144.0f, 7.0f}})
+    {
+        const float interval_ms = 1000.0f / frames_a_second;
+        run_frame_budget(budget, 600, budget_ms, interval_ms, 0.0f);
+        check(get_error(budget) == LEAST_ERROR, "nor does one that fills the time between two pictures of a display");
+        run_frame_budget(budget, 600, budget_ms, interval_ms * 1.1f, 0.0f);
+        check(get_error(budget) > LEAST_ERROR, "one that misses a picture of it raises the error");
+        budget.reset();
+    }
 
     const float moved = run_frame_budget(budget, 2400, 16.0f, 8.0f, 12.0f);
     const float settled_ms = 8.0f + 12.0f * LEAST_ERROR / get_error(budget);

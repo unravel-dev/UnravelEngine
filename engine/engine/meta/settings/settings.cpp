@@ -728,8 +728,9 @@ REFLECT_INLINE(settings::graphics_settings)
             entt::attribute{"tooltip",
                             "The time in milliseconds that the graphics card has for a whole frame. While frames take longer, "
                             "the Cluster Pixel Error grows step by step, up to one pixel, and it goes back once there is time "
-                            "again. Use 17 for 60 frames per second and 34 for 30. In the editor the frame includes the editor's own "
-                            "windows. At 0 the error never grows. Needs Clusters, and a graphics card that measures its frames."},
+                            "again. Use 34 for 30 frames per second, 17 for 60, 8.5 for 120 and 7 for 144. In the editor the frame "
+                            "includes the editor's own windows. At 0 the error never grows. Needs Clusters, and a graphics card that "
+                            "measures its frames."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 100.0f},
             entt::attribute{"step", 0.5f},
